@@ -1,0 +1,145 @@
+import Foundation
+import XCTest
+@testable import SidefleetKit
+
+/// The control plane's pages, against the demo's stand-in: everything they load decodes, and
+/// what you can do there changes what they show.
+final class ControlPlaneTests: XCTestCase {
+    private func decode<T: Decodable>(_ v: JSONValue, _ t: T.Type = T.self) throws -> T {
+        try JSONDecoder().decode(T.self, from: JSONEncoder().encode(v))
+    }
+
+    func testLabelsFollowThePages() {
+        XCTAssertEqual(ControlLabels.status("waiting"), Labelled("Waiting on approval", .warn))
+        XCTAssertEqual(ControlLabels.decision("require_approval"), Labelled("Approval required", .warn))
+        XCTAssertEqual(ControlLabels.approvalStatus("denied").label, "Rejected", "the API's denied is a rejection")
+        XCTAssertEqual(ControlLabels.outcome("would_deny"), Labelled("Would deny", .err))
+        XCTAssertEqual(ControlLabels.outcome("something_new").label, "Something new")
+        XCTAssertEqual(ControlLabels.shortDigest("sha256:7f3a2b91e04c5d8f6a1bc91e"), "sha256:7f3a…c91e")
+        XCTAssertEqual(ControlLabels.eventType("tool_call"), "Tool call")
+        XCTAssertEqual(ControlLabels.actorKind("system"), "Sidefleet")
+    }
+
+    func testOddOrMissingFieldsDontLoseARecord() throws {
+        let a: ControlAgent = try decode(["id": "a1", "name": "bot", "owner": .null, "risk": 3])
+        XCTAssertEqual(a.ownerLabel, "Unassigned")
+        XCTAssertEqual(a.risk, "unknown")
+        XCTAssertFalse(a.canCancel)
+        XCTAssertTrue(a.cancelNote.hasPrefix("Not possible"))
+        XCTAssertTrue(a.matches("BOT"))
+        let s: ControlSummary = try decode(["agents": ["total": 2], "governed_7d": ["total": 4, "governed": 3]])
+        XCTAssertEqual(s.agentsTotal, 2)
+        XCTAssertEqual(s.governedPercent, 75)
+        XCTAssertEqual(s.hours, [])
+    }
+
+    func testActivityFiltersGoInTheQuery() {
+        let q = ActivityFilter(agent: "a1", team: "Pay ments", outcome: "denied").query
+        XCTAssertTrue(q.contains("agent=a1"))
+        XCTAssertTrue(q.contains("team=Pay%20ments"))
+        XCTAssertTrue(q.contains("outcome=denied"))
+        XCTAssertTrue(q.hasSuffix("limit=200"))
+    }
+
+    func testAPolicyDraftRoundTrips() throws {
+        let p: ControlPolicy = try decode([
+            "id": "p1", "name": "Ship", "scope": "repo", "applies_to": "github.com/acme/web", "tools": ["deploy.*", "shell.exec: terraform apply"],
+            "decision": "require_approval", "priority": 20, "active": true, "guidance": "wait for it",
+        ])
+        let d = PolicyDraft(p)
+        XCTAssertEqual(d.tools, "deploy.*\nshell.exec: terraform apply")
+        XCTAssertEqual(d.json["applies_to"]?.string, "github.com/acme/web")
+        XCTAssertEqual(d.json["tools"]?.array?.count, 2)
+        var org = d
+        org.scope = "org"
+        XCTAssertEqual(org.json["applies_to"]?.string, "", "an org policy applies to everyone")
+        XCTAssertEqual(p.appliesLabel, "github.com/acme/web")
+    }
+
+    @MainActor
+    func testTheStoreLoadsEveryPageFromTheDemo() async throws {
+        let fleet = FleetStore(api: API(backend: DemoBackend(speed: 50)), toasts: ToastCenter(), defaults: UserDefaults(suiteName: "cp-\(UUID())")!)
+        let store = ControlStore(fleet: fleet)
+        await store.loadDashboard()
+        XCTAssertEqual(store.summary?.hours.count, 24)
+        XCTAssertGreaterThan(store.summary?.decisionsTotal ?? 0, 0)
+        XCTAssertEqual(store.agents?.count, 5)
+        XCTAssertEqual(store.pending?.pending, 2)
+        await store.loadActivity()
+        XCTAssertGreaterThan(store.activity?.events.count ?? 0, 5)
+        XCTAssertEqual(store.activity?.counts["denied"], 2)
+        store.activityFilter.outcome = "denied"
+        await store.loadActivity()
+        XCTAssertEqual(store.activity?.events.count, 2)
+        await store.loadPolicies()
+        XCTAssertEqual(store.policies?.first?.name, "Destructive production ops")
+        XCTAssertEqual(store.policies?.last?.builtin, true)
+        await store.loadAudit()
+        XCTAssertEqual(store.verification?.intact, true)
+        XCTAssertEqual(store.audit?.records.first?.prevHash, store.audit?.records.dropFirst().first?.hash, "each record carries the one before's hash")
+        XCTAssertEqual(store.audit?.records.first?.investigation.count, 8)
+    }
+
+    @MainActor
+    func testSuspendingClaimingDecidingAndPolicies() async throws {
+        let fleet = FleetStore(api: API(backend: DemoBackend(speed: 50)), toasts: ToastCenter(), defaults: UserDefaults(suiteName: "cp-\(UUID())")!)
+        let store = ControlStore(fleet: fleet)
+
+        // An agent nobody owns gets one.
+        await store.claim("ag-mac-codex")
+        XCTAssertEqual(store.detail?.agent.owner?.login, "ada")
+
+        // Suspending one Sidefleet can't stop says so, and cancels its pending approval.
+        await store.loadAgent("ag-triage")
+        XCTAssertEqual(store.detail?.agent.pendingApprovals, 1)
+        let incident = await store.suspend("ag-triage", reason: "Leaked a ticket", revokeCredentials: true, cancelRunning: true)
+        XCTAssertEqual(incident?.cancelledApprovals, 1)
+        XCTAssertEqual(store.detail?.agent.status, "suspended")
+        XCTAssertEqual(store.detail?.agent.credentials, [], "its key is revoked")
+        XCTAssertTrue(store.detail?.permissions.allSatisfy { $0.decision == "deny" } ?? false)
+        XCTAssertEqual(store.detail?.incidents.first?.reason, "Leaked a ticket")
+        await store.reactivate("ag-triage")
+        XCTAssertEqual(store.detail?.agent.status, "idle")
+        XCTAssertNotNil(store.detail?.incidents.first?.reactivatedAt)
+
+        // Deciding moves an approval to resolved.
+        await store.loadApprovals()
+        let held = try XCTUnwrap(store.pending?.approvals.first)
+        XCTAssertEqual(held.shortDigest, "sha256:7f3a…c91e")
+        await store.decide(held, approve: true)
+        XCTAssertEqual(store.pending?.pending, 0)
+        XCTAssertEqual(store.resolved?.approvals.first { $0.id == held.id }?.statusLabel.label, "Approved")
+
+        // Policies: a toggle, a new one, the evaluator.
+        await store.loadPolicies()
+        let web = try XCTUnwrap(store.policies?.first { $0.name == "Web access" })
+        await store.setActive(web, false)
+        XCTAssertEqual(store.policies?.first { $0.id == web.id }?.active, false)
+        var draft = PolicyDraft()
+        draft.name = "No egress for Payments"
+        draft.scope = "team"
+        draft.appliesTo = "Payments"
+        draft.tools = "net.fetch"
+        draft.decision = "deny"
+        draft.priority = 30
+        let saved = await store.save(nil, draft)
+        XCTAssertEqual(saved?.scope, "team")
+        await store.evaluate(agent: nil, tool: "shell.exec", action: "git push origin main")
+        XCTAssertEqual(store.evaluation?.decided.label, "Denied")
+        XCTAssertEqual(store.evaluation?.policy?.name, "Push to protected branches")
+
+        // Registering shows the key once, and everything above is in the audit log.
+        var a = NewAgent()
+        a.name = "nightly-reports"
+        let ok = await store.register(a)
+        XCTAssertTrue(ok)
+        XCTAssertTrue(store.freshKey?.key.hasPrefix("sfk_") ?? false)
+        await store.loadAudit()
+        let events = store.audit?.records.map(\.event) ?? []
+        for e in ["agent.owner_assigned", "agent.suspended", "agent.reactivated", "approval.approved", "policy.deactivated", "policy.created", "agent.registered"] {
+            XCTAssertTrue(events.contains(e), "\(e) in \(events)")
+        }
+        let csv = await store.export(format: "csv")
+        XCTAssertTrue(String(decoding: csv ?? Data(), as: UTF8.self).hasPrefix("seq,at,actor"))
+    }
+}

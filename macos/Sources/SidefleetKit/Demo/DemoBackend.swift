@@ -63,6 +63,8 @@ private actor DemoWorld {
     private var booted = false
     /// Worktree cleanup, by machine: what's left on disk, the latest preview and the latest cleanup.
     private var team = DemoTeam(now: Date())
+    /// Agents, activity, approvals, policies and the audit log.
+    private var control = DemoControl(now: Date())
     private var worktrees: [String: [JSONValue]] = [:]
     private var previews: [String: JSONValue] = [:]
     private var cleanups: [String: JSONValue] = [:]
@@ -137,6 +139,7 @@ private actor DemoWorld {
         }
         team.tick(now: now)
         if let data = try team.handle(method, seg, query: query, body: body, now: now) { return data }
+        if let data = try control.handle(method, seg, query: query, body: body, now: now, mode: mode) { return data }
 
         switch (method, seg.count > 1 ? seg[1] : "") {
         case ("GET", "me") where seg.count == 2:

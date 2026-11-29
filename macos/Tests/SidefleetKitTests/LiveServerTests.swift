@@ -396,6 +396,41 @@ final class LiveServerTests: XCTestCase {
         XCTAssertFalse(list.contains { $0.repo == repo })
     }
 
+    /// The control plane's pages against the real thing: every page decodes, and the actions work.
+    func testControlPlanePagesAgainstTheServer() async throws {
+        _ = try await api.setControlMode(.balanced)
+        let reg = try await api.registerAgent({ var a = NewAgent(); a.name = "live-bot-\(workerID)"; a.team = "Platform"; return a }())
+        XCTAssertTrue(reg.key.hasPrefix("sfk_"))
+        XCTAssertEqual(reg.agent.source, "registered")
+        let agents = try await api.controlAgents()
+        XCTAssertTrue(agents.contains { $0.id == reg.agent.id })
+        let detail = try await api.controlAgent(reg.agent.id)
+        XCTAssertEqual(detail.permissions.count, 8)
+        XCTAssertFalse(detail.policies.isEmpty)
+        let policies = try await api.policies()
+        XCTAssertEqual(policies.last?.name, "Default deny")
+        let eval = try await api.evaluate(agent: reg.agent.id, tool: "git.push", action: "main")
+        XCTAssertEqual(eval.decision, "deny")
+        XCTAssertEqual(eval.policy?.name, "Push to protected branches")
+        let suspended = try await api.suspendAgent(reg.agent.id, reason: "testing", revokeCredentials: true, cancelRunning: true)
+        XCTAssertTrue(suspended.agent.isSuspended)
+        XCTAssertNotNil(suspended.incident.suspendedAt)
+        try await api.reactivateAgent(reg.agent.id)
+        let summary = try await api.controlSummary()
+        XCTAssertEqual(summary.hours.count, 24)
+        XCTAssertGreaterThanOrEqual(summary.agentsTotal, 1)
+        _ = try await api.activity()
+        let approvals = try await api.controlApprovals(status: "pending")
+        XCTAssertGreaterThanOrEqual(approvals.pending, 0)
+        let audit = try await api.audit(query: "live-bot")
+        XCTAssertTrue(audit.records.contains { $0.event == "agent.suspended" })
+        let check = try await api.verifyAudit()
+        XCTAssertTrue(check.intact)
+        let csv = try await api.exportAudit(format: "csv")
+        XCTAssertTrue(String(decoding: csv, as: UTF8.self).hasPrefix("seq,id,at"))
+        _ = try await api.setControlMode(.off)
+    }
+
     func testRepoListRoundTrip() async throws {
         let saved = try await api.saveAddedRepos(["github.com/acme/proj"])
         XCTAssertEqual(saved, ["github.com/acme/proj"])

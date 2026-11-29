@@ -47,12 +47,27 @@ struct OverviewScreen: View {
     }
 
     var body: some View {
+        Group {
+            if fleet.showsInsight, let insight = fleet.insight {
+                // With the card on top the page is taller than many windows: it scrolls as a
+                // whole, and the table gets a height of its own.
+                ScrollView {
+                    content(insight: insight, list: list.frame(height: 440))
+                }
+            } else {
+                content(insight: nil, list: list)
+            }
+        }
+        .background(SF.background)
+    }
+
+    private func content(insight: ControlInsight?, list: some View) -> some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Overview").font(SF.font(22, .semibold)).tracking(-0.3)
                 Text("What the fleet is doing, and every task it has run, newest activity first.").font(SF.font(13)).foregroundStyle(SF.muted)
             }
-            if fleet.showsInsight, let insight = fleet.insight { InsightCard(insight: insight) }
+            if let insight { InsightCard(insight: insight) }
             stats
             filters
             list
@@ -62,7 +77,6 @@ struct OverviewScreen: View {
         .padding(.top, 20)
         .padding(.bottom, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(SF.background)
     }
 
     private var stats: some View {

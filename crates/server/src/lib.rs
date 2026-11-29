@@ -23,6 +23,7 @@ pub mod request_log;
 pub mod rooms;
 pub mod routes;
 pub mod signin;
+pub mod signins;
 pub mod summary;
 pub mod team;
 pub mod tenancy;
@@ -173,6 +174,8 @@ pub struct AppState {
     pub events: events::EventBus,
     pub inbox: inbox::Inbox,
     pub claims: claims::ClaimSignal,
+    /// Agents being signed in on machines from the page (in memory only).
+    pub sign_ins: signins::SignIns,
 }
 
 impl AppState {
@@ -184,6 +187,7 @@ impl AppState {
             events: events::EventBus::default(),
             inbox: inbox::Inbox::default(),
             claims: claims::ClaimSignal::default(),
+            sign_ins: signins::SignIns::default(),
         };
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(inbox::watch(state.clone()));

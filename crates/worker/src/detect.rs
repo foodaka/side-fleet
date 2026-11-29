@@ -494,6 +494,8 @@ pub async fn detect_all(opts: &DetectOptions) -> Capabilities {
         can_hand_off_files: true,
         can_manage_prs: true,
         new_repos_root: Some(opts.repos_root.to_string_lossy().to_string()),
+        signed_out: vec![],
+        can_sign_in: true,
         agents: Agents { claude, codex, opencode, ollama },
         repos: scan_repos(&opts.repos_root, opts.scan_depth),
         hostname: gethostname::gethostname().to_string_lossy().to_string(),

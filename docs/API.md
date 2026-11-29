@@ -497,6 +497,47 @@ new tasks and running ones.
 A suspended agent's key is revoked (`401` from then on) unless the suspension kept it; with a kept
 key every evaluation answers `deny` with the reason "agent suspended".
 
+## Agents whose sign-in expired
+
+Coding agents' sign-ins expire now and then. When an agent fails before doing anything with an
+authentication error (Claude Code's "Failed to authenticate: OAuth session expired…", Codex's "Not
+logged in" and the like), the worker treats it as "this machine's agent is signed out", not as a
+task failure:
+
+- It finishes the run with `signed_out` (the agent's words, one line) in
+  `POST /v1/worker/runs/:id/finish`. The control plane puts the run back in the queue with a
+  `status` event `{status: "queued", reason: "signed out", agent, worker_id, machine, message,
+  elsewhere, note}`; `elsewhere` says whether another machine can take it now. Otherwise it waits.
+- The machine's `capabilities.signed_out` lists `{agent, since, message}` for each signed-out
+  agent. It gets no tasks for them, and the page doesn't offer an agent that is signed out on every
+  machine. The worker rechecks every three minutes with the agent's own status command (`claude
+  auth status`, `codex login status`; no prompt is run) and on restart, and clears the mark as
+  soon as it is signed in again.
+- The task's inbox item has `reason: "signed_out"`, a `detail` saying what to run ("Claude Code on
+  studio is signed out. Run `claude auth login` on studio, then it picks tasks up again.") and
+  `sign_in` `{worker_id, machine, agent}`. It is pushed like other waiting tasks, and chat apps get
+  `task.agent_signed_out`.
+
+The machine's owner can sign it in from the page (on a machine nobody owns, an org owner). The
+worker runs the agent's own sign-in (`claude auth login`; `codex login --device-auth`) in a
+pseudo-terminal and relays it: the link it prints, a code to type on the sign-in page (Codex), and,
+when the CLI asks for one, the code the sign-in page shows, pasted on the page and typed in by the
+worker. Sidefleet never reads or writes the agent's credential files. The link and the code are
+kept in memory only, shown only to the person who started the sign-in, never logged, and dropped as
+soon as it ends. opencode can't be signed in from the page (its sign-in asks for a provider first).
+
+| Method | Path | |
+|---|---|---|
+| `POST` | `/v1/workers/:id/sign-in` `{agent}` | the machine's owner: `201` with the sign-in (below). `409` for a machine whose Sidefleet can't sign in yet (`capabilities.can_sign_in`) |
+| `GET` | `/v1/sign-ins/:id` | `{id, agent, machine, worker_id, state, link, user_code, message, resumed, manual}`. `state` goes `waiting` → `starting` → `link` (open `link`; type `user_code` there if set) → `needs_code` → `working` → `done` or `failed` (`message` says why). `resumed` counts the tasks that waited for this agent. `manual` is the command to run on the machine instead |
+| `POST` | `/v1/sign-ins/:id/code` `{code}` | the code the sign-in page shows |
+| `POST` | `/v1/sign-ins/:id/cancel` | give up |
+
+A sign-in nobody finishes ends after five minutes. Workers pick sign-ins up from their held claim
+(they send `sign_in` in `kinds` and may get `202 {sign_ins: [{id, agent}]}`) or the heartbeat's
+`sign_ins`, report with `POST /v1/worker/sign-ins/:id` `{state, link?, user_code?, message?}` and read
+a pasted code (handed over once) or a cancel from `GET /v1/worker/sign-ins/:id`.
+
 ## Signing in on this machine
 
 `sidefleet up` starts the control plane, a worker and (unless `DATABASE_URL` is set) its own

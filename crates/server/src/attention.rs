@@ -22,6 +22,9 @@ pub enum Reason {
     /// The agent asked for permission to use a tool and waits for an answer
     /// (see [`crate::inbox::pending_approvals`]).
     ApprovalNeeded,
+    /// The agent's sign-in on the machine expired: the task went back in the queue and waits
+    /// for it (or another machine) to be signed in.
+    SignedOut,
 }
 
 impl Reason {
@@ -33,6 +36,7 @@ impl Reason {
             Reason::UsageLimit => "Paused on a usage limit",
             Reason::MachineLost => "Its machine dropped",
             Reason::ApprovalNeeded => "Needs your approval",
+            Reason::SignedOut => "Waiting: its agent is signed out",
         }
     }
 }
@@ -53,6 +57,8 @@ pub struct ThreadFacts {
     pub usage_limit_until: Option<DateTime<Utc>>,
     /// A tool approval waiting on the developer: since when, and what for.
     pub approval: Option<(DateTime<Utc>, String)>,
+    /// Queued because the agent's sign-in expired: the agent and the machine's name.
+    pub signed_out: Option<(sidefleet_core::Agent, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -81,6 +87,17 @@ pub fn compute(f: &ThreadFacts) -> Option<Attention> {
         RunStatus::Running => None,
         RunStatus::Queued if f.usage_limit_until.is_some() => at(Reason::UsageLimit, limit),
         RunStatus::Queued if f.moved => at(Reason::MachineLost, Some("moved; waiting for another machine".into())),
+        RunStatus::Queued if f.status_reason.as_deref() == Some("signed out") => {
+            let (agent, machine) = f.signed_out.clone().unwrap_or((sidefleet_core::Agent::Claude, "its machine".into()));
+            at(
+                Reason::SignedOut,
+                Some(format!(
+                    "{} on {machine} is signed out. Run `{}` on {machine}, then it picks tasks up again.",
+                    agent.display_name(),
+                    agent.sign_in_command()
+                )),
+            )
+        }
         RunStatus::Queued => None,
         // The developer stopped it themselves.
         RunStatus::Stopped => None,
@@ -113,6 +130,7 @@ mod tests {
             status_at: Utc::now(),
             usage_limit_until: None,
             approval: None,
+            signed_out: None,
         }
     }
 
@@ -231,5 +249,18 @@ mod tests {
         let all = [Reason::Finished, Reason::Failed, Reason::UsageLimit, Reason::MachineLost, Reason::ApprovalNeeded];
         let names: Vec<String> = all.iter().map(|r| serde_json::to_value(r).unwrap().as_str().unwrap().to_string()).collect();
         assert_eq!(names, ["finished", "failed", "usage_limit", "machine_lost", "approval_needed"]);
+    }
+
+    #[test]
+    fn a_task_waiting_on_a_signed_out_agent_says_what_to_run() {
+        let mut f = facts(RunStatus::Queued);
+        f.status_reason = Some("signed out".into());
+        f.signed_out = Some((sidefleet_core::Agent::Claude, "studio".into()));
+        let a = compute(&f).unwrap();
+        assert_eq!(a.reason, Reason::SignedOut);
+        assert_eq!(a.detail.as_deref(), Some("Claude Code on studio is signed out. Run `claude auth login` on studio, then it picks tasks up again."));
+        // Picked up again: nothing to do.
+        f.status = RunStatus::Running;
+        assert_eq!(compute(&f), None);
     }
 }

@@ -21,6 +21,7 @@ use crate::client::{Backoff, Claimed, ClientError, ControlClient, Rejected};
 use crate::diff;
 use crate::handoff;
 use crate::setup;
+use crate::signin;
 use crate::snapshot;
 use crate::detect::{self, DetectOptions};
 
@@ -141,6 +142,16 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
     tracing::info!(worker = %cfg.worker_id, repos_root = %cfg.repos_root.display(), "detecting capabilities");
     let mut caps = detect::detect_all(&detect_opts).await;
     caps.slots = Some(Slots { parallel: cfg.parallel.max(1), active: 0 });
+    caps.can_sign_in = true;
+    // An agent whose start-up sign-in check failed on an expired sign-in takes no tasks.
+    if let Some(c) = &caps.agents.claude {
+        if let Some(msg) = c.sign_in_error.as_deref().and_then(|e| sidefleet_core::auth_failure(Agent::Claude, e)) {
+            signin::mark(&mut caps, Agent::Claude, &msg);
+        }
+    }
+    if caps.agents.codex.as_ref().is_some_and(|c| c.signed_in == Some(false)) {
+        signin::mark(&mut caps, Agent::Codex, "Not logged in");
+    }
     caps.version = cfg.version.clone();
     log_caps(&caps);
     let caps = Arc::new(Mutex::new(caps));
@@ -176,11 +187,18 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
         let cleaned = Arc::new(Mutex::new(None));
         tokio::spawn(async move {
             let mut agents_checked = Instant::now();
+            let mut sign_ins_checked = Instant::now();
             // Claude Code's commands as the control plane has them (register sent them): a long
             // list that changes rarely, so heartbeats leave it out until it does.
             let mut sent_commands = claude_commands(&*caps.lock().await);
             loop {
                 tokio::time::sleep(interval).await;
+                // A signed-out agent: ask its CLI, cheaply, whether it is signed in again.
+                if sign_ins_checked.elapsed() >= signin::recheck_every() && !caps.lock().await.signed_out.is_empty() {
+                    sign_ins_checked = Instant::now();
+                    let bins = (detect_opts.claude_bin.as_str(), detect_opts.codex_bin.as_str(), detect_opts.opencode_bin.as_str());
+                    signin::recheck(&caps, bins).await;
+                }
                 // Agents installed after start-up show up without a restart.
                 if agents_checked.elapsed() >= AGENT_RECHECK {
                     agents_checked = Instant::now();
@@ -245,6 +263,9 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                         }
                         if !resp.new_repos.is_empty() {
                             make_new_repos(client.clone(), cfg2.repos_root.clone(), caps.clone(), resp.new_repos);
+                        }
+                        if !resp.sign_ins.is_empty() {
+                            start_sign_ins(&client, &cfg2, &caps, resp.sign_ins);
                         }
                         if let Some(request) = resp.worktree_cleanup.filter(|_| !cleaning.swap(true, Ordering::SeqCst)) {
                             let (dir, active, cleaned) = (cfg2.worktrees_dir.clone(), active.clone(), cleaned.clone());
@@ -319,8 +340,8 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
             v.dedup();
             v
         };
-        // Only ask for tasks of agents installed here.
-        let agents: Vec<String> = caps.lock().await.agents.runnable().iter().map(|a| a.as_str().to_string()).collect();
+        // Only ask for tasks of agents installed and signed in here.
+        let agents: Vec<String> = caps.lock().await.claimable().iter().map(|a| a.as_str().to_string()).collect();
         if agents.is_empty() {
             drop(permit);
             tokio::time::sleep(cfg.poll_interval.max(Duration::from_secs(10))).await;
@@ -346,6 +367,11 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 backoff.reset();
                 make_new_repos(client.clone(), cfg.repos_root.clone(), caps.clone(), jobs);
             }
+            Ok(Claimed::SignIns(jobs)) => {
+                drop(permit);
+                backoff.reset();
+                start_sign_ins(&client, &cfg, &caps, jobs);
+            }
             Ok(Claimed::Run(run)) => {
                 let run = *run;
                 backoff.reset();
@@ -358,11 +384,12 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 let client = client.clone();
                 let cfg = cfg.clone();
                 let stop = stop_tx.clone();
+                let caps = caps.clone();
                 // Held across the spawn, so a run that ends at once is removed after it is added.
                 let mut map = running.lock().unwrap_or_else(|e| e.into_inner());
                 let task = tokio::spawn(async move {
                     let _slot = slot;
-                    execute_run(&client, &cfg, run, repo_path, stop).await;
+                    execute_run(&client, &cfg, run, repo_path, stop, &caps).await;
                 });
                 map.insert(id, Running { stop: stop_tx, task: task.abort_handle(), ending: false });
             }
@@ -691,7 +718,7 @@ fn attachment_file_name(name: &str, n: usize, taken: &[PathBuf]) -> String {
 
 /// Execute one claimed run: forward events as they arrive, poll for stop, report the outcome.
 /// `stop_tx` stops the agent; the heartbeat sends on it for a run the control plane already ended.
-async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_path: Option<PathBuf>, stop_tx: watch::Sender<bool>) {
+async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_path: Option<PathBuf>, stop_tx: watch::Sender<bool>, caps: &Mutex<Capabilities>) {
     let run_id = run.id;
     tracing::info!(run_id = %run_id, repo = %run.repo, agent = %run.agent, model = %run.model, isolation = %run.isolation, "executing run");
     let claimed_at = std::time::Instant::now();
@@ -699,7 +726,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
     let Some(repo_dir) = repo_path else {
         let msg = format!("repo {} is no longer present under {}", run.repo, cfg.repos_root.display());
         let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
-        let _ = client.finish(run_id, RunStatus::Failed, Some(json!({"error": msg})), None).await;
+        let _ = client.finish(run_id, RunStatus::Failed, Some(json!({"error": msg})), None, None).await;
         return;
     };
 
@@ -713,7 +740,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, json!({"error": msg}))
             }
         };
-        report_finish(client, run_id, status, result, None).await;
+        report_finish(client, run_id, status, result, None, None).await;
         return;
     }
 
@@ -774,7 +801,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 let msg = format!("could not set up the forked worktree: {e:#}");
                 pre_events.push(NewEvent { kind: "error".into(), payload: json!({"message": msg}) });
                 let _ = client.post_events(run_id, pre_events).await;
-                report_finish(client, run_id, RunStatus::Failed, json!({"error": msg}), None).await;
+                report_finish(client, run_id, RunStatus::Failed, json!({"error": msg}), None, None).await;
                 return;
             }
             Err(e) => {
@@ -808,7 +835,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, json!({"error": msg}))
             }
         };
-        report_finish(client, run_id, status, result, None).await;
+        report_finish(client, run_id, status, result, None, None).await;
         return;
     }
 
@@ -821,7 +848,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, json!({"error": msg}))
             }
         };
-        report_finish(client, run_id, status, result, None).await;
+        report_finish(client, run_id, status, result, None, None).await;
         return;
     }
 
@@ -834,7 +861,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, json!({"error": msg}))
             }
         };
-        report_finish(client, run_id, status, result, None).await;
+        report_finish(client, run_id, status, result, None, None).await;
         return;
     }
 
@@ -851,7 +878,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, result)
             }
         };
-        report_finish(client, run_id, status, result, None).await;
+        report_finish(client, run_id, status, result, None, None).await;
         return;
     }
 
@@ -1081,7 +1108,20 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         }
     }
 
-    report_finish(client, run_id, outcome.status, outcome.result, outcome.usage_limit).await;
+    // Its sign-in is gone: take no more tasks for it here, and give this one back.
+    if let Some(msg) = &outcome.signed_out {
+        signin::mark(&mut *caps.lock().await, run.agent, msg);
+    }
+    report_finish(client, run_id, outcome.status, outcome.result, outcome.usage_limit, outcome.signed_out).await;
+}
+
+/// Sign agents in, as the page asked: one at a time per agent.
+fn start_sign_ins(client: &ControlClient, cfg: &WorkerConfig, caps: &Arc<Mutex<Capabilities>>, jobs: Vec<sidefleet_core::SignInJob>) {
+    for job in jobs {
+        let bin = signin::bin_for(job.agent, &cfg.claude_bin, &cfg.codex_bin, &cfg.opencode_bin).to_string();
+        tracing::info!(agent = %job.agent, "signing in, as asked on the page");
+        tokio::spawn(signin::run(client.clone(), job, bin, caps.clone()));
+    }
 }
 
 /// How long snapshotting and diffing a finished turn may take before the run is
@@ -1380,10 +1420,17 @@ async fn check_prs(client: ControlClient, dir: PathBuf, checks: Vec<PrCheck>) {
     }
 }
 
-async fn report_finish(client: &ControlClient, run_id: Uuid, status: RunStatus, result: serde_json::Value, usage_limit: Option<sidefleet_core::UsageLimit>) {
+async fn report_finish(
+    client: &ControlClient,
+    run_id: Uuid,
+    status: RunStatus,
+    result: serde_json::Value,
+    usage_limit: Option<sidefleet_core::UsageLimit>,
+    signed_out: Option<String>,
+) {
     let mut backoff = Backoff::new(Duration::from_secs(30));
     for attempt in 1..=10 {
-        match client.finish(run_id, status, Some(result.clone()), usage_limit.clone()).await {
+        match client.finish(run_id, status, Some(result.clone()), usage_limit.clone(), signed_out.clone()).await {
             Ok(r) => {
                 tracing::info!(run_id = %run_id, status = r.status.as_str(), "run finished");
                 return;

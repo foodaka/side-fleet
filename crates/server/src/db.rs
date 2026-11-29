@@ -1511,7 +1511,8 @@ const CAN_RUN: &str = "w.org_id = r.org_id
                   WHERE info.repo->>'name' = r.repo OR info.repo->>'id' = r.repo)
       AND (w.capabilities->'agents' ? r.agent
            OR (r.agent = 'claude' AND COALESCE(w.capabilities->'agents', '{}'::jsonb) - 'ollama' = '{}'::jsonb))
-      AND NOT EXISTS (SELECT 1 FROM worker_limits l WHERE l.org_id = w.org_id AND l.worker_id = w.id AND l.agent = r.agent AND l.until > now())";
+      AND NOT EXISTS (SELECT 1 FROM worker_limits l WHERE l.org_id = w.org_id AND l.worker_id = w.id AND l.agent = r.agent AND l.until > now())
+      AND NOT (COALESCE(w.capabilities->'signed_out', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('agent', r.agent)))";
 
 /// How long a new run waits for the least busy machine before any machine that
 /// can run it may take it (that machine may have the repo busy, or be slow to poll).
@@ -1715,7 +1716,8 @@ pub async fn claim_run(
 pub enum FinishOutcome {
     /// Finished; the events to broadcast (a `usage_limit` event, then the status).
     Finished(Run, Vec<RunEvent>),
-    /// The run hit this machine's usage limit and went back in the queue for another machine.
+    /// The run hit this machine's usage limit, or the agent's sign-in had expired, and it went
+    /// back in the queue.
     Requeued(Run, Vec<RunEvent>),
     NotFound,
     NotOwner,
@@ -1734,6 +1736,7 @@ pub async fn finish_run(
     status: RunStatus,
     result: Option<Value>,
     usage_limit: Option<&UsageLimit>,
+    signed_out: Option<&str>,
 ) -> sqlx::Result<FinishOutcome> {
     debug_assert!(status.is_terminal());
     let mut tx = pool.begin().await?;
@@ -1748,6 +1751,61 @@ pub async fn finish_run(
     }
     // Whatever the agent was still waiting on can no longer be answered.
     let mut events = crate::approvals::cancel_pending(&mut tx, run_id).await?;
+    if let (Some(message), RunStatus::Failed) = (signed_out, status) {
+        // The agent's sign-in on this machine expired: that machine takes no more tasks for
+        // it (until it is signed in again), and this one goes back in the queue.
+        let message: String = sidefleet_core::redact(message).chars().take(300).collect();
+        sqlx::query(
+            "UPDATE workers SET capabilities = jsonb_set(capabilities, '{signed_out}',
+                    COALESCE(capabilities->'signed_out', '[]'::jsonb) || jsonb_build_array(jsonb_build_object('agent', $2::text, 'since', now(), 'message', $3::text)))
+              WHERE id = $1 AND token_hash = (SELECT token_hash FROM workers WHERE org_id = $4 AND id = $1)
+                AND NOT (COALESCE(capabilities->'signed_out', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('agent', $2::text)))",
+        )
+        .bind(worker_id)
+        .bind(run.agent.as_str())
+        .bind(&message)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+        let machine: String = sqlx::query_scalar("SELECT display_name FROM workers WHERE org_id = $1 AND id = $2")
+            .bind(org)
+            .bind(worker_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or_else(|| worker_id.to_string());
+        // Another machine may take it now, unless the thread must stay on this one.
+        let elsewhere: bool = run.pinned_worker_id.is_none()
+            && sqlx::query(&format!("SELECT EXISTS (SELECT 1 FROM workers w WHERE w.id <> $2 AND {CAN_RUN}) AS ok FROM runs r WHERE r.id = $1"))
+                .bind(run_id)
+                .bind(worker_id)
+                .fetch_one(&mut *tx)
+                .await?
+                .get::<bool, _>("ok");
+        let row = sqlx::query(&format!(
+            "UPDATE runs SET status = 'queued', worker_id = NULL, started_at = NULL, session_id = NULL WHERE id = $1 RETURNING {RUN_COLS}"
+        ))
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let name = run.agent.display_name();
+        let waiting = if elsewhere {
+            format!("{name} is signed out on {machine}; another machine will take it.")
+        } else {
+            format!("{name} is signed out on {machine}, and no other machine can take it. It waits until {name} is signed in again.")
+        };
+        events.push(
+            append_event_locked(
+                &mut tx,
+                run_id,
+                "status",
+                &json!({"status": "queued", "reason": "signed out", "agent": run.agent.as_str(), "worker_id": worker_id,
+                        "machine": machine, "message": message, "elsewhere": elsewhere, "note": waiting}),
+            )
+            .await?,
+        );
+        tx.commit().await?;
+        return Ok(FinishOutcome::Requeued(row_to_run(&row), events));
+    }
     if let (Some(limit), RunStatus::Failed) = (usage_limit, status) {
         // The reset time the agent reported, if it is ahead of us; otherwise an hour.
         let now = Utc::now();
@@ -2310,6 +2368,18 @@ pub async fn set_added_repos(pool: &PgPool, org: Uuid, names: &[String]) -> sqlx
         .execute(&mut *tx)
         .await?;
     tx.commit().await
+}
+
+/// The agents whose sign-in expired on machine `worker_id` (as the control plane holds it).
+pub async fn signed_out_agents(pool: &PgPool, org: Uuid, worker_id: &str) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT e->>'agent' FROM workers w, jsonb_array_elements(COALESCE(w.capabilities->'signed_out', '[]'::jsonb)) e
+          WHERE w.org_id = $1 AND w.id = $2",
+    )
+    .bind(org)
+    .bind(worker_id)
+    .fetch_all(pool)
+    .await
 }
 
 #[cfg(test)]

@@ -484,6 +484,67 @@ pub struct Capabilities {
     /// by builds that take [`NewRepoJob`]s; the page offers "New project" on those.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_repos_root: Option<String>,
+    /// Agents installed here whose sign-in has expired: the machine takes no tasks for them
+    /// until a recheck (or a sign-in from the page) finds them signed in again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signed_out: Vec<SignedOut>,
+    /// This worker's build signs agents in when the page asks (see [`SignInJob`]).
+    #[serde(default)]
+    pub can_sign_in: bool,
+}
+
+impl Capabilities {
+    /// The agents this machine can take tasks for now: installed and not signed out.
+    pub fn claimable(&self) -> Vec<Agent> {
+        self.agents.runnable().into_iter().filter(|a| !self.is_signed_out(*a)).collect()
+    }
+
+    pub fn is_signed_out(&self, agent: Agent) -> bool {
+        self.signed_out.iter().any(|s| s.agent == agent)
+    }
+}
+
+/// An agent on a machine whose sign-in expired.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignedOut {
+    pub agent: Agent,
+    pub since: DateTime<Utc>,
+    /// The agent's own words, one line, redacted.
+    #[serde(default)]
+    pub message: String,
+}
+
+/// The page asks a machine to sign one of its agents in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignInJob {
+    pub id: Uuid,
+    pub agent: Agent,
+}
+
+/// How a sign-in on a machine is going, as the worker reports it. `link` and `user_code`
+/// are sensitive: the control plane relays them to the person who asked and keeps nothing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SignInUpdate {
+    /// `link` (the CLI printed its sign-in link), `needs_code` (it asks for the code the
+    /// sign-in page shows), `working`, `done` or `failed`.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// A code to type on the sign-in page (device sign-in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// What the worker reads back during a sign-in: a code the person pasted (handed over
+/// once), or that they gave up.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SignInControl {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// A new project to make on a machine: an empty git repo, or a clone.
@@ -1104,6 +1165,9 @@ pub struct HeartbeatResponse {
     /// New projects to make here that no claim has taken (the machine is busy).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new_repos: Vec<NewRepoJob>,
+    /// Agents to sign in on this machine, asked for on the page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_ins: Vec<SignInJob>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1166,6 +1230,10 @@ pub struct FinishRunRequest {
     /// The agent stopped because this machine's account hit its usage limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_limit: Option<UsageLimit>,
+    /// The agent failed at once because its sign-in on this machine has expired (its words,
+    /// one line). The run goes back to the queue instead of failing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_out: Option<String>,
 }
 
 /// An agent run ended on the account's usage or rate limit.

@@ -116,6 +116,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::projects::router())
         .merge(crate::new_repos::router())
         .merge(crate::control::router())
+        .merge(crate::signins::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_dev));
 
     let worker = Router::new()
@@ -125,6 +126,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/worker/worktree-cleanup", post(worktree_cleanup_done))
         .route("/v1/worker/claim", post(claim_run))
         .merge(crate::new_repos::worker_router())
+        .merge(crate::signins::worker_router())
         // Events can carry screenshots (base64), well past axum's 2 MB default.
         .route("/v1/worker/runs/{id}/events", post(post_events).layer(DefaultBodyLimit::max(MAX_EVENTS_BODY_BYTES)))
         .route("/v1/worker/runs/{id}/live", post(post_live_text))
@@ -1517,6 +1519,7 @@ async fn heartbeat(
             } else {
                 vec![]
             },
+            sign_ins: if req.capabilities.can_sign_in { state.sign_ins.take_jobs(&auth.orgs, &req.id) } else { vec![] },
         }))
     } else {
         // Unknown worker (e.g. control plane restarted with a fresh DB): tell it to re-register.
@@ -1538,7 +1541,9 @@ async fn claim_run(
     }
     // Workers that make new projects take them here too: at once, when they are waiting for work.
     let takes_new_repos = req.kinds.iter().any(|k| k == NEW_REPO_KIND);
-    if req.repos.is_empty() && !takes_new_repos {
+    // And sign-ins the page asked for.
+    let takes_sign_ins = req.kinds.iter().any(|k| k == "sign_in");
+    if req.repos.is_empty() && !takes_new_repos && !takes_sign_ins {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     // Workers from before multi-agent support only run Claude Code.
@@ -1551,6 +1556,12 @@ async fn claim_run(
     // It serves its owner's tasks in each of their orgs: wake on any of them.
     let mut wakes: Vec<_> = auth.orgs.iter().map(|o| state.claims.subscribe(*o)).collect();
     loop {
+        if takes_sign_ins && state.sign_ins.has_jobs(&auth.orgs, &req.worker_id) {
+            let jobs = state.sign_ins.take_jobs(&auth.orgs, &req.worker_id);
+            if !jobs.is_empty() {
+                return Ok((StatusCode::ACCEPTED, Json(json!({ "sign_ins": jobs }))).into_response());
+            }
+        }
         if takes_new_repos {
             let jobs = crate::new_repos::take(&state.pool, &auth.orgs, &req.worker_id).await?;
             if !jobs.is_empty() {
@@ -1562,9 +1573,10 @@ async fn claim_run(
                 break;
             }
             let max_running = tenancy::org_limits(&state.pool, *org).await?.map(|l| l.parallel_runs);
-            // A suspended agent gets no new tasks: leave its kind out on this machine.
+            // A suspended agent gets no new tasks, nor one whose sign-in expired here.
             let suspended = crate::control::agents::suspended_kinds(&state.pool, *org, &req.worker_id).await?;
-            let org_agents: Vec<String> = agents.iter().filter(|a| !suspended.contains(a)).cloned().collect();
+            let signed_out = db::signed_out_agents(&state.pool, *org, &req.worker_id).await?;
+            let org_agents: Vec<String> = agents.iter().filter(|a| !suspended.contains(a) && !signed_out.contains(a)).cloned().collect();
             if org_agents.is_empty() {
                 continue;
             }
@@ -1885,7 +1897,7 @@ async fn finish_run(
     }
     worker_is(&state, &auth, &q.worker_id).await?;
     let org = run_org(&state, &auth, id).await?;
-    match db::finish_run(&state.pool, org, id, &q.worker_id, req.status, req.result, req.usage_limit.as_ref()).await? {
+    match db::finish_run(&state.pool, org, id, &q.worker_id, req.status, req.result, req.usage_limit.as_ref(), req.signed_out.as_deref()).await? {
         FinishOutcome::Finished(run, evs) => {
             for ev in evs {
                 state.events.publish(ev);
@@ -1902,7 +1914,15 @@ async fn finish_run(
             for ev in evs {
                 state.events.publish(ev);
             }
-            tracing::warn!(run_id = %id, worker = %q.worker_id, agent = %run.agent, "usage limit hit; run re-queued for another machine");
+            if req.signed_out.is_some() {
+                tracing::warn!(run_id = %id, worker = %q.worker_id, agent = %run.agent, "the agent is signed out on this machine; run back in the queue");
+                for o in &auth.orgs {
+                    state.claims.signal(*o);
+                }
+                crate::chat_updates::agent_signed_out(&state, org, &run, &q.worker_id);
+            } else {
+                tracing::warn!(run_id = %id, worker = %q.worker_id, agent = %run.agent, "usage limit hit; run re-queued for another machine");
+            }
             Ok(Json(run))
         }
         FinishOutcome::NotFound => Err(not_found()),

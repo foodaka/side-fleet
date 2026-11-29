@@ -296,13 +296,20 @@ pub struct Outcome {
     pub result: Value,
     /// The run failed on the account's usage limit (reported to the control plane).
     pub usage_limit: Option<UsageLimit>,
+    /// The agent failed before doing anything because its sign-in on this machine has
+    /// expired: its words, one line. The task goes back to the queue.
+    pub signed_out: Option<String>,
 }
 
 impl Outcome {
     pub fn new(status: RunStatus, result: Value) -> Self {
-        Outcome { status, result, usage_limit: None }
+        Outcome { status, result, usage_limit: None, signed_out: None }
     }
 }
+
+/// Event kinds that mean the agent got to work (so a later failure is the task's, not a
+/// lost sign-in's). Text alone doesn't count: an API error can arrive as a message.
+const WORK_KINDS: &[&str] = &["tool_use", "tool_result", "assistant_thinking"];
 
 /// Run the agent to completion (or until `stop` becomes true). Events are
 /// sent to `sink` as they happen. Returns the final status and result.
@@ -361,6 +368,9 @@ pub async fn execute(
 
     let mut final_result: Option<Value> = None;
     let mut stderr_tail: Vec<String> = Vec::new();
+    // What it printed that wasn't an event, and whether it did any work.
+    let mut raw_tail: Vec<String> = Vec::new();
+    let mut worked = false;
     let mut stopped = false;
     let mut stdout_done = false;
     let mut stderr_done = false;
@@ -382,10 +392,17 @@ pub async fn execute(
                                 if ev.kind == "result" {
                                     final_result = Some(ev.payload.clone());
                                 }
+                                worked |= WORK_KINDS.contains(&ev.kind.as_str());
+                                if ev.kind == "assistant_text" && raw_tail.len() < 50 {
+                                    raw_tail.push(ev.payload.get("text").and_then(Value::as_str).unwrap_or_default().chars().take(2000).collect());
+                                }
                                 send(ev).await;
                             }
                         }
                         MappedLine::Raw(text) => {
+                            if raw_tail.len() < 50 {
+                                raw_tail.push(text.clone());
+                            }
                             send(NewEvent { kind: "stderr".into(), payload: json!({"text": text, "stream": "stdout"}) }).await;
                         }
                     },
@@ -426,11 +443,34 @@ pub async fn execute(
     if let Some(l) = &usage_limit {
         tracing::warn!(agent = %spec.agent, resets_at = ?l.resets_at, "the agent hit this machine's usage limit");
     }
+    let signed_out = if worked { None } else { signed_out_in(spec.agent, final_result.as_ref(), &stderr_tail, &raw_tail) };
     let mut outcome = outcome_of(exit_status, final_result, &stderr_tail, &send).await;
     if outcome.status == RunStatus::Failed {
         outcome.usage_limit = usage_limit;
+        if let Some(msg) = signed_out {
+            tracing::warn!(agent = %spec.agent, "the agent's sign-in on this machine has expired");
+            outcome.signed_out = Some(msg);
+        }
     }
     outcome
+}
+
+/// The agent's words saying its sign-in expired, looked for in its result, its errors and
+/// what it printed.
+fn signed_out_in(agent: sidefleet_core::Agent, result: Option<&Value>, stderr: &[String], raw: &[String]) -> Option<String> {
+    let mut text = String::new();
+    if let Some(r) = result {
+        for k in ["result", "error", "message"] {
+            if let Some(s) = r.get(k).and_then(Value::as_str) {
+                text.push_str(s);
+                text.push('\n');
+            }
+        }
+    }
+    text.push_str(&stderr.join("\n"));
+    text.push('\n');
+    text.push_str(&raw.join("\n"));
+    sidefleet_core::auth_failure(agent, &text)
 }
 
 async fn outcome_of<F, Fut>(

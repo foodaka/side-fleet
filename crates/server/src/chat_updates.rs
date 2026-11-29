@@ -55,6 +55,30 @@ pub fn run_finished(state: &AppState, org: Uuid, run: &Run) {
     });
 }
 
+/// A task went back in the queue because its agent's sign-in expired on the machine.
+pub fn agent_signed_out(state: &AppState, org: Uuid, run: &Run, worker_id: &str) {
+    let (state, run, worker_id) = (state.clone(), run.clone(), worker_id.to_string());
+    tokio::spawn(async move {
+        let root = run.parent_id.unwrap_or(run.id);
+        let Ok(targets) = tenancy::chat_update_targets(&state.pool, org, root).await else { return };
+        if targets.is_empty() {
+            return;
+        }
+        let Ok(Some(task)) = crate::summary::thread(&state.pool, org, root, &base(&state)).await else { return };
+        let machine: String = sqlx::query_scalar("SELECT display_name FROM workers WHERE org_id = $1 AND id = $2")
+            .bind(org)
+            .bind(&worker_id)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(worker_id);
+        let text = signed_out_text(&task, run.agent, &machine);
+        let payload = json!({ "event_type": "task.agent_signed_out", "text": text, "task": task, "agent": run.agent, "machine": machine });
+        deliver_all(&state, &targets, &payload).await;
+    });
+}
+
 /// A task waits for someone to approve a tool call.
 pub fn approval_requested(state: &AppState, org: Uuid, approval: &Approval) {
     let (state, approval) = (state.clone(), approval.clone());
@@ -299,6 +323,19 @@ fn pr_text(task: &Value) -> String {
         title(task),
         repo(task),
         task["pr"]["url"].as_str().unwrap_or("")
+    )
+}
+
+fn signed_out_text(task: &Value, agent: sidefleet_core::Agent, machine: &str) -> String {
+    format!(
+        "Sidefleet update: the task \"{}\" in {} can't start: {} on {machine} is signed out. Tell the user to run `{}` on {machine}, \
+         or use Sign in on the Sidefleet page; the task waits and starts by itself once it is signed in. Task id: {}.{}",
+        title(task),
+        repo(task),
+        agent.display_name(),
+        agent.sign_in_command(),
+        task["id"].as_str().unwrap_or(""),
+        link(task)
     )
 }
 

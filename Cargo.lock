@@ -2301,6 +2301,7 @@ dependencies = [
  "futures",
  "gethostname",
  "nix",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

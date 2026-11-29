@@ -78,6 +78,9 @@ pub struct InboxItem {
     /// The task is snoozed: until when, and when it was snoozed.
     #[serde(skip)]
     pub snoozed: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    /// Waiting on a signed-out agent: `{worker_id, machine, agent}`, for a Sign in button.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<serde_json::Value>,
 }
 
 impl InboxItem {
@@ -191,6 +194,7 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
         "SELECT root.id AS root_id, root.task AS title, root.repo, root.created_by, root.snoozed_until, root.snoozed_at, l.id AS run_id, l.agent, l.status, l.kind,
                 (l.moved_from IS NOT NULL) AS moved,
                 se.payload->>'reason' AS status_reason, coalesce(se.at, l.created_at) AS status_at,
+                se.payload->>'machine' AS so_machine, se.payload->>'worker_id' AS so_worker,
                 ul.payload->>'until' AS limit_until
          FROM runs root
          CROSS JOIN LATERAL (
@@ -230,7 +234,12 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
                 .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
                 .map(|t| t.with_timezone(&Utc)),
             approval: approvals.remove(&root_id),
+            signed_out: r
+                .get::<Option<String>, _>("so_machine")
+                .and_then(|m| sidefleet_core::Agent::parse(r.get::<&str, _>("agent")).map(|a| (a, m))),
         };
+        let sign_in = (facts.status_reason.as_deref() == Some("signed out"))
+            .then(|| json!({"worker_id": r.get::<Option<String>, _>("so_worker"), "machine": r.get::<Option<String>, _>("so_machine"), "agent": r.get::<String, _>("agent")}));
         if let Some(Attention { reason, since, detail }) = attention::compute(&facts) {
             out.push(InboxItem {
                 id: root_id,
@@ -244,6 +253,7 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
                 since,
                 owner: r.get("created_by"),
                 snoozed: r.get::<Option<DateTime<Utc>>, _>("snoozed_until").zip(r.get::<Option<DateTime<Utc>>, _>("snoozed_at")),
+                sign_in,
             });
         }
     }

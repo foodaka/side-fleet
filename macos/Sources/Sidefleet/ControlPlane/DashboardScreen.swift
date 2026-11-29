@@ -44,7 +44,7 @@ struct ControlDashboardScreen: View {
                     Spacer()
                     Button("Review") { stores.route = .control(.approvals) }.buttonStyle(SecondaryButtonStyle(height: 26))
                 }
-                Text(s.soonestExpiry.map { "Soonest expires in \(Format.until($0, now: fleet.now))" } ?? "Nothing waiting")
+                Text(s.soonestExpiry.map { "Soonest expires \(Format.until($0, now: fleet.now))" } ?? "Nothing waiting")
                     .font(SF.font(12)).foregroundStyle(SF.muted)
             }
             .padding(.horizontal, 18)
@@ -178,7 +178,7 @@ struct ControlDashboardScreen: View {
             let lowered: String = a.title.prefix(1).lowercased() + String(a.title.dropFirst())
             let what: String = a.title.isEmpty ? "use \(a.toolName)" : lowered
             out.append(Attention(id: "ap-\(a.id)", tone: .warn, kind: "Approval", title: "\(a.agent?.name ?? "An agent") is waiting: \(what)",
-                                 meta: "Owner \(a.owner ?? "Unassigned") · expires in \(Format.until(a.expiresAt, now: fleet.now))",
+                                 meta: "Owner \(a.owner ?? "Unassigned") · expires \(Format.until(a.expiresAt, now: fleet.now))",
                                  button: "Review", go: .control(.approvals)))
         }
         for a in control.agents ?? [] where a.owner == nil {

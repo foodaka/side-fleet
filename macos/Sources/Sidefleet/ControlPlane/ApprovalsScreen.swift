@@ -106,7 +106,7 @@ private struct PendingApprovalCard: View {
                 Spacer()
                 HStack(spacing: 5) {
                     Image(systemName: "clock").font(.system(size: 11))
-                    Text("Expires in \(Format.until(a.expiresAt, now: stores.fleet.now))").font(SF.font(12, .medium))
+                    Text("Expires \(Format.until(a.expiresAt, now: stores.fleet.now))").font(SF.font(12, .medium))
                 }
                 .foregroundStyle(SF.queueInk)
                 .padding(.horizontal, 9)

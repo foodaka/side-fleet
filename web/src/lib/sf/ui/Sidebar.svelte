@@ -4,7 +4,6 @@
 	import Boxes from '@lucide/svelte/icons/boxes';
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 	import CircleArrowUp from '@lucide/svelte/icons/circle-arrow-up';
-	import Gauge from '@lucide/svelte/icons/gauge';
 	import Bot from '@lucide/svelte/icons/bot';
 	import Activity from '@lucide/svelte/icons/activity';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -18,6 +17,7 @@
 	import InboxBell from './InboxBell.svelte';
 	import { fleet } from '../state.svelte';
 	import { control } from '../control.svelte';
+	import { MODES } from '../control';
 
 	let { path, onClose, drawer = false, closeKeys = '' }: {
 		path: string;
@@ -48,9 +48,9 @@
 		{ href: '#/machines', label: 'Machines', icon: ServerCog, on: (p: string) => p.startsWith('/machines') }
 	];
 
-	// The control plane: every agent in the org, what it may do, and what it did.
+	// The control plane: every agent in the org, what it may do, and what it did. One entry (with
+	// the mode) until something has happened worth the whole section.
 	const governance = [
-		{ href: '#/control', label: 'Dashboard', icon: Gauge, on: (p: string) => p === '/control' },
 		{ href: '#/control/agents', label: 'Agents', icon: Bot, on: (p: string) => p.startsWith('/control/agents') },
 		{ href: '#/control/activity', label: 'Activity', icon: Activity, on: (p: string) => p.startsWith('/control/activity') },
 		{ href: '#/control/approvals', label: 'Approvals', icon: ShieldCheck, on: (p: string) => p.startsWith('/control/approvals') },
@@ -122,25 +122,7 @@
 		</label>
 	</div>
 
-	{#if control.available}
-		<nav class="mt-1 flex flex-col gap-0.5 px-3" aria-label="Control plane">
-			<div class="px-2.5 pt-2 pb-1 text-[11px] font-semibold tracking-[.04em] text-muted-foreground uppercase">Control plane</div>
-			{#each governance as n (n.href)}
-				<a href={n.href} aria-current={n.on(path) ? 'page' : undefined} class={item(n.on(path))}>
-					<n.icon size={14} />
-					<span class="flex-1">{n.label}</span>
-					{#if n.href === '#/control/agents' && control.agents !== null}
-						<span class="tnum text-[11.5px] font-normal text-muted-foreground">{control.agents}</span>
-					{:else if n.href === '#/control/approvals' && control.pending > 0}
-						<span class="tnum inline-flex h-4.5 min-w-5 items-center justify-center rounded-full bg-queue-soft px-1.5 text-[11px] font-semibold text-queue-ink" aria-label="{control.pending} pending">{control.pending}</span>
-					{/if}
-				</a>
-			{/each}
-			<div class="px-2.5 pt-3 pb-1 text-[11px] font-semibold tracking-[.04em] text-muted-foreground uppercase">Workspace</div>
-		</nav>
-	{/if}
-
-	<nav class="flex flex-col gap-0.5 px-3 {control.available ? '' : 'mt-1'}" aria-label="Main">
+	<nav class="mt-1 flex flex-col gap-0.5 px-3" aria-label="Main">
 		{#if !drawer}<InboxBell row side="right" />{/if}
 		{#each nav as n (n.href)}
 			<a href={n.href} aria-current={n.on(path) ? 'page' : undefined} class={item(n.on(path))}>
@@ -158,7 +140,34 @@
 				{/if}
 			</a>
 		{/each}
+		{#if control.available && control.mode && !control.active}
+			<a href="#/control" aria-current={path.startsWith('/control') ? 'page' : undefined} class={item(path.startsWith('/control'))}>
+				<ShieldCheck size={14} />
+				<span class="flex-1">Control plane</span>
+				{#if control.mode !== 'off'}<span class="inline-flex h-5 items-center rounded-full bg-muted px-2 text-[11px] font-medium text-muted-foreground">{MODES[control.mode].chip}</span>{/if}
+			</a>
+		{/if}
 	</nav>
+
+	{#if control.available && control.mode && control.active}
+		<nav class="flex flex-col gap-0.5 px-3" aria-label="Control plane">
+			<a href="#/control" class="flex items-center justify-between rounded-md px-2.5 pt-3 pb-1 text-[11px] font-semibold tracking-[.04em] uppercase {path === '/control' ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'}" aria-current={path === '/control' ? 'page' : undefined}>
+				Control plane
+				<span class="inline-flex h-4.5 items-center rounded-full bg-muted px-1.5 text-[10.5px] font-medium tracking-normal normal-case">{MODES[control.mode].chip}</span>
+			</a>
+			{#each governance as n (n.href)}
+				<a href={n.href} aria-current={n.on(path) ? 'page' : undefined} class={item(n.on(path))}>
+					<n.icon size={14} />
+					<span class="flex-1">{n.label}</span>
+					{#if n.href === '#/control/agents' && control.agents !== null}
+						<span class="tnum text-[11.5px] font-normal text-muted-foreground">{control.agents}</span>
+					{:else if n.href === '#/control/approvals' && control.pending > 0}
+						<span class="tnum inline-flex h-4.5 min-w-5 items-center justify-center rounded-full bg-queue-soft px-1.5 text-[11px] font-semibold text-queue-ink" aria-label="{control.pending} pending">{control.pending}</span>
+					{/if}
+				</a>
+			{/each}
+		</nav>
+	{/if}
 
 	<RunList {query} {activeId} />
 

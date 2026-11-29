@@ -6,12 +6,15 @@
 	import Logo from './Logo.svelte';
 	import { fleet } from '../state.svelte';
 	import { getKey } from '../api';
+	import { signinLink } from '../signin-link.svelte';
 
 	const github = $derived(fleet.methods?.github ?? false);
 	const devKey = $derived(fleet.methods?.dev_key ?? true);
 	let showKey = $state(false);
 	let key = $state('');
 	let error = $state(getKey() ? 'The saved key no longer works. Paste the current one.' : '');
+	// A sign-in link that didn't work says so, with how to get a new one.
+	$effect(() => { if (signinLink.error) error = signinLink.error; });
 	let busy = $state(false);
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();

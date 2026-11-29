@@ -29,21 +29,42 @@
 	import Chip from '#lib/sf/ui/control/Chip.svelte';
 	import PageHead from '#lib/sf/ui/control/PageHead.svelte';
 	import Switch from '#lib/sf/ui/Switch.svelte';
+	import { control } from '#lib/sf/control.svelte';
+	import { MODES, type Mode } from '#lib/sf/control';
 
 	let policies = $state<Policy[] | null>(null);
 	let agents = $state<Agent[]>([]);
 	let error = $state('');
 	/** The policy in the editor; '' is a new one. */
 	let selected = $state<string | null>(null);
-	let draft = $state<PolicyInput & { tools_text: string }>(blank());
+	let draft = $state<PolicyInput & { tools_text: string; guidance: string }>(blank());
 	let saving = $state(false);
 
-	function blank(): PolicyInput & { tools_text: string } {
-		return { name: '', description: '', scope: 'org', applies_to: '', tools: [], tools_text: '', category: '', decision: 'require_approval', priority: 50, active: true };
+	function blank(): PolicyInput & { tools_text: string; guidance: string } {
+		return { name: '', description: '', scope: 'org', applies_to: '', tools: [], tools_text: '', category: '', decision: 'require_approval', priority: 50, active: true, guidance: '' };
 	}
 	function pick(p: Policy) {
 		selected = p.id;
-		draft = { name: p.name, description: p.description, scope: p.scope, applies_to: p.applies_to, tools: p.tools, tools_text: p.tools.join('\n'), category: p.category, decision: p.decision, priority: p.priority, active: p.active };
+		draft = { name: p.name, description: p.description, scope: p.scope, applies_to: p.applies_to, tools: p.tools, tools_text: p.tools.join('\n'), category: p.category, decision: p.decision, priority: p.priority, active: p.active, guidance: p.guidance ?? '' };
+	}
+
+	// ---- the org's enforcement mode ----
+	const MODE_ORDER: Mode[] = ['off', 'watch', 'balanced', 'strict'];
+	let switching = $state<Mode | null>(null);
+	async function changeMode(m: Mode) {
+		if (m === control.mode || switching) return;
+		switching = m;
+		try {
+			const r = await control.set(m);
+			const kept = r.skipped ?? [];
+			toast.success(m === 'off' ? 'Control plane off: commands are no longer checked.' : `${MODES[m].title} is on from the next task.`, {
+				description: kept.length ? `Left as you edited them: ${kept.map((k) => k.name).join(', ')}.` : undefined
+			});
+			await load();
+		} catch (e) {
+			toast.error('Could not change the mode', { description: writeError(e) });
+		}
+		switching = null;
 	}
 	function startNew() {
 		selected = '';
@@ -74,7 +95,11 @@
 	const current = $derived(policies?.find((p) => p.id === selected) ?? null);
 	const canWrite = $derived(fleet.isOwner);
 	const appliesLabel = (p: Pick<Policy, 'scope' | 'applies_to'>) =>
-		p.scope === 'org' ? 'All agents' : p.scope === 'team' ? p.applies_to || 'No team chosen' : (agents.find((a) => a.id === p.applies_to)?.name ?? 'One agent');
+		p.scope === 'org' ? 'All agents'
+		: p.scope === 'team' ? p.applies_to || 'No team chosen'
+		: p.scope === 'repo' ? `Tasks in ${p.applies_to || 'one repo'}`
+		: (agents.find((a) => a.id === p.applies_to)?.name ?? 'One agent');
+	const repoKeys = $derived([...new Set(fleet.workers.flatMap((w) => (w.capabilities.repos ?? []).map((r) => r.id || r.name)))].sort());
 
 	async function toggle(p: Policy, on: boolean) {
 		try {
@@ -103,7 +128,8 @@
 			category: draft.category.trim(),
 			decision: draft.decision,
 			priority: Math.max(1, Math.round(Number(draft.priority) || 1)),
-			active: draft.active
+			active: draft.active,
+			guidance: draft.guidance.trim()
 		};
 		saving = true;
 		try {
@@ -163,6 +189,30 @@
 		{#snippet actions()}<Button class="h-8 text-[13px]" onclick={startNew} disabled={!canWrite} title={canWrite ? undefined : 'Only org owners can change policies'}><Plus class="size-3.5" />New policy</Button>{/snippet}
 	</PageHead>
 
+	{#if control.mode}
+		<div class="flex flex-col gap-2.5 rounded-xl border bg-card px-5 py-4" id="mode">
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<div class="min-w-0">
+					<h2 class="text-[14px] font-semibold">How careful agents are</h2>
+					<p class="mt-0.5 text-[12.5px] text-muted-foreground">{control.mode === 'off' ? 'Off: commands are not checked and nothing is recorded.' : MODES[control.mode].desc}</p>
+				</div>
+				<div class="flex" role="radiogroup" aria-label="Enforcement mode">
+					{#each MODE_ORDER as m, i (m)}
+						<button
+							type="button"
+							role="radio"
+							aria-checked={control.mode === m}
+							disabled={!canWrite || !!switching}
+							class="h-8.5 border border-input px-3 text-[12.5px] whitespace-nowrap disabled:cursor-default {i === 0 ? 'rounded-l-lg' : ''} {i === MODE_ORDER.length - 1 ? 'rounded-r-lg' : ''} {i ? 'border-l-0' : ''} {control.mode === m ? 'bg-foreground font-semibold text-background' : 'bg-card text-muted-foreground hover:text-foreground'}"
+							onclick={() => changeMode(m)}
+						>{switching === m ? '…' : MODES[m].title}</button>
+					{/each}
+				</div>
+			</div>
+			{#if !canWrite}<p class="text-[12px] text-muted-foreground">Only org owners can change this.</p>{/if}
+		</div>
+	{/if}
+
 	{#if error && !policies}
 		<p class="rounded-xl border border-dashed p-4 text-[13px] text-muted-foreground">Could not load policies: {error}</p>
 	{:else if !policies}
@@ -174,20 +224,20 @@
 				{#each policies as p (p.id)}
 					{@const d = DECISION[p.decision]}
 					<div class="{cols} border-t px-4 py-2.5 text-[13px] {p.id === selected ? 'bg-accent' : ''}">
-						<div class="min-w-0"><button type="button" class="text-left font-medium hover:underline" onclick={() => pick(p)}>{p.name}</button><div class="line-clamp-2 text-[12px] text-muted-foreground">{p.description}</div></div>
+						<div class="min-w-0"><button type="button" class="text-left font-medium hover:underline" onclick={() => pick(p)}>{p.name}</button>{#if p.edited}<span class="ml-1.5 text-[11px] text-muted-foreground">edited</span>{/if}<div class="line-clamp-2 text-[12px] text-muted-foreground">{p.description}</div></div>
 						<div class="min-w-0"><div>{SCOPE[p.scope]}</div><div class="truncate text-[12px] text-muted-foreground">{appliesLabel(p)}</div></div>
 						<span><Chip tone={p.active ? d.tone : 'off'}>{d.label}</Chip></span>
 						<span class="tnum font-mono">{p.priority}</span>
 						<Switch checked={p.active} onchange={(v) => toggle(p, v)} aria-label="{p.active ? 'Turn off' : 'Turn on'} {p.name}" />
 					</div>
 				{/each}
-				{#if !policies.length}<div class="border-t px-5 py-5 text-[13px] text-muted-foreground">No policies. Everything is denied.</div>{/if}
+				{#if !policies.length}<div class="border-t px-5 py-5 text-[13px] text-muted-foreground">{control.mode === 'off' ? 'No policies yet. Pick a mode above and Sidefleet sets up its defaults.' : 'No policies. Everything is denied.'}</div>{/if}
 			</div>
 
 			{#if selected !== null}
 				<form onsubmit={save} class="flex min-w-0 flex-[1_1_320px] flex-col gap-3.5 rounded-xl border bg-card px-5 py-4.5">
 					<div class="flex items-center justify-between gap-2">
-						<h2 class="text-[14px] font-semibold">{selected ? 'Edit policy' : 'New policy'}</h2>
+						<h2 class="text-[14px] font-semibold">{selected ? 'Edit policy' : 'New policy'}{#if current?.edited}<span class="ml-2 text-[11.5px] font-normal text-muted-foreground">Edited by hand, so modes leave it alone</span>{/if}</h2>
 						<Chip tone={draft.active ? 'ok' : 'off'} dot={false}>{draft.active ? 'Active' : 'Inactive'}</Chip>
 					</div>
 					<fieldset disabled={!canWrite} class="m-0 flex flex-col gap-3.5 border-0 p-0">
@@ -208,6 +258,9 @@
 							{:else if draft.scope === 'team'}
 								<Input bind:value={draft.applies_to} list="policy-teams" placeholder="Team name, as set on its agents" class="h-8.5 text-[13px]" />
 								<datalist id="policy-teams">{#each teams as t (t)}<option value={t}></option>{/each}</datalist>
+							{:else if draft.scope === 'repo'}
+								<Input bind:value={draft.applies_to} list="policy-repos" placeholder="github.com/acme/api" class="h-8.5 font-mono text-[12.5px]" />
+								<datalist id="policy-repos">{#each repoKeys as r (r)}<option value={r}></option>{/each}</datalist>
 							{:else}
 								<Select.Root type="single" bind:value={draft.applies_to}>
 									<Select.Trigger class="h-8.5 w-full text-[13px] text-foreground" aria-label="Agent">{agents.find((a) => a.id === draft.applies_to)?.name ?? 'Choose an agent'}</Select.Trigger>
@@ -217,6 +270,9 @@
 						</div>
 						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Tools and actions, one per line
 							<Textarea bind:value={draft.tools_text} rows={3} class="font-mono text-[12px]" placeholder={'shell.exec: psql, mysql\ngit.push: main, release/*'} />
+						</label>
+						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">What to do instead, told to the agent when it holds or blocks a call
+							<Input bind:value={draft.guidance} maxlength={300} class="h-8.5 text-[13px]" placeholder="Pushing to main isn't allowed; open a pull request instead." />
 						</label>
 						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Action category<Input bind:value={draft.category} maxlength={120} class="h-8.5 text-[13px]" placeholder="Access production database" /></label>
 						<fieldset class="m-0 flex flex-col gap-1 border-0 p-0">

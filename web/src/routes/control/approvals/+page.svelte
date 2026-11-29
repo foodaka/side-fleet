@@ -79,7 +79,10 @@
 			<div class="flex flex-col items-center gap-1.5 rounded-xl border bg-card px-5 py-10 text-center">
 				<ShieldCheck class="size-5 text-ok" />
 				<div class="font-semibold">Nothing is waiting on you</div>
-				<div class="text-[13px] text-muted-foreground">Every agent is running inside its policies.</div>
+				<div class="max-w-[460px] text-[13px] text-muted-foreground">
+					When a policy holds a command, it waits here for your OK, and nothing runs until someone decides.
+					{#if control.mode === 'balanced' || control.mode === 'strict'}To see one, run a task that pushes to main or queries a production database.{:else if control.mode === 'watch'}You're in Watch only, so nothing is held: turn on Balanced under <a href="#/control/policies" class="text-foreground underline underline-offset-2">Policies</a>, then run a task that pushes to main.{:else}Turn the control plane on under <a href="#/control/policies" class="text-foreground underline underline-offset-2">Policies</a> to start.{/if}
+				</div>
 			</div>
 		{/if}
 		{#each pending as r (r.id)}

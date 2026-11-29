@@ -36,7 +36,7 @@ export type Item =
 			at: string;
 	  }
 	| {
-			/** A tool call waiting for (or given) your decision ("Ask me"). */
+			/** A tool call waiting for (or given) your decision: "Ask me", or held by a policy. */
 			kind: 'approval';
 			key: string;
 			id: string;
@@ -48,6 +48,27 @@ export type Item =
 			message: string | null;
 			decidedBy: string | null;
 			expiresAt: string;
+			at: string;
+			/** `policy` when a policy held it; `ask` for the "Ask me" permission mode. */
+			holdKind: 'ask' | 'policy';
+			policy: { id: string; name: string } | null;
+			/** What to do instead, in one sentence. */
+			guidance: string | null;
+			/** The command it wants to run, redacted. */
+			command: string | null;
+	  }
+	| {
+			/** A call a policy blocked (`denied`), or in watch mode one it would have held or blocked (`noted`). */
+			kind: 'policy';
+			key: string;
+			outcome: 'denied' | 'noted';
+			/** For `noted`: what enforcing would have done. */
+			would: 'deny' | 'require_approval' | null;
+			name: string;
+			command: string;
+			policy: { id: string; name: string } | null;
+			reason: string | null;
+			guidance: string | null;
 			at: string;
 	  }
 	| { kind: 'note'; key: string; tone: 'muted' | 'err' | 'ok'; text: string; at: string; href?: string }
@@ -468,9 +489,19 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 		case 'approval_requested':
 			t.items.push({
 				kind: 'approval', key, id: p.id, runId: run.id, name: p.tool_name, summary: p.summary ?? '',
-				input: p.input ?? {}, status: p.status ?? 'pending', message: null, decidedBy: null, expiresAt: p.expires_at, at: ev.at
+				input: p.input ?? {}, status: p.status ?? 'pending', message: null, decidedBy: null, expiresAt: p.expires_at, at: ev.at,
+				holdKind: p.kind === 'policy' ? 'policy' : 'ask', policy: p.policy ?? null, guidance: p.guidance ?? null, command: p.command ?? null
 			});
 			t.activity = 'Waiting for you to approve';
+			break;
+		case 'policy_denied':
+		case 'policy_noted':
+			t.items.push({
+				kind: 'policy', key, outcome: ev.kind === 'policy_denied' ? 'denied' : 'noted',
+				would: p.would === 'deny' || p.would === 'require_approval' ? p.would : null,
+				name: p.tool_name ?? '', command: p.command ?? p.tool_name ?? '', policy: p.policy ?? null,
+				reason: p.reason ?? null, guidance: p.guidance ?? null, at: ev.at
+			});
 			break;
 		case 'approval_decided': {
 			const a = t.items.find((x) => x.kind === 'approval' && x.id === p.id);

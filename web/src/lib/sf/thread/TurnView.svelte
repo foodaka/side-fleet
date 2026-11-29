@@ -14,6 +14,7 @@
 	import { agentModel, agentName, clock, durationMs, effortName, permName, repoLabel, scheduled, startTime, until } from '../format';
 	import ToolGroup from './ToolGroup.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
+	import PolicyNote from './PolicyNote.svelte';
 	import ToolImages from './ToolImages.svelte';
 	import AttachedFiles from './AttachedFiles.svelte';
 	import ChangesCard from '../diff/ChangesCard.svelte';
@@ -213,6 +214,8 @@
 					<ToolGroup tools={it.tools} {live} />
 				{:else if it.kind === 'approval'}
 					<ApprovalCard item={it} agent={run.agent} {live} {ondecide} />
+				{:else if it.kind === 'policy'}
+					<PolicyNote item={it} />
 				{:else if it.kind === 'note'}
 					<p class="py-1 text-[13px] {it.tone === 'err' ? 'text-err-ink' : it.tone === 'ok' ? 'text-ok-ink' : 'text-muted-foreground'}">{#if it.href}<a href={it.href} target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:opacity-80">{it.text}</a>{:else}{it.text}{/if}</p>
 				{:else if it.kind === 'stderr-group'}

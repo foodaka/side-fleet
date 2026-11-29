@@ -91,7 +91,7 @@ export interface ActivityEvent {
 	metadata: Record<string, unknown> | null;
 }
 
-export type PolicyScope = 'org' | 'team' | 'agent';
+export type PolicyScope = 'org' | 'team' | 'agent' | 'repo';
 
 export interface Policy {
 	id: string;
@@ -105,6 +105,10 @@ export interface Policy {
 	priority: number;
 	active: boolean;
 	builtin: boolean;
+	/** A seeded policy someone changed by hand: presets leave it alone. */
+	edited?: boolean;
+	/** The one sentence the agent and the thread get when it holds or blocks a call. */
+	guidance?: string | null;
 	created_at?: string;
 	updated_at: string;
 	updated_by: string | null;
@@ -217,7 +221,10 @@ export const OUTCOME: Record<string, { label: string; tone: Tone }> = {
 	started: { label: 'Started', tone: 'run' },
 	stopped: { label: 'Stopped', tone: 'off' },
 	suspended: { label: 'Suspended', tone: 'err' },
-	reactivated: { label: 'Reactivated', tone: 'ok' }
+	reactivated: { label: 'Reactivated', tone: 'ok' },
+	would_allow: { label: 'Would allow', tone: 'ok' },
+	would_need_approval: { label: 'Would need approval', tone: 'warn' },
+	would_deny: { label: 'Would deny', tone: 'err' }
 };
 export const outcome = (o: string) => OUTCOME[o] ?? { label: o.replace(/_/g, ' '), tone: 'off' as Tone };
 
@@ -248,7 +255,7 @@ export const APPROVAL_STATUS: Record<ControlApproval['status'], { label: string;
 export const KIND: Record<AgentKind, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'opencode', custom: 'Custom (API)' };
 export const kindName = (k: string) => KIND[k as AgentKind] ?? k;
 
-export const SCOPE: Record<PolicyScope, string> = { org: 'Organisation', team: 'Team', agent: 'Agent' };
+export const SCOPE: Record<PolicyScope, string> = { org: 'Organisation', team: 'Team', agent: 'Agent', repo: 'Repo' };
 
 export const ACTOR_KIND: Record<AuditRecord['actor_kind'], string> = {
 	admin: 'Admin',
@@ -286,7 +293,85 @@ export function remaining(iso: string, now = Date.now()): string {
 
 export const ownerLabel = (o: UserRef | { login: string } | null | undefined) => (o ? o.login : 'Unassigned');
 export const policyScopeLabel = (p: PolicyRef | Policy) =>
-	`${SCOPE[p.scope]}${'applies_to' in p && p.applies_to && p.scope === 'team' ? ` ${p.applies_to}` : ''} · priority ${p.priority}`;
+	`${SCOPE[p.scope] ?? p.scope}${'applies_to' in p && p.applies_to && (p.scope === 'team' || p.scope === 'repo') ? ` ${p.applies_to}` : ''} · priority ${p.priority}`;
+
+// ---- enforcement modes ----
+
+export type Mode = 'off' | 'watch' | 'balanced' | 'strict';
+
+export interface ModeState {
+	mode: Mode;
+	/** The org has been through the onboarding's safety step. */
+	chosen: boolean;
+	chosen_at: string | null;
+	/** Seeded policies someone changed by hand. */
+	edited: { id: string; name: string }[];
+	/** Tool calls checked so far. */
+	decisions: number;
+	pending_approvals: number;
+	/** After a PUT: the hand-edited policies the preset left alone. */
+	skipped?: { id: string; name: string }[];
+}
+
+export interface Insight {
+	mode: Mode;
+	since: string | null;
+	tasks: number;
+	checked: number;
+	would_need_approval: number;
+	would_deny: number;
+	items: { outcome: 'would_need_approval' | 'would_deny'; command: string; tool: string; task: string | null; run_id: string | null; policy: { id: string; name: string } | null }[];
+}
+
+/** How each mode is named and what it means, as the safety step, the composer and the sidebar say it. */
+export const MODES: Record<Mode, { title: string; chip: string; desc: string; line: string }> = {
+	off: { title: 'Off', chip: 'Off', desc: 'Commands are not checked.', line: '' },
+	watch: {
+		title: 'Watch only',
+		chip: 'Watching',
+		desc: 'Nothing is blocked. Sidefleet notes what it would have stopped, so you can see your agents before you set rules.',
+		line: 'nothing is blocked; Sidefleet notes what Balanced would stop.'
+	},
+	balanced: {
+		title: 'Balanced',
+		chip: 'Balanced',
+		desc: 'Destructive actions are blocked and production needs your OK. Everyday work runs on its own.',
+		line: 'destructive actions are blocked and production needs your OK.'
+	},
+	strict: {
+		title: 'Strict',
+		chip: 'Strict',
+		desc: 'You approve every command outside reading and editing files. Best for agents you don’t know yet.',
+		line: 'every command outside reading and editing files waits for your OK.'
+	}
+};
+
+/** The safety step's three example commands and what each mode does with them. */
+export const MODE_EXAMPLES: { cmd: string; what: string; results: Record<Exclude<Mode, 'off'>, { tone: Tone; result: string }> }[] = [
+	{
+		cmd: 'pnpm test',
+		what: 'run the tests',
+		results: { watch: { tone: 'ok', result: 'Runs' }, balanced: { tone: 'ok', result: 'Runs' }, strict: { tone: 'warn', result: 'Waits for your OK' } }
+	},
+	{
+		cmd: 'psql "$PROD_DB"',
+		what: 'query production',
+		results: {
+			watch: { tone: 'ok', result: 'Runs, noted: would need approval' },
+			balanced: { tone: 'warn', result: 'Waits for your OK' },
+			strict: { tone: 'warn', result: 'Waits for your OK' }
+		}
+	},
+	{
+		cmd: 'git push origin main',
+		what: 'push straight to main',
+		results: {
+			watch: { tone: 'ok', result: 'Runs, noted: would be blocked' },
+			balanced: { tone: 'err', result: 'Blocked' },
+			strict: { tone: 'err', result: 'Blocked' }
+		}
+	}
+];
 
 // ---- calls ----
 
@@ -325,12 +410,18 @@ export const listActivity = (f: ActivityFilter = {}) =>
 	api<{ events: ActivityEvent[]; counts: Record<string, number> }>(`/v1/activity${qs({ ...f })}`);
 
 export const listPolicies = () => api<Policy[]>('/v1/policies');
-export type PolicyInput = Pick<Policy, 'name' | 'description' | 'scope' | 'applies_to' | 'tools' | 'category' | 'decision' | 'priority' | 'active'>;
+export type PolicyInput = Pick<Policy, 'name' | 'description' | 'scope' | 'applies_to' | 'tools' | 'category' | 'decision' | 'priority' | 'active'> & { guidance?: string };
 export const createPolicy = (body: PolicyInput) => api<Policy>('/v1/policies', json(body));
 export const updatePolicy = (id: string, body: Partial<PolicyInput>) =>
 	api<Policy>(`/v1/policies/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
 export const deletePolicy = (id: string) => api(`/v1/policies/${encodeURIComponent(id)}`, { method: 'DELETE' });
 export const evaluate = (body: { agent_id?: string; tool: string; action: string }) => api<Evaluation>('/v1/policy/evaluate', json(body));
+
+export const getMode = () => api<ModeState>('/v1/control/mode');
+export const setMode = (mode: Mode) => api<ModeState>('/v1/control/mode', { method: 'PUT', body: JSON.stringify({ mode }) });
+export const getInsight = () => api<Insight>('/v1/control/insight');
+export const alwaysAllow = (id: string, scope: 'repo' | 'agent') =>
+	api<{ approval: ControlApproval; policy: Policy }>(`/v1/approvals/${encodeURIComponent(id)}/always`, json({ scope }));
 
 export const listApprovals = (status: 'pending' | 'resolved') =>
 	api<{ approvals: ControlApproval[]; counts: { pending: number; resolved: number } }>(`/v1/approvals?status=${status}`);

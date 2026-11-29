@@ -33,6 +33,7 @@
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import { control } from '#lib/sf/control.svelte';
+	import { signinLink } from '#lib/sf/signin-link.svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -69,6 +70,8 @@
 
 	const path = $derived(page.url.hash.replace(/^#/, '') || '/');
 	const joining = $derived(path.startsWith('/join/'));
+	// A one-time sign-in link is being swapped for the key: no sign-in screen in the meantime.
+	const linking = $derived(path.startsWith('/signin/') || signinLink.busy);
 	// Back from GitHub sign-in with an invite opened before it: go on to join.
 	$effect(() => {
 		if (!fleet.me?.user || joining) return;
@@ -108,11 +111,11 @@
 		try { localStorage.setItem(SIDEBAR, collapsed ? 'collapsed' : 'open'); } catch { /* storage blocked */ }
 	}
 	const rail = $derived([
-		...(control.available ? [{ href: '#/control', label: 'Control plane', icon: ShieldCheck, on: (p: string) => p.startsWith('/control') }] : []),
 		{ href: '#/runs', label: 'Overview', icon: LayoutGrid, on: (p: string) => p === '/runs' },
 		{ href: '#/pulls', label: 'Pull requests', icon: GitPullRequest, on: (p: string) => p.startsWith('/pulls') },
 		{ href: '#/rooms', label: 'Rooms', icon: Boxes, on: (p: string) => p.startsWith('/rooms') },
 		{ href: '#/machines', label: 'Machines', icon: ServerCog, on: (p: string) => p.startsWith('/machines') },
+		...(control.available && control.mode ? [{ href: '#/control', label: 'Control plane', icon: ShieldCheck, on: (p: string) => p.startsWith('/control') }] : []),
 		...(fleet.me?.user ? [{ href: '#/team', label: 'Team', icon: UsersRound, on: (p: string) => p.startsWith('/team') }] : [])
 	]);
 	const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -229,7 +232,7 @@
 	</div>
 </Tooltip.Provider>
 
-{#if fleet.needsSignIn && !joining}<SignIn />{/if}
+{#if fleet.needsSignIn && !joining && !linking}<SignIn />{/if}
 <RepoPicker />
 <NewProject />
 <NewOrgDialog />

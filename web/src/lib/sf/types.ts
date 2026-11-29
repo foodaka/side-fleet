@@ -173,7 +173,7 @@ export interface Capabilities {
 		ollama?: { version: string; models: string[] };
 	};
 	/** `id` is the project's identity across machines (normalised git remote, or the folder name). */
-	repos: { name: string; path: string; id?: string }[];
+	repos: { name: string; path: string; id?: string; /** When the last commit in that checkout was made (newer workers). */ last_commit_at?: string }[];
 	hostname: string;
 	os: string;
 	version: string;

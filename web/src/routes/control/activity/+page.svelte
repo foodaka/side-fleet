@@ -3,6 +3,7 @@
 	import { onMount, untrack } from 'svelte';
 	import * as Select from '#lib/components/ui/select';
 	import { Button } from '#lib/components/ui/button';
+	import { control } from '#lib/sf/control.svelte';
 	import { listActivity, listAgents, EVENT_TYPES, type ActivityEvent, type ActivityFilter, type Agent } from '#lib/sf/control';
 	import Chip from '#lib/sf/ui/control/Chip.svelte';
 	import PageHead from '#lib/sf/ui/control/PageHead.svelte';
@@ -92,8 +93,16 @@
 		{ id: 'allowed', label: 'Allowed', n: counts.allowed ?? 0 },
 		{ id: 'approval_required', label: 'Needs approval', n: counts.approval_required ?? 0 },
 		{ id: 'denied', label: 'Denied', n: counts.denied ?? 0 },
-		{ id: 'failed', label: 'Failed', n: counts.failed ?? 0 }
+		{ id: 'failed', label: 'Failed', n: counts.failed ?? 0 },
+		// Watch mode records what enforcing would have done.
+		...((counts.would_need_approval ?? 0) + (counts.would_deny ?? 0) > 0
+			? [
+				{ id: 'would_need_approval', label: 'Would need approval', n: counts.would_need_approval ?? 0 },
+				{ id: 'would_deny', label: 'Would deny', n: counts.would_deny ?? 0 }
+			]
+			: [])
 	]);
+	const filtering = $derived(agent !== 'all' || owner !== 'all' || team !== 'all' || type !== 'all' || outcome !== 'all' || range !== 'today');
 	const RANGES: Record<string, string> = { today: 'Today', '7d': 'Last 7 days', '30d': 'Last 30 days' };
 	const agentLabel = $derived(agent === 'all' ? 'All agents' : (agents.find((a) => a.id === agent)?.name ?? 'Agent'));
 	const ownerLabel = $derived(owner === 'all' ? 'Anyone' : (owners.find(([id]) => id === owner)?.[1] ?? 'Owner'));
@@ -164,7 +173,16 @@
 		<p class="text-[13px] text-muted-foreground">Loading…</p>
 	{:else}
 		<div class="rounded-xl border bg-card">
-			<ActivityRows {events} empty="Nothing matches these filters." />
+			{#if !events.length && !filtering}
+				<div class="flex flex-col items-center gap-1.5 px-5 py-10 text-center">
+					<div class="font-semibold">No activity yet today</div>
+					<div class="max-w-[460px] text-[13px] text-muted-foreground">
+						Every command your agents run shows up here with what the policies decided: allowed, held for approval or blocked{#if control.mode === 'watch'}, or in Watch only what Balanced would have done{/if}. Run a task to see it, or widen the date range.
+					</div>
+				</div>
+			{:else}
+				<ActivityRows {events} empty="Nothing matches these filters." />
+			{/if}
 		</div>
 		{#if more}<Button variant="outline" size="sm" class="self-center" onclick={loadMore}>Show older</Button>{/if}
 	{/if}

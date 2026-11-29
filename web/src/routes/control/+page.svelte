@@ -20,6 +20,8 @@
 	import Chip from '#lib/sf/ui/control/Chip.svelte';
 	import PageHead from '#lib/sf/ui/control/PageHead.svelte';
 	import ActivityRows from '#lib/sf/ui/control/ActivityRows.svelte';
+	import ControlOff from '#lib/sf/ui/control/ControlOff.svelte';
+	import { control } from '#lib/sf/control.svelte';
 
 	let sum = $state<Summary | null>(null);
 	let agents = $state<Agent[]>([]);
@@ -30,6 +32,7 @@
 	const NOTABLE = new Set(['denied', 'approval_required', 'failed', 'suspended', 'approved', 'rejected']);
 
 	async function load() {
+		if (control.mode === 'off') return;
 		try {
 			const [s, a, p, act] = await Promise.all([summary(), listAgents(), listApprovals('pending'), listActivity({ limit: 100 })]);
 			sum = s;
@@ -41,8 +44,9 @@
 			error = (e as Error).message;
 		}
 	}
+	// Turned on from the explainer: load the dashboard straight away.
+	$effect(() => { if (control.mode && control.mode !== 'off') void load(); });
 	onMount(() => {
-		void load();
 		const t = setInterval(load, 15_000);
 		return () => clearInterval(t);
 	});
@@ -78,6 +82,9 @@
 
 <svelte:head><title>Control plane · Sidefleet</title></svelte:head>
 
+{#if control.mode === 'off'}
+	<ControlOff />
+{:else}
 <section class="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 pt-8 pb-[calc(3rem+env(safe-area-inset-bottom))] md:px-8">
 	<PageHead title="Dashboard" sub="Every agent in {orgName}: who owns it, what it is doing, and what it is allowed to do." />
 
@@ -180,3 +187,4 @@
 		<ActivityRows events={recent} head={false} empty="No denials, approvals or failures yet." />
 	</div>
 </section>
+{/if}

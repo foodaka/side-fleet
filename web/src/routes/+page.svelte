@@ -1,12 +1,11 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { projects } from '#lib/sf/projects.svelte';
 	import ProjectIcon from '#lib/sf/ui/ProjectIcon.svelte';
 	import * as Select from '#lib/components/ui/select';
 	import { Kbd } from '#lib/components/ui/kbd';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
-	import Check from '@lucide/svelte/icons/check';
 	import FolderPlus from '@lucide/svelte/icons/folder-plus';
 	import Paperclip from '@lucide/svelte/icons/paperclip';
 	import Cpu from '@lucide/svelte/icons/cpu';
@@ -27,6 +26,11 @@
 	import StartAtPicker from '#lib/sf/ui/StartAtPicker.svelte';
 	import StatusDot from '#lib/sf/ui/StatusDot.svelte';
 	import SlashMenu from '#lib/sf/ui/SlashMenu.svelte';
+	import SafetyStep from '#lib/sf/ui/SafetyStep.svelte';
+	import SafetyLine from '#lib/sf/ui/SafetyLine.svelte';
+	import StepStrip from '#lib/sf/ui/StepStrip.svelte';
+	import { control } from '#lib/sf/control.svelte';
+	import { MODES } from '#lib/sf/control';
 
 	const PICK = '__pick__';
 	const NEW = '__new__';
@@ -180,11 +184,48 @@
 
 	const recent = $derived(fleet.runs.slice(0, 6));
 	const noMachines = $derived(fleet.loaded && fleet.myOnline.length === 0);
-	const examples = [
-		'Find why the login test is flaky and fix it',
-		'Summarise what changed on main this week',
-		'Add a dark mode toggle to the settings page'
-	];
+	const firstTask = $derived(!fleet.runs.length);
+	// Onboarding's safety step: before the first task, once per org, for whoever can choose.
+	const safety = $derived(firstTask && control.available && control.mode !== null && !control.chosen && fleet.isOwner);
+	const policiesOn = $derived(control.available && !!control.mode && control.mode !== 'off');
+
+	// The checkouts you committed to in the last 30 days, newest first: the first task starts in one.
+	const MONTH = 30 * 86_400_000;
+	const committed = $derived.by(() => {
+		const latest = new Map<string, number>();
+		for (const w of fleet.myOnline) {
+			for (const r of w.capabilities.repos ?? []) {
+				const t = r.last_commit_at ? Date.parse(r.last_commit_at) : NaN;
+				if (!Number.isFinite(t) || fleet.now - t > MONTH) continue;
+				const k = repoKey(r);
+				latest.set(k, Math.max(latest.get(k) ?? 0, t));
+			}
+		}
+		return [...latest.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k]) => k);
+	});
+	function pickCommitted(r: string) {
+		if (!repos.includes(r)) extraRepo = r;
+		repo = r;
+		save('sidefleet_repo', r);
+	}
+	// Start in the one you committed to last, once, unless you already picked one of them.
+	let preselected = false;
+	$effect(() => {
+		if (preselected || !firstTask || !committed.length) return;
+		preselected = true;
+		const first = committed[0];
+		if (!committed.includes(untrack(() => repo))) untrack(() => pickCommitted(first));
+	});
+
+	const POLICY_DEMO = 'See a policy at work: commit a README tweak and push to main';
+	const examples = $derived.by(() => {
+		const name = repo ? repoLabel(repo).split('/').pop() : '';
+		const ideas = name
+			? [`Find and fix a failing test in ${name}`, `Summarise what changed in ${name} this week`]
+			: ['Find why the login test is flaky and fix it', 'Summarise what changed on main this week', 'Add a dark mode toggle to the settings page'];
+		return policiesOn ? [...ideas, POLICY_DEMO] : ideas;
+	});
+	const exampleTask = (ex: string) => (ex === POLICY_DEMO ? 'Make a small wording fix in the README, commit it, and push it straight to main with `git push origin main`.' : ex);
 </script>
 
 <svelte:head><title>Sidefleet</title></svelte:head>
@@ -227,17 +268,22 @@
 			<StatusDot status="queued" class="pulse-run" />Waiting for a machine to check in. This page updates by itself.
 		</p>
 	</section>
+{:else if safety}
+	<SafetyStep machine={fleet.myOnline[0]?.display_name ?? 'Machine'} />
 {:else}
 	<section class="mx-auto flex w-full max-w-3xl flex-col gap-10 px-4 pt-[14vh] pb-16">
 		<form class="flex flex-col gap-3" onsubmit={run}>
-			{#if !fleet.runs.length}
-				<ol class="mb-4 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground" aria-label="Getting started">
-					<li class="inline-flex items-center gap-1.5"><span class="grid size-4 place-items-center rounded-full bg-ok text-white"><Check class="size-2.5" strokeWidth={3.5} /></span>Signed in</li>
-					<li aria-hidden="true" class="h-px w-5 bg-ok/50"></li>
-					<li class="inline-flex items-center gap-1.5"><span class="grid size-4 place-items-center rounded-full bg-ok text-white"><Check class="size-2.5" strokeWidth={3.5} /></span>{fleet.myOnline[0]?.display_name ?? 'Machine'} connected</li>
-					<li aria-hidden="true" class="h-px w-5 bg-border"></li>
-					<li class="inline-flex items-center gap-1.5 font-medium text-foreground" aria-current="step"><span class="tnum grid size-4 place-items-center rounded-full bg-foreground text-[10px] text-background">{fleet.setup?.worker_token ? 3 : 4}</span>Run your first task</li>
-				</ol>
+			{#if firstTask}
+				<div class="mb-4">
+					<StepStrip
+						steps={[
+							{ label: 'Signed in', done: true },
+							{ label: `${fleet.myOnline[0]?.display_name ?? 'Machine'} connected`, done: true },
+							...(policiesOn && control.chosen ? [{ label: MODES[control.mode!].title, done: true }] : []),
+							{ label: 'First task', done: false }
+						]}
+					/>
+				</div>
 			{/if}
 			<h1 class="text-center text-[28px] leading-tight font-medium tracking-tight">What should run?</h1>
 			<div class="relative rounded-2xl border border-input bg-card shadow-[0_1px_3px_rgb(0_0_0/0.04)] transition-shadow focus-within:shadow-[0_0_0_4px_color-mix(in_oklab,var(--ring)_8%,transparent)]">
@@ -328,6 +374,26 @@
 					{#if iso === 'worktree' && failover}<br />If that machine drops, the task moves to another one; its branch is pushed to origin as it goes.{/if}
 				{/if}
 			</p>
+			<SafetyLine />
+			{#if firstTask && committed.length}
+				<div class="flex flex-col items-center gap-2">
+					<div class="text-[12.5px] text-muted-foreground">
+						Repos you committed to this month
+						<button type="button" class="ml-1 text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" onclick={() => (fleet.pickerOpen = true)}>Change</button>
+					</div>
+					<div class="flex flex-wrap justify-center gap-1.5" role="group" aria-label="Recent repos">
+						{#each committed as r (r)}
+							<button
+								type="button"
+								aria-pressed={repo === r}
+								class="inline-flex h-7 max-w-[14rem] items-center gap-1.5 rounded-full border px-3 font-mono text-[12px] transition-colors
+									{repo === r ? 'border-foreground bg-foreground text-background' : 'bg-card text-foreground hover:bg-accent'}"
+								onclick={() => pickCommitted(r)}
+							><span class="truncate">{repoLabel(r).split('/').pop()}</span></button>
+						{/each}
+					</div>
+				</div>
+			{/if}
 			{#if stats}
 				<div class="tnum -mt-1 flex flex-wrap justify-center gap-1.5 text-xs text-muted-foreground" aria-label="{target?.display_name} right now">
 					<span class="inline-flex h-6 items-center gap-1.5 rounded-full border bg-card px-2.5" title="CPU busy, {stats.cpu_cores} cores"><Cpu class="size-3.5" />{Math.round(stats.cpu_percent)}% of {stats.cpu_cores} cores</span>
@@ -366,10 +432,17 @@
 				</ul>
 			</div>
 		{:else}
-			<div class="flex flex-wrap justify-center gap-2">
-				{#each examples as ex}
-					<button type="button" class="rounded-full border px-3 py-1.5 text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground" onclick={() => { task = ex; box?.focus(); }}>{ex}</button>
-				{/each}
+			<div class="flex flex-col items-center gap-2.5">
+				{#if repo}<div class="text-[12.5px] text-muted-foreground">Ideas for {repoLabel(repo).split('/').pop()}</div>{/if}
+				<div class="flex flex-wrap justify-center gap-2">
+					{#each examples as ex (ex)}
+						<button
+							type="button"
+							class="rounded-full border px-3 py-1.5 text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground {ex === POLICY_DEMO ? 'border-dashed' : ''}"
+							onclick={() => { task = exampleTask(ex); box?.focus(); }}
+						>{ex}</button>
+					{/each}
+				</div>
 			</div>
 		{/if}
 	</section>

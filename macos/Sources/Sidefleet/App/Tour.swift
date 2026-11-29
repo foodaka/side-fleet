@@ -53,7 +53,12 @@ enum Tour {
                 if name == "pr-sheet" { stores.prSheetThread = "demo-checkout" }
                 if name == "onboarding-safety" { stores.onboardingPreview = .safety }
                 if name == "first-task" { stores.onboardingPreview = .firstTask }
-                if name == "overview-insight" { await stores.fleet.setEnforcement(.watch, quiet: true) }
+                if name == "overview-insight" {
+                    await stores.fleet.setEnforcement(.watch, quiet: true)
+                    // Leave Overview first, so it opens again at the top where the card is.
+                    stores.route = .pullRequests
+                    try? await Task.sleep(for: .seconds(1))
+                }
                 stores.route = route
                 try? await Task.sleep(for: .seconds(name == "sidebar-projects" ? 3.5 : 2.5))
                 if name == "pr-sheet" {

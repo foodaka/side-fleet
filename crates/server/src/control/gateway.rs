@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::activity::{self, NewEvent};
 use super::agents::AgentRow;
 use super::audit::{self, Actor, Investigate, NewRecord};
+use super::mode::Mode;
 use super::policies::{self, Policy};
 use crate::approvals::{self, Hold, RequestOutcome};
 
@@ -39,6 +40,9 @@ pub struct CheckRequest {
     pub timeout_secs: Option<u64>,
     #[serde(default)]
     pub agent_id: Option<Uuid>,
+    /// The dry-run evaluator only: check as a task in this repo would be.
+    #[serde(default)]
+    pub repo: Option<String>,
 }
 
 impl CheckRequest {
@@ -64,8 +68,23 @@ pub struct Evaluated {
     pub elapsed_ms: f64,
 }
 
-/// Decide a call for `agent` (or for any agent, under org policies only).
-pub async fn evaluate_call(pool: &PgPool, org: Uuid, agent: Option<&AgentRow>, tool_name: &str, input: &Value, workdir: Option<&str>) -> sqlx::Result<Evaluated> {
+/// The one sentence an agent is told about a decision, with what to do instead.
+pub fn reason_for(policy: Option<&Policy>, decision: Decision) -> String {
+    let with = |p: &Policy, what: &str| {
+        let g = p.guidance.trim().trim_end_matches('.');
+        if g.is_empty() { format!("Sidefleet's \"{}\" rule {what}.", p.name) } else { format!("Sidefleet's \"{}\" rule {what}: {g}.", p.name) }
+    };
+    match (policy, decision) {
+        (Some(p), Decision::Deny) => with(p, "blocked this"),
+        (Some(p), Decision::RequireApproval) => with(p, "holds this for a person's OK"),
+        (Some(p), Decision::Allow) => format!("Allowed by Sidefleet's \"{}\" rule.", p.name),
+        (None, _) => "No Sidefleet rule allows this action, so it was blocked: do it another way, or ask a person to add a rule for it.".to_string(),
+    }
+}
+
+/// Decide a call for `agent` (or for any agent, under org policies only) from a task in
+/// `repo`.
+pub async fn evaluate_call(pool: &PgPool, org: Uuid, agent: Option<&AgentRow>, repo: Option<&str>, tool_name: &str, input: &Value, workdir: Option<&str>) -> sqlx::Result<Evaluated> {
     let started = std::time::Instant::now();
     let actions = classify(tool_name, input, workdir);
     if let Some(a) = agent.filter(|a| a.suspended()) {
@@ -75,21 +94,21 @@ pub async fn evaluate_call(pool: &PgPool, org: Uuid, agent: Option<&AgentRow>, t
             overridden: vec![],
             action: actions[0].clone(),
             actions,
-            reason: format!("Sidefleet refused this call: the agent is suspended (agent suspended). {}", a.suspend_reason.clone().unwrap_or_default()).trim().to_string(),
+            reason: format!(
+                "Sidefleet refused this call because the agent is suspended (agent suspended): stop and tell the person. {}",
+                a.suspend_reason.clone().unwrap_or_default()
+            )
+            .trim()
+            .to_string(),
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
         });
     }
-    let applicable = policies::for_agent(pool, org, agent).await?;
+    let applicable = policies::for_agent(pool, org, agent, repo).await?;
     let rules: Vec<_> = applicable.iter().map(Policy::rule).collect();
     let e = evaluate(&rules, &actions);
     let policy = e.rule.and_then(|id| applicable.iter().find(|p| p.id == id).cloned());
     let overridden = e.matched.iter().filter(|id| Some(**id) != e.rule).filter_map(|id| applicable.iter().find(|p| p.id == *id).cloned()).collect();
-    let reason = match (&policy, e.decision) {
-        (Some(p), Decision::Deny) => format!("Denied by the Sidefleet policy \"{}\". {}", p.name, p.description).trim().to_string(),
-        (None, _) => "No Sidefleet policy allows this action, so it is denied.".to_string(),
-        (Some(p), Decision::RequireApproval) => format!("The Sidefleet policy \"{}\" needs someone to approve this action.", p.name),
-        (Some(p), Decision::Allow) => format!("Allowed by the Sidefleet policy \"{}\".", p.name),
-    };
+    let reason = reason_for(policy.as_ref(), e.decision);
     let action = actions.get(e.action).cloned().unwrap_or_else(|| actions[0].clone());
     Ok(Evaluated { decision: e.decision, policy, overridden, actions, action, reason, elapsed_ms: started.elapsed().as_secs_f64() * 1000.0 })
 }
@@ -122,13 +141,37 @@ pub struct Checked {
     pub events: Vec<RunEvent>,
 }
 
-/// Check one call for real: decide, record, and for `require_approval` create the approval
-/// (on `run` when there is one). `worker_id` is the machine running `run`.
+/// Append a thread event to `run` (for the task page).
+async fn run_event(pool: &PgPool, org: Uuid, run: Uuid, kind: &str, payload: &Value) -> sqlx::Result<Option<RunEvent>> {
+    let mut tx = pool.begin().await?;
+    if crate::db::lock_run(&mut tx, Some(org), run).await?.is_none() {
+        return Ok(None);
+    }
+    let ev = crate::db::append_event_locked(&mut tx, run, kind, payload).await?;
+    tx.commit().await?;
+    Ok(Some(ev))
+}
+
+/// Check one call for real under the org's enforcement mode: decide, record, and when
+/// enforcing a `require_approval`, create the approval (on `run` when there is one).
+/// `worker_id` is the machine running `run`. In `off` nothing is checked or recorded; in
+/// `watch` everything is checked and recorded as what would have happened, and the call
+/// always goes ahead (a suspended agent excepted).
 pub async fn check(pool: &PgPool, org: Uuid, agent: &AgentRow, run: Option<(&Run, &str)>, req: &CheckRequest) -> sqlx::Result<Option<Checked>> {
     let Some((tool_name, raw)) = req.call() else { return Ok(None) };
     let input = redact_tool_input(&raw, approvals::MAX_INPUT_STRING_BYTES);
     let digest = action_digest(&tool_name, &input);
-    let e = evaluate_call(pool, org, Some(agent), &tool_name, &input, req.workdir.as_deref()).await?;
+    let mode = super::mode::get(pool, org).await?;
+    if mode == Mode::Off {
+        return Ok(Some(Checked {
+            body: json!({"decision": "allow", "would": null, "mode": "off", "policy": null, "reason": "", "digest": digest, "actions": [], "approval": null}),
+            events: vec![],
+        }));
+    }
+    let repo = run.map(|(r, _)| r.repo.as_str());
+    let e = evaluate_call(pool, org, Some(agent), repo, &tool_name, &input, req.workdir.as_deref()).await?;
+    // Watch enforces nothing, except a suspension, which is not a policy.
+    let enforcing = mode.enforcing() || agent.suspended();
     let context = match (run, &req.context) {
         (Some((r, _)), _) => run_context(r),
         (None, Some(c)) if c.is_object() => c.clone(),
@@ -141,12 +184,52 @@ pub async fn check(pool: &PgPool, org: Uuid, agent: &AgentRow, run: Option<(&Run
         _ => command.clone(),
     };
     let policy_pair = e.policy.as_ref().map(|p| (p.id, p.name.clone()));
+    let policy_json = e.policy.as_ref().map(|p| json!({"id": p.id, "name": p.name}));
+    let guidance = e.policy.as_ref().map(|p| p.guidance.clone()).filter(|g| !g.is_empty());
     let mut events = Vec::new();
     let mut decision = e.decision;
     let mut reason = e.reason.clone();
     let mut approval = Value::Null;
-    let metadata = json!({"elapsed_ms": e.elapsed_ms, "digest": digest, "tool_name": tool_name, "tool_use_id": req.tool_use_id,
+    let metadata = json!({"elapsed_ms": e.elapsed_ms, "digest": digest, "tool_name": tool_name, "tool_use_id": req.tool_use_id, "mode": mode.as_str(),
                           "actions": e.actions, "overridden": e.overridden.iter().map(|p| p.name.clone()).collect::<Vec<_>>()});
+
+    if !enforcing {
+        // Watch: record what would have happened and let the call through.
+        let would = match e.decision {
+            Decision::Allow => "would_allow",
+            Decision::RequireApproval => "would_need_approval",
+            Decision::Deny => "would_deny",
+        };
+        activity::record(
+            pool,
+            org,
+            NewEvent {
+                agent_id: Some(agent.id),
+                run_id: run.map(|(r, _)| r.id),
+                kind: "tool_call",
+                tool: e.action.tool.clone(),
+                action: shown,
+                context,
+                outcome: would,
+                policy: policy_pair,
+                decision: Some(e.decision.as_str()),
+                metadata,
+            },
+        )
+        .await?;
+        if let (Some((r, _)), true) = (run, e.decision != Decision::Allow) {
+            let noted = json!({"would": e.decision.as_str(), "tool_name": tool_name, "tool_use_id": req.tool_use_id, "command": command,
+                               "policy": policy_json, "guidance": guidance});
+            events.extend(run_event(pool, org, r.id, "policy_noted", &noted).await?);
+        }
+        super::agents::touch(pool, agent.id).await?;
+        return Ok(Some(Checked {
+            body: json!({"decision": "allow", "would": e.decision.as_str(), "mode": mode.as_str(), "policy": e.policy.as_ref().map(policy_ref),
+                         "reason": e.reason, "digest": digest, "actions": e.actions, "approval": null}),
+            events,
+        }));
+    }
+
     match e.decision {
         Decision::Allow | Decision::Deny => {
             let mut tx = pool.begin().await?;
@@ -199,6 +282,11 @@ pub async fn check(pool: &PgPool, org: Uuid, agent: &AgentRow, run: Option<(&Run
                 .await?;
             }
             tx.commit().await?;
+            if let (Some((r, _)), Decision::Deny) = (run, e.decision) {
+                let denied = json!({"tool_name": tool_name, "tool_use_id": req.tool_use_id, "command": command, "policy": policy_json,
+                                    "reason": e.reason, "guidance": guidance});
+                events.extend(run_event(pool, org, r.id, "policy_denied", &denied).await?);
+            }
         }
         Decision::RequireApproval => {
             let p = e.policy.as_ref();
@@ -211,6 +299,7 @@ pub async fn check(pool: &PgPool, org: Uuid, agent: &AgentRow, run: Option<(&Run
                 digest: Some(digest.clone()),
                 action: Some(e.action.tool.clone()),
                 context: context.clone(),
+                guidance: guidance.clone(),
             };
             match run {
                 Some((r, worker_id)) => {
@@ -237,6 +326,8 @@ pub async fn check(pool: &PgPool, org: Uuid, agent: &AgentRow, run: Option<(&Run
     Ok(Some(Checked {
         body: json!({
             "decision": decision.as_str(),
+            "would": null,
+            "mode": mode.as_str(),
             "policy": e.policy.as_ref().map(policy_ref),
             "reason": reason,
             "digest": digest,

@@ -16,6 +16,13 @@ impl Api {
     fn new(env: &TestEnv) -> Api {
         Api { c: Client::new(), base: env.base_url.clone() }
     }
+    /// An org that turned the control plane on, in `mode`.
+    async fn in_mode(env: &TestEnv, mode: &str) -> Api {
+        let api = Api::new(env);
+        let v = api.ok(Method::PUT, "/v1/control/mode", Some(json!({"mode": mode}))).await;
+        assert_eq!(v["mode"], mode);
+        api
+    }
     async fn call(&self, token: &str, m: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
         let mut r = self.c.request(m, format!("{}{path}", self.base)).bearer_auth(token);
         if let Some(b) = body {
@@ -63,7 +70,7 @@ impl Api {
 #[tokio::test]
 async fn tool_calls_are_decided_at_the_gateway_and_held_ones_wait_for_approval() {
     let env = TestEnv::start().await;
-    let api = Api::new(&env);
+    let api = Api::in_mode(&env, "balanced").await;
     let run = api.running("build-02").await;
 
     // The machine's Claude Code is in the inventory, with nobody owning it.
@@ -83,7 +90,8 @@ async fn tool_calls_are_decided_at_the_gateway_and_held_ones_wait_for_approval()
     assert_eq!(v["policy"]["name"], "Push to protected branches");
     assert!(v["reason"].as_str().unwrap().contains("Push to protected branches"));
     let (_, v) = api.check("build-02", run, "Write", json!({"file_path": "/etc/hosts", "content": "x"})).await;
-    assert_eq!(v["decision"], "deny", "writes outside the worktree fall to the default deny: {v}");
+    assert_eq!(v["decision"], "allow", "Balanced records writes outside the worktree rather than stopping them: {v}");
+    assert_eq!(v["policy"]["name"], "Writes outside the worktree");
 
     let psql = json!({"command": "psql \"$PROD_DB\" -f migrations/0142.sql", "description": "migrate"});
     let (_, v) = api.check("build-02", run, "Bash", psql.clone()).await;
@@ -132,9 +140,9 @@ async fn tool_calls_are_decided_at_the_gateway_and_held_ones_wait_for_approval()
     for want in [("task_started", "started"), ("tool_call", "allowed"), ("tool_call", "denied"), ("permission_request", "approval_required"), ("approval_approved", "approved")] {
         assert!(kinds.contains(&want), "{want:?} in {kinds:?}");
     }
-    assert_eq!(act["counts"]["denied"], 2);
+    assert_eq!(act["counts"]["denied"], 1);
     let denied = api.ok(Method::GET, "/v1/activity?outcome=denied", None).await;
-    assert_eq!(denied["events"].as_array().unwrap().len(), 2);
+    assert_eq!(denied["events"].as_array().unwrap().len(), 1);
     assert!(denied["events"].as_array().unwrap().iter().all(|e| e["owner"].is_null()));
 
     // ...and what the audit needs is in the chain, intact.
@@ -151,7 +159,7 @@ async fn tool_calls_are_decided_at_the_gateway_and_held_ones_wait_for_approval()
     // The dashboard counts the decisions.
     let sum = api.ok(Method::GET, "/v1/control/summary", None).await;
     assert_eq!(sum["decisions_24h"]["hours"].as_array().unwrap().len(), 24);
-    assert_eq!(sum["decisions_24h"]["denied"], 2);
+    assert_eq!(sum["decisions_24h"]["denied"], 1);
     assert_eq!(sum["decisions_24h"]["approval"], 2);
     assert_eq!(sum["agents"]["unowned"], 1);
     env.teardown().await;
@@ -160,7 +168,7 @@ async fn tool_calls_are_decided_at_the_gateway_and_held_ones_wait_for_approval()
 #[tokio::test]
 async fn policies_are_evaluated_by_priority_and_changes_are_audited() {
     let env = TestEnv::start().await;
-    let api = Api::new(&env);
+    let api = Api::in_mode(&env, "balanced").await;
     let list = api.ok(Method::GET, "/v1/policies", None).await;
     let names: Vec<&str> = list.as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
     assert_eq!(names.first(), Some(&"Destructive production ops"));
@@ -219,7 +227,7 @@ async fn policies_are_evaluated_by_priority_and_changes_are_audited() {
 #[tokio::test]
 async fn suspending_an_agent_stops_it_and_reactivating_lets_it_work_again() {
     let env = TestEnv::start().await;
-    let api = Api::new(&env);
+    let api = Api::in_mode(&env, "balanced").await;
     let run = api.running("build-01").await;
     let (_, held) = api.check("build-01", run, "Bash", json!({"command": "terraform apply prod.tfplan"})).await;
     assert_eq!(held["decision"], "require_approval");
@@ -279,7 +287,7 @@ async fn suspending_an_agent_stops_it_and_reactivating_lets_it_work_again() {
 #[tokio::test]
 async fn custom_agents_use_the_gateway_with_their_key() {
     let env = TestEnv::start().await;
-    let api = Api::new(&env);
+    let api = Api::in_mode(&env, "balanced").await;
     let (s, reg) = api.dev(Method::POST, "/v1/agents", Some(json!({"name": "support-triage-bot", "runtime": "Kubernetes", "host": "k8s-agents", "model": "claude-haiku-5-5", "provider": "Anthropic", "team": "Support Eng"}))).await;
     assert_eq!(s, StatusCode::CREATED, "{reg}");
     let key = reg["key"].as_str().unwrap().to_string();
@@ -334,14 +342,13 @@ async fn custom_agents_use_the_gateway_with_their_key() {
 #[tokio::test]
 async fn the_audit_log_is_append_only_and_tampering_breaks_the_chain() {
     let env = TestEnv::start().await;
-    let api = Api::new(&env);
-    api.ok(Method::GET, "/v1/policies", None).await;
+    let api = Api::in_mode(&env, "balanced").await;
     for name in ["a", "b", "c"] {
         api.ok(Method::POST, "/v1/agents", Some(json!({"name": name}))).await;
     }
     let v = api.ok(Method::GET, "/v1/audit/verify", None).await;
     assert_eq!(v["intact"], true);
-    assert_eq!(v["records"], 4);
+    assert_eq!(v["records"], 5, "seeded, mode set, three agents: {v}");
 
     // The database refuses edits and deletions.
     assert!(sqlx::query("UPDATE audit_log SET detail = 'nothing to see'").execute(&env.pool).await.is_err());
@@ -349,7 +356,7 @@ async fn the_audit_log_is_append_only_and_tampering_breaks_the_chain() {
 
     let csv = env_text(&api, "/v1/audit/export?format=csv").await;
     assert!(csv.starts_with("seq,id,at,actor"));
-    assert_eq!(csv.lines().count(), 5);
+    assert_eq!(csv.lines().count(), 6);
     let jsonl = env_text(&api, "/v1/audit/export?format=jsonl").await;
     let first: Value = serde_json::from_str(jsonl.lines().next().unwrap()).unwrap();
     assert_eq!(first["event"], "policy.seeded");
@@ -414,6 +421,10 @@ async fn orgs_are_isolated_and_only_owners_govern() {
     let mut carol = Browser::login(&env, "carol").await;
     carol.org = alice.org.clone();
 
+    let (s, _) = alice.json(Method::PUT, "/v1/control/mode", Some(json!({"mode": "balanced"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = bob.json(Method::PUT, "/v1/control/mode", Some(json!({"mode": "balanced"}))).await;
+    assert_eq!(s, StatusCode::OK);
     let (_, reg) = alice.json(Method::POST, "/v1/agents", Some(json!({"name": "alice-bot"}))).await;
     let id = reg["agent"]["id"].as_str().unwrap().to_string();
     assert_eq!(reg["agent"]["owner"]["login"], "alice");
@@ -465,4 +476,190 @@ async fn env_gateway(env: &TestEnv, key: &str, body: Value) -> (StatusCode, Valu
     let r = Client::new().post(format!("{}/v1/gateway/evaluate", env.base_url)).bearer_auth(key).json(&body).send().await.unwrap();
     let s = r.status();
     (s, r.json().await.unwrap_or(Value::Null))
+}
+
+async fn run_events(env: &TestEnv, run: Uuid, kind: &str) -> Vec<Value> {
+    sqlx::query_scalar("SELECT payload FROM run_events WHERE run_id = $1 AND kind = $2 ORDER BY seq")
+        .bind(run)
+        .bind(kind)
+        .fetch_all(&env.pool)
+        .await
+        .unwrap()
+}
+
+/// An org from before the control plane (or one that never turned it on) sees nothing
+/// change: no policies, no hook on its runs, nothing checked.
+#[tokio::test]
+async fn orgs_start_off_and_nothing_changes_until_someone_turns_it_on() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env);
+    let m = api.ok(Method::GET, "/v1/control/mode", None).await;
+    assert_eq!(m["mode"], "off");
+    assert_eq!(m["chosen"], false);
+    assert_eq!(api.ok(Method::GET, "/v1/policies", None).await, json!([]), "no seeded policies while off");
+
+    let (s, _) = api.worker(Method::POST, "/v1/worker/register", Some(json!({"id": "w", "display_name": "w", "capabilities": {"repos": [{"name": "acme/api", "path": "/tmp/a"}]}, "active_runs": []}))).await;
+    assert_eq!(s, StatusCode::OK);
+    api.ok(Method::POST, "/v1/runs", Some(json!({"task": "t", "model": "claude-sonnet-5-5", "repo": "acme/api"}))).await;
+    let (_, run) = api.worker(Method::POST, "/v1/worker/claim", Some(json!({"worker_id": "w", "repos": ["acme/api"], "busy_repos": [], "agents": ["claude"]}))).await;
+    assert_eq!(run["enforcement"], "off", "the worker adds no hook");
+    let id: Uuid = run["id"].as_str().unwrap().parse().unwrap();
+    // A worker that asks anyway (its run started before the org turned it off) is told yes.
+    let (_, v) = api.check("w", id, "Bash", json!({"command": "git push origin main"})).await;
+    assert_eq!(v["decision"], "allow");
+    assert_eq!(v["mode"], "off");
+    assert_eq!(api.ok(Method::GET, "/v1/activity?type=tool_call", None).await["events"], json!([]), "nothing recorded");
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn watch_mode_records_what_would_happen_and_blocks_nothing() {
+    let env = TestEnv::start().await;
+    let api = Api::in_mode(&env, "watch").await;
+    let m = api.ok(Method::GET, "/v1/control/mode", None).await;
+    assert_eq!(m["chosen"], true);
+    let run = api.running("w").await;
+    let (_, claimed) = api.dev(Method::GET, &format!("/v1/runs/{run}"), None).await;
+    assert!(claimed["enforcement"].is_null(), "the field is only on the claim");
+
+    let (_, v) = api.check("w", run, "Bash", json!({"command": "git push origin main"})).await;
+    assert_eq!(v["decision"], "allow", "{v}");
+    assert_eq!(v["would"], "deny");
+    assert_eq!(v["mode"], "watch");
+    let (_, v) = api.check("w", run, "Bash", json!({"command": "psql \"$PROD_DB\" -c 'select 1'"})).await;
+    assert_eq!(v["decision"], "allow");
+    assert_eq!(v["would"], "require_approval");
+    assert!(v["approval"].is_null(), "watch never asks anyone");
+    let (_, v) = api.check("w", run, "Bash", json!({"command": "pnpm test"})).await;
+    assert_eq!(v["would"], "allow");
+    assert_eq!(api.ok(Method::GET, "/v1/approvals?status=pending", None).await["counts"]["pending"], 0);
+
+    let act = api.ok(Method::GET, "/v1/activity?type=tool_call", None).await;
+    let outcomes: Vec<&str> = act["events"].as_array().unwrap().iter().map(|e| e["outcome"].as_str().unwrap()).collect();
+    assert_eq!(outcomes, ["would_allow", "would_need_approval", "would_deny"]);
+    let noted = run_events(&env, run, "policy_noted").await;
+    assert_eq!(noted.len(), 2, "the thread notes what Balanced would have stopped");
+    assert_eq!(noted[0]["would"], "deny");
+    assert!(noted[0]["guidance"].as_str().unwrap().contains("pull request"));
+
+    let ins = api.ok(Method::GET, "/v1/control/insight", None).await;
+    assert_eq!(ins["checked"], 3);
+    assert_eq!(ins["would_deny"], 1);
+    assert_eq!(ins["would_need_approval"], 1);
+    assert_eq!(ins["tasks"], 1);
+    assert_eq!(ins["items"][0]["outcome"], "would_deny");
+    assert_eq!(ins["items"][0]["task"], "Split invoice lines");
+    assert_eq!(ins["items"][0]["policy"]["name"], "Push to protected branches");
+    assert_eq!(api.ok(Method::GET, "/v1/control/mode", None).await["decisions"], 3);
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn presets_rewrite_the_seeded_policies_but_leave_hand_edits_alone() {
+    let env = TestEnv::start().await;
+    let api = Api::in_mode(&env, "balanced").await;
+    let find = |list: &Value, name: &str| list.as_array().unwrap().iter().find(|p| p["name"] == name).cloned().unwrap();
+    let list = api.ok(Method::GET, "/v1/policies", None).await;
+    assert_eq!(find(&list, "MCP tools")["decision"], "allow");
+    assert_eq!(find(&list, "Writes outside the worktree")["active"], true);
+    let web = find(&list, "Web access")["id"].as_str().unwrap().to_string();
+    let p = api.ok(Method::PATCH, &format!("/v1/policies/{web}"), Some(json!({"decision": "require_approval"}))).await;
+    assert_eq!(p["edited"], true);
+
+    let v = api.ok(Method::PUT, "/v1/control/mode", Some(json!({"mode": "strict"}))).await;
+    assert_eq!(v["skipped"], json!([{"id": web, "name": "Web access"}]));
+    assert_eq!(v["edited"].as_array().unwrap().len(), 1);
+    let list = api.ok(Method::GET, "/v1/policies", None).await;
+    assert_eq!(find(&list, "Shell in worktree")["decision"], "require_approval");
+    assert_eq!(find(&list, "MCP tools")["decision"], "require_approval");
+    assert_eq!(find(&list, "Writes outside the worktree")["active"], false);
+    assert_eq!(find(&list, "Web access")["decision"], "require_approval", "hand edit kept");
+    let ev = api.ok(Method::POST, "/v1/policy/evaluate", Some(json!({"tool_name": "Bash", "input": {"command": "pnpm test"}}))).await;
+    assert_eq!(ev["decision"], "require_approval", "strict asks about every shell command");
+    let ev = api.ok(Method::POST, "/v1/policy/evaluate", Some(json!({"tool_name": "Edit", "input": {"file_path": "/w/a.rs"}, "workdir": "/w"}))).await;
+    assert_eq!(ev["decision"], "allow", "reading and editing files stays allowed");
+
+    // Back to balanced, and the change is audited.
+    api.ok(Method::PUT, "/v1/control/mode", Some(json!({"mode": "balanced"}))).await;
+    assert_eq!(find(&api.ok(Method::GET, "/v1/policies", None).await, "Shell in worktree")["decision"], "allow");
+    let audit = api.ok(Method::GET, "/v1/audit?event=enforcement.changed", None).await;
+    assert_eq!(audit["total"], 3, "off → balanced → strict → balanced");
+    let (s, _) = api.dev(Method::PUT, "/v1/control/mode", Some(json!({"mode": "paranoid"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn the_thread_explains_holds_and_blocks_and_always_allow_adds_a_narrow_rule() {
+    let env = TestEnv::start().await;
+    let api = Api::in_mode(&env, "balanced").await;
+    let run = api.running("w").await;
+
+    // A block tells the agent why, with what to do instead, and shows on the thread.
+    let (_, v) = api.check("w", run, "Bash", json!({"command": "git push origin main"})).await;
+    assert_eq!(v["decision"], "deny");
+    assert_eq!(v["reason"], "Sidefleet's \"Push to protected branches\" rule blocked this: pushing to main isn't allowed; push the task branch and open a pull request instead.");
+    let denied = run_events(&env, run, "policy_denied").await;
+    assert_eq!(denied[0]["command"], "git push origin main");
+    assert_eq!(denied[0]["policy"]["name"], "Push to protected branches");
+
+    // A hold too, with the rule and the guidance on the thread's approval.
+    let cmd = "psql \"$PROD_DB\" -f migrations/0142.sql";
+    let (_, v) = api.check("w", run, "Bash", json!({"command": cmd})).await;
+    assert_eq!(v["decision"], "require_approval");
+    let approval = v["approval"]["id"].as_str().unwrap().to_string();
+    let asked = run_events(&env, run, "approval_requested").await;
+    assert_eq!(asked[0]["kind"], "policy");
+    assert_eq!(asked[0]["policy"]["name"], "Production data access");
+    assert_eq!(asked[0]["command"], cmd);
+    assert!(asked[0]["guidance"].as_str().unwrap().contains("staging"));
+
+    // "Always allow in this repo": approved now, and the same action goes ahead from now on.
+    let v = api.ok(Method::POST, &format!("/v1/approvals/{approval}/always"), Some(json!({"scope": "repo"}))).await;
+    assert_eq!(v["approval"]["status"], "approved");
+    assert_eq!(v["policy"]["scope"], "repo");
+    assert_eq!(v["policy"]["applies_to"], "acme/api");
+    assert_eq!(v["policy"]["priority"], 9);
+    let (_, again) = api.check("w", run, "Bash", json!({"command": cmd})).await;
+    assert_eq!(again["decision"], "allow", "{again}");
+    let (_, other) = api.check("w", run, "Bash", json!({"command": "psql \"$PROD_DB\" -c 'drop table runs'"})).await;
+    assert_ne!(other["decision"], "allow", "only that action: {other}");
+    let (s, _) = api.dev(Method::POST, &format!("/v1/approvals/{approval}/always"), Some(json!({"scope": "agent"}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "already decided");
+    let audit = api.ok(Method::GET, "/v1/audit?event=policy.created", None).await;
+    assert!(audit["records"][0]["detail"].as_str().unwrap().contains("in acme/api"));
+    env.teardown().await;
+}
+
+async fn redeem(api: &Api, token: &str) -> (StatusCode, Value) {
+    api.call("", Method::POST, "/v1/auth/links/redeem", Some(json!({"token": token}))).await
+}
+
+#[tokio::test]
+async fn sign_in_links_work_once_and_expire() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env);
+    let (s, link) = api.dev(Method::POST, "/v1/auth/links", None).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let token = link["token"].as_str().unwrap().to_string();
+    assert_eq!(link["path"], format!("/#/signin/{token}"), "in the fragment, never the query string");
+    let (s, v) = redeem(&api, &token).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["key"], DEV_KEY);
+    let (s, _) = redeem(&api, &token).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "once only");
+
+    // Past its minute it does nothing.
+    let (_, link) = api.dev(Method::POST, "/v1/auth/links", None).await;
+    sqlx::query("UPDATE sign_in_links SET expires_at = now() - interval '1 second'").execute(&env.pool).await.unwrap();
+    let (s, _) = redeem(&api, link["token"].as_str().unwrap()).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = redeem(&api, "not-a-token").await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // Only the developer key makes links; only digests are stored.
+    let (s, _) = api.call("wrong-key-0000", Method::POST, "/v1/auth/links", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let stored: Vec<String> = sqlx::query_scalar("SELECT token_hash FROM sign_in_links").fetch_all(&env.pool).await.unwrap();
+    assert!(stored.iter().all(|h| h.len() == 64));
+    env.teardown().await;
 }

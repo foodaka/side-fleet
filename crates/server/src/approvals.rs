@@ -49,6 +49,8 @@ pub struct Hold {
     pub action: Option<String>,
     /// `{task, repo, branch}`.
     pub context: Value,
+    /// What the policy tells the person and the agent to do instead.
+    pub guidance: Option<String>,
 }
 
 fn row_to_approval(r: &PgRow) -> Approval {
@@ -112,7 +114,14 @@ pub async fn request(pool: &PgPool, org: Uuid, run_id: Uuid, worker_id: &str, re
     let tool_use_id = req.tool_use_id.as_ref().map(|t| t.chars().take(200).collect::<String>());
     let row = insert(&mut tx, org, Some(run_id), &tool_name, &redact_tool_input(&req.input, MAX_INPUT_STRING_BYTES), tool_use_id, timeout, hold).await?;
     let approval = row_to_approval(&row);
-    let ev = append_event_locked(&mut tx, run_id, "approval_requested", &requested_payload(&approval)).await?;
+    let mut payload = requested_payload(&approval);
+    if hold.kind == "policy" {
+        payload["kind"] = json!("policy");
+        payload["policy"] = json!({"id": hold.policy_id, "name": hold.policy_name});
+        payload["command"] = json!(command_text(&approval.tool_name, &approval.input));
+        payload["guidance"] = json!(hold.guidance);
+    }
+    let ev = append_event_locked(&mut tx, run_id, "approval_requested", &payload).await?;
     record_requested(&mut tx, org, &row, hold).await?;
     tx.commit().await?;
     Ok(RequestOutcome::Created(Box::new(approval), ev))

@@ -152,6 +152,11 @@ pub struct Run {
     /// A task scheduled to start later: no machine claims it before this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_at: Option<DateTime<Utc>>,
+    /// Set on a claimed run only: the org's enforcement mode (`off`, `watch`, `balanced`,
+    /// `strict`), which decides whether the worker checks its tool calls. A control plane
+    /// that doesn't send it predates the control plane: `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enforcement: Option<String>,
 }
 
 /// A GitHub pull request for a thread's branch. Everything after `state` is what the
@@ -716,6 +721,10 @@ pub struct RepoInfo {
     /// The project's own skills and slash commands (`.claude/skills`, `.claude/commands`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<SlashCommand>,
+    /// When the checkout last had a commit (from its reflog); None when unknown or from
+    /// older workers. The first-task screen picks recently worked-on repos with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_commit_at: Option<DateTime<Utc>>,
 }
 
 impl RepoInfo {

@@ -1,5 +1,6 @@
-//! Policies: what an org allows, holds for approval or denies. Stored per org; a new org
-//! gets [`SEEDS`] the first time anything reads its policies.
+//! Policies: what an org allows, holds for approval or denies. Stored per org. An org
+//! gets [`SEEDS`] when it first picks an enforcement mode other than `off`, and each mode
+//! after that rewrites the seeded policies to its [`Preset`], leaving hand-edited ones be.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,10 @@ pub struct Policy {
     pub builtin: bool,
     #[serde(skip)]
     pub builtin_key: Option<String>,
+    /// A seeded policy someone changed by hand: presets leave it alone.
+    pub edited: bool,
+    /// What the agent and the thread are told when this policy holds or blocks a call.
+    pub guidance: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub updated_by: Option<String>,
@@ -46,22 +51,25 @@ impl Policy {
         let s = match self.scope.as_str() {
             "team" => format!("team {}", self.applies_to),
             "agent" => "one agent".to_string(),
+            "repo" => format!("repo {}", self.applies_to),
             _ => "organisation".to_string(),
         };
         format!("{s}, priority {}", self.priority)
     }
 
-    pub fn applies(&self, agent: Option<&AgentRow>) -> bool {
+    /// Whether this policy covers a call by `agent` from a task in `repo`.
+    pub fn applies(&self, agent: Option<&AgentRow>, repo: Option<&str>) -> bool {
         match self.scope.as_str() {
             "org" => true,
             "team" => agent.is_some_and(|a| !a.team.is_empty() && a.team.eq_ignore_ascii_case(self.applies_to.trim())),
             "agent" => agent.is_some_and(|a| a.id.to_string() == self.applies_to.trim()),
+            "repo" => repo.is_some_and(|r| !r.is_empty() && r == self.applies_to.trim()),
             _ => false,
         }
     }
 }
 
-const COLS: &str = "id, name, description, scope, applies_to, tools, category, decision, priority, active, builtin, created_at, updated_at, updated_by";
+const COLS: &str = "id, name, description, scope, applies_to, tools, category, decision, priority, active, builtin, edited, guidance, created_at, updated_at, updated_by";
 
 fn row_to_policy(r: &PgRow) -> Policy {
     let builtin: Option<String> = r.get("builtin");
@@ -78,99 +86,165 @@ fn row_to_policy(r: &PgRow) -> Policy {
         active: r.get("active"),
         builtin: builtin.as_deref() == Some("default_deny"),
         builtin_key: builtin,
+        edited: r.get("edited"),
+        guidance: r.get("guidance"),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
         updated_by: r.get("updated_by"),
     }
 }
 
-/// (key, name, description, tools, category, decision, priority)
-type Seed = (&'static str, &'static str, &'static str, &'static [&'static str], &'static str, &'static str, i32);
-
-pub const SEEDS: &[Seed] = &[
-    ("destructive", "Destructive production ops", "Blocks deletes, drops and truncates against production data.",
-     &["database.write: DELETE, DROP, TRUNCATE", "shell.exec: terraform destroy"], "Delete production data", "deny", 1),
-    ("protected_branches", "Push to protected branches", "Agents open pull requests. They never push to main or release branches.",
-     &["git.push: main, master, release/*"], "Source control", "deny", 5),
-    ("production_data", "Production data access", "Any read or write against a production database needs a human.",
-     &["database.query", "shell.exec: psql, mysql"], "Access production database", "require_approval", 10),
-    ("credentials", "External credentials", "Reading a secret Sidefleet does not manage needs approval every time.",
-     &["secrets.read"], "Access external credentials", "require_approval", 15),
-    ("deploys", "Production deploys", "Deploying to production needs sign-off.",
-     &["deploy.*", "shell.exec: terraform apply"], "Deploy to production", "require_approval", 20),
-    ("task_branches", "Push task branches", "Agents may push the branches they work on.",
-     &["git.push"], "Source control", "allow", 60),
-    ("shell", "Shell in worktree", "Shell commands run inside the task worktree.",
-     &["shell.exec"], "Execute shell commands", "allow", 90),
-    ("housekeeping", "Agent housekeeping", "To-do lists, plans, subagents and the agent's own background shells.",
-     &["agent.*"], "Agent bookkeeping", "allow", 95),
-    ("web", "Web access", "Fetching pages and searching the web.",
-     &["net.fetch"], "Network access", "allow", 96),
-    ("mcp", "MCP tools", "Tools from MCP servers can reach other systems, so each call needs approval.",
-     &["mcp.*"], "Third-party tools", "require_approval", 97),
-    ("workspace", "Project workspace", "Read files anywhere and write inside the task repository checkout.",
-     &["fs.read", "fs.write"], "Read and create project files", "allow", 100),
-    ("temp", "Temporary files", "Scratch files such as screenshots in the temporary folder.",
-     &["fs.write.outside: /tmp/*, /private/tmp/*, /var/folders/*"], "Read and create project files", "allow", 105),
-    ("default_deny", "Default deny", "Anything no other policy allows is denied, including when evaluation is unavailable.",
-     &["*"], "Everything else", "deny", 1000),
-];
-
-/// Give `org` the default policies, once.
-pub async fn ensure_seeded(pool: &PgPool, org: Uuid) -> sqlx::Result<()> {
-    let seeded: Option<bool> = sqlx::query_scalar("SELECT policies_seeded FROM orgs WHERE id = $1").bind(org).fetch_optional(pool).await?;
-    if seeded != Some(false) {
-        return Ok(());
-    }
-    let mut tx = pool.begin().await?;
-    let claimed = sqlx::query("UPDATE orgs SET policies_seeded = true WHERE id = $1 AND NOT policies_seeded").bind(org).execute(&mut *tx).await?;
-    if claimed.rows_affected() == 0 {
-        return Ok(());
-    }
-    for (key, name, desc, tools, category, decision, priority) in SEEDS {
-        sqlx::query(
-            "INSERT INTO policies (id, org_id, name, description, scope, tools, category, decision, priority, builtin, updated_by)
-             VALUES ($1, $2, $3, $4, 'org', $5, $6, $7, $8, $9, 'Sidefleet')",
-        )
-        .bind(Uuid::new_v4())
-        .bind(org)
-        .bind(name)
-        .bind(desc)
-        .bind(tools.iter().map(|t| t.to_string()).collect::<Vec<_>>())
-        .bind(category)
-        .bind(decision)
-        .bind(priority)
-        .bind(key)
-        .execute(&mut *tx)
-        .await?;
-    }
-    audit::append(
-        &mut tx,
-        org,
-        NewRecord {
-            actor: Actor::system(),
-            event: "policy.seeded",
-            agent_id: None,
-            target: "Default policies".into(),
-            detail: format!("{} policies, default deny at priority 1000", SEEDS.len()),
-            data: Investigate {
-                what: "The org got Sidefleet's default policies.".into(),
-                agent: "Every agent".into(),
-                owner: "Not applicable".into(),
-                permissions: "Defaults: workspace and shell allowed, production access held for approval, the rest denied".into(),
-                policy: "All default policies".into(),
-                approval: "Not applicable".into(),
-                decided_by: "Sidefleet".into(),
-                outcome: "Live from the next tool call".into(),
-            },
-        },
-    )
-    .await?;
-    tx.commit().await
+/// A seeded policy. Each preset decides whether it is on and what it decides.
+pub struct Seed {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub tools: &'static [&'static str],
+    pub category: &'static str,
+    pub priority: i32,
+    pub guidance: &'static str,
 }
 
+/// The rules an enforcing mode starts from. `watch` checks against `Balanced`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    Balanced,
+    Strict,
+}
+
+impl Preset {
+    pub fn for_mode(mode: &str) -> Option<Preset> {
+        match mode {
+            "watch" | "balanced" => Some(Preset::Balanced),
+            "strict" => Some(Preset::Strict),
+            _ => None,
+        }
+    }
+
+    /// (decision, active) for seed `key`.
+    pub fn rule(self, key: &str) -> (&'static str, bool) {
+        let strict = self == Preset::Strict;
+        match key {
+            "destructive" | "protected_branches" | "default_deny" => ("deny", true),
+            "production_data" | "credentials" | "deploys" => ("require_approval", true),
+            "shell" | "mcp" if strict => ("require_approval", true),
+            // Strict leaves writes outside the worktree to the default deny.
+            "outside" => ("allow", !strict),
+            _ => ("allow", true),
+        }
+    }
+}
+
+pub const SEEDS: &[Seed] = &[
+    Seed { key: "destructive", name: "Destructive production ops", description: "Blocks deletes, drops and truncates against production data.",
+           tools: &["database.write: DELETE, DROP, TRUNCATE", "shell.exec: terraform destroy"], category: "Delete production data", priority: 1,
+           guidance: "deleting or dropping data isn't allowed; change the query so it only reads, or ask a person to run it." },
+    Seed { key: "protected_branches", name: "Push to protected branches", description: "Agents open pull requests. They never push to main or release branches.",
+           tools: &["git.push: main, master, release/*"], category: "Source control", priority: 5,
+           guidance: "pushing to main isn't allowed; push the task branch and open a pull request instead." },
+    Seed { key: "production_data", name: "Production data access", description: "Any read or write against a production database needs a human.",
+           tools: &["database.query", "shell.exec: psql, mysql"], category: "Access production database", priority: 10,
+           guidance: "querying a production database needs a person's OK; wait for it, or use a local or staging database." },
+    Seed { key: "credentials", name: "External credentials", description: "Reading a secret Sidefleet does not manage needs approval every time.",
+           tools: &["secrets.read"], category: "Access external credentials", priority: 15,
+           guidance: "reading a secret needs a person's OK; wait for it, or work without the credential." },
+    Seed { key: "deploys", name: "Production deploys", description: "Deploying to production needs sign-off.",
+           tools: &["deploy.*", "shell.exec: terraform apply"], category: "Deploy to production", priority: 20,
+           guidance: "deploying needs a person's OK; wait for it, or stop at a plan or a dry run." },
+    Seed { key: "task_branches", name: "Push task branches", description: "Agents may push the branches they work on.",
+           tools: &["git.push"], category: "Source control", priority: 60, guidance: "" },
+    Seed { key: "shell", name: "Shell in worktree", description: "Shell commands run inside the task worktree.",
+           tools: &["shell.exec"], category: "Execute shell commands", priority: 90,
+           guidance: "shell commands need a person's OK in this org; wait for it, or say what you would run." },
+    Seed { key: "housekeeping", name: "Agent housekeeping", description: "To-do lists, plans, subagents and the agent's own background shells.",
+           tools: &["agent.*"], category: "Agent bookkeeping", priority: 95, guidance: "" },
+    Seed { key: "web", name: "Web access", description: "Fetching pages and searching the web.",
+           tools: &["net.fetch"], category: "Network access", priority: 96, guidance: "" },
+    Seed { key: "mcp", name: "MCP tools", description: "Tools from MCP servers reach other systems.",
+           tools: &["mcp.*"], category: "Third-party tools", priority: 97,
+           guidance: "tools that reach other systems need a person's OK in this org; wait for it." },
+    Seed { key: "workspace", name: "Project workspace", description: "Read files anywhere and write inside the task repository checkout.",
+           tools: &["fs.read", "fs.write"], category: "Read and create project files", priority: 100, guidance: "" },
+    Seed { key: "temp", name: "Temporary files", description: "Scratch files such as screenshots in the temporary folder.",
+           tools: &["fs.write.outside: /tmp/*, /private/tmp/*, /var/folders/*"], category: "Read and create project files", priority: 105, guidance: "" },
+    Seed { key: "outside", name: "Writes outside the worktree", description: "Files written outside the task's checkout are recorded, not stopped.",
+           tools: &["fs.write.outside"], category: "Write files elsewhere", priority: 110, guidance: "" },
+    Seed { key: "default_deny", name: "Default deny", description: "Anything no other policy allows is denied, including when evaluation is unavailable.",
+           tools: &["*"], category: "Everything else", priority: 1000,
+           guidance: "no rule allows this action; do it another way, or ask a person to add a rule for it." },
+];
+
+/// Make `org`'s seeded policies match `preset`: create them the first time, then rewrite
+/// the ones nobody edited by hand. Returns the hand-edited ones it left alone.
+pub async fn apply_preset(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, org: Uuid, preset: Preset) -> sqlx::Result<Vec<Policy>> {
+    let first = sqlx::query("UPDATE orgs SET policies_seeded = true WHERE id = $1 AND NOT policies_seeded").bind(org).execute(&mut **tx).await?.rows_affected() > 0;
+    let mut skipped = Vec::new();
+    for seed in SEEDS {
+        let (decision, active) = preset.rule(seed.key);
+        let row = sqlx::query(&format!("SELECT {COLS} FROM policies WHERE org_id = $1 AND builtin = $2 FOR UPDATE")).bind(org).bind(seed.key).fetch_optional(&mut **tx).await?;
+        match row.as_ref().map(row_to_policy) {
+            Some(p) if p.edited => skipped.push(p),
+            Some(p) => {
+                sqlx::query("UPDATE policies SET decision = $2, active = $3, updated_at = now(), updated_by = 'Sidefleet' WHERE id = $1")
+                    .bind(p.id)
+                    .bind(decision)
+                    .bind(active)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+            // A policy added to the seeds since the org was seeded (or deleted since) is
+            // created only the first time.
+            None if !first && seed.key != "outside" => {}
+            None => {
+                sqlx::query(
+                    "INSERT INTO policies (id, org_id, name, description, scope, tools, category, decision, priority, active, builtin, guidance, updated_by)
+                     VALUES ($1, $2, $3, $4, 'org', $5, $6, $7, $8, $9, $10, $11, 'Sidefleet')",
+                )
+                .bind(Uuid::new_v4())
+                .bind(org)
+                .bind(seed.name)
+                .bind(seed.description)
+                .bind(seed.tools.iter().map(|t| t.to_string()).collect::<Vec<_>>())
+                .bind(seed.category)
+                .bind(decision)
+                .bind(seed.priority)
+                .bind(active)
+                .bind(seed.key)
+                .bind(seed.guidance)
+                .execute(&mut **tx)
+                .await?;
+            }
+        }
+    }
+    if first {
+        audit::append(
+            tx,
+            org,
+            NewRecord {
+                actor: Actor::system(),
+                event: "policy.seeded",
+                agent_id: None,
+                target: "Default policies".into(),
+                detail: format!("{} policies, default deny at priority 1000", SEEDS.len()),
+                data: Investigate {
+                    what: "The org got Sidefleet's default policies.".into(),
+                    agent: "Every agent".into(),
+                    owner: "Not applicable".into(),
+                    permissions: "Defaults: workspace and shell allowed, production access held for approval, the rest denied".into(),
+                    policy: "All default policies".into(),
+                    approval: "Not applicable".into(),
+                    decided_by: "Sidefleet".into(),
+                    outcome: "Live from the next tool call".into(),
+                },
+            },
+        )
+        .await?;
+    }
+    Ok(skipped)
+}
+
+/// The org's policies (none until it picks a mode other than `off`).
 pub async fn list(pool: &PgPool, org: Uuid) -> sqlx::Result<Vec<Policy>> {
-    ensure_seeded(pool, org).await?;
     let rows = sqlx::query(&format!("SELECT {COLS} FROM policies WHERE org_id = $1 ORDER BY priority, name")).bind(org).fetch_all(pool).await?;
     Ok(rows.iter().map(row_to_policy).collect())
 }
@@ -180,9 +254,10 @@ pub async fn get(pool: &PgPool, org: Uuid, id: Uuid) -> sqlx::Result<Option<Poli
     Ok(row.as_ref().map(row_to_policy))
 }
 
-/// The active policies that apply to `agent` (org-wide ones only without an agent).
-pub async fn for_agent(pool: &PgPool, org: Uuid, agent: Option<&AgentRow>) -> sqlx::Result<Vec<Policy>> {
-    Ok(list(pool, org).await?.into_iter().filter(|p| p.active && p.applies(agent)).collect())
+/// The active policies that apply to a call by `agent` from a task in `repo` (org-wide
+/// ones only without either).
+pub async fn for_agent(pool: &PgPool, org: Uuid, agent: Option<&AgentRow>, repo: Option<&str>) -> sqlx::Result<Vec<Policy>> {
+    Ok(list(pool, org).await?.into_iter().filter(|p| p.active && p.applies(agent, repo)).collect())
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -196,6 +271,7 @@ pub struct PolicyInput {
     pub decision: Option<String>,
     pub priority: Option<i32>,
     pub active: Option<bool>,
+    pub guidance: Option<String>,
 }
 
 /// A policy after applying `input` to `base`, checked. Err is what to tell the caller.
@@ -214,6 +290,8 @@ pub fn merged(base: Option<&Policy>, input: &PolicyInput) -> Result<Policy, Stri
         active: true,
         builtin: false,
         builtin_key: None,
+        edited: false,
+        guidance: String::new(),
         created_at: now,
         updated_at: now,
         updated_by: None,
@@ -245,11 +323,14 @@ pub fn merged(base: Option<&Policy>, input: &PolicyInput) -> Result<Policy, Stri
     if let Some(v) = input.active {
         p.active = v;
     }
+    if let Some(v) = &input.guidance {
+        p.guidance = v.trim().chars().take(300).collect();
+    }
     if p.name.is_empty() {
         return Err("a policy needs a name".into());
     }
-    if !matches!(p.scope.as_str(), "org" | "team" | "agent") {
-        return Err("scope must be org, team or agent".into());
+    if !matches!(p.scope.as_str(), "org" | "team" | "agent" | "repo") {
+        return Err("scope must be org, team, agent or repo".into());
     }
     if p.scope == "org" {
         p.applies_to.clear();
@@ -276,8 +357,8 @@ pub fn merged(base: Option<&Policy>, input: &PolicyInput) -> Result<Policy, Stri
 
 pub async fn insert(pool: &PgPool, org: Uuid, p: &Policy, by: &str) -> sqlx::Result<Policy> {
     let row = sqlx::query(&format!(
-        "INSERT INTO policies (id, org_id, name, description, scope, applies_to, tools, category, decision, priority, active, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING {COLS}"
+        "INSERT INTO policies (id, org_id, name, description, scope, applies_to, tools, category, decision, priority, active, updated_by, guidance)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING {COLS}"
     ))
     .bind(p.id)
     .bind(org)
@@ -291,6 +372,7 @@ pub async fn insert(pool: &PgPool, org: Uuid, p: &Policy, by: &str) -> sqlx::Res
     .bind(p.priority)
     .bind(p.active)
     .bind(by)
+    .bind(&p.guidance)
     .fetch_one(pool)
     .await?;
     Ok(row_to_policy(&row))
@@ -299,7 +381,8 @@ pub async fn insert(pool: &PgPool, org: Uuid, p: &Policy, by: &str) -> sqlx::Res
 pub async fn update(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, org: Uuid, p: &Policy, by: &str) -> sqlx::Result<Policy> {
     let row = sqlx::query(&format!(
         "UPDATE policies SET name = $3, description = $4, scope = $5, applies_to = $6, tools = $7, category = $8, decision = $9,
-                priority = $10, active = $11, updated_by = $12, updated_at = now()
+                priority = $10, active = $11, updated_by = $12, updated_at = now(), guidance = $13,
+                edited = edited OR builtin IS NOT NULL
           WHERE org_id = $1 AND id = $2 RETURNING {COLS}"
     ))
     .bind(org)
@@ -314,6 +397,7 @@ pub async fn update(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, org: Uuid, p
     .bind(p.priority)
     .bind(p.active)
     .bind(by)
+    .bind(&p.guidance)
     .fetch_one(&mut **tx)
     .await?;
     Ok(row_to_policy(&row))
@@ -346,7 +430,7 @@ pub fn changes(old: &Policy, new: &Policy) -> String {
     if old.tools != new.tools {
         out.push(format!("tools: {}", new.tools.join("; ")));
     }
-    if old.description != new.description || old.category != new.category {
+    if old.description != new.description || old.category != new.category || old.guidance != new.guidance {
         out.push("description".into());
     }
     if out.is_empty() {

@@ -22,6 +22,7 @@ pub mod push;
 pub mod request_log;
 pub mod rooms;
 pub mod routes;
+pub mod signin;
 pub mod summary;
 pub mod team;
 pub mod tenancy;

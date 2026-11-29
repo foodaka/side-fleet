@@ -46,6 +46,7 @@ fn row_to_run(r: &PgRow) -> Run {
         created_by: r.get("created_by"),
         room_id: r.get("room_id"),
         start_at: r.get("start_at"),
+        enforcement: None,
     }
 }
 

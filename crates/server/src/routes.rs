@@ -164,6 +164,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/enroll", post(enroll))
         .route("/v1/enroll/{id}", get(enroll_poll))
         .merge(crate::team::public_router())
+        .merge(crate::signin::router())
         .merge(dev)
         .merge(worker)
         .merge(crate::control::gateway_router(state.clone()))
@@ -1574,10 +1575,12 @@ async fn claim_run(
                 tracing::warn!(run_id = %ev.run_id, "queued message had no session to continue; failed");
                 state.events.publish(ev);
             }
-            if let Some((run, ev)) = claimed.run {
+            if let Some((mut run, ev)) = claimed.run {
                 state.events.publish(ev);
                 tracing::info!(run_id = %run.id, worker = %req.worker_id, org = %org, "run claimed");
                 run_started(&state, *org, &req.worker_id, &run).await;
+                // Whether the worker checks this run's tool calls, and how.
+                run.enforcement = Some(crate::control::mode::get(&state.pool, *org).await?.as_str().to_string());
                 return Ok(Json(run).into_response());
             }
         }

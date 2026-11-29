@@ -905,7 +905,7 @@ pub async fn reactivate(pool: &PgPool, org: Uuid, id: Uuid, actor: &Actor) -> sq
 /// The detail page's extra parts.
 pub async fn detail(pool: &PgPool, org: Uuid, agent: &AgentRow) -> sqlx::Result<Value> {
     use sidefleet_core::policy::{classify, evaluate, PERMISSION_SAMPLES};
-    let policies = super::policies::for_agent(pool, org, Some(agent)).await?;
+    let policies = super::policies::for_agent(pool, org, Some(agent), None).await?;
     let rules: Vec<_> = policies.iter().map(|p| p.rule()).collect();
     let permissions: Vec<Value> = PERMISSION_SAMPLES
         .iter()

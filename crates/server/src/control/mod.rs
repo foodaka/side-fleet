@@ -10,6 +10,7 @@ pub mod activity;
 pub mod agents;
 pub mod audit;
 pub mod gateway;
+pub mod mode;
 pub mod policies;
 
 use axum::extract::{Path, Query, Request, State};
@@ -92,6 +93,112 @@ pub fn router() -> Router<AppState> {
         .route("/v1/audit/verify", get(verify_audit))
         .route("/v1/audit/export", get(export_audit))
         .route("/v1/control/summary", get(summary))
+        .route("/v1/control/mode", get(get_mode).put(put_mode))
+        .route("/v1/control/insight", get(insight))
+        .route("/v1/approvals/{id}/always", post(always_allow))
+}
+
+// ---- enforcement mode ----
+
+async fn get_mode(State(state): State<AppState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Value>> {
+    Ok(Json(mode::state(&state.pool, caller.org_id()).await?))
+}
+
+#[derive(Deserialize)]
+struct ModeBody {
+    mode: String,
+}
+
+async fn put_mode(State(state): State<AppState>, Extension(caller): Extension<Caller>, Json(body): Json<ModeBody>) -> ApiResult<Json<Value>> {
+    owners_only(&caller, "change the enforcement mode")?;
+    let m = mode::Mode::parse(body.mode.trim()).ok_or_else(|| bad(format!("mode must be one of {}", mode::MODES.join(", "))))?;
+    let skipped = mode::set(&state.pool, caller.org_id(), m, &Actor::caller(&caller)).await?;
+    tracing::info!(org = %caller.org_id(), mode = m.as_str(), "enforcement mode set");
+    let mut v = mode::state(&state.pool, caller.org_id()).await?;
+    v["skipped"] = json!(skipped.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>());
+    Ok(Json(v))
+}
+
+async fn insight(State(state): State<AppState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Value>> {
+    Ok(Json(mode::insight(&state.pool, caller.org_id()).await?))
+}
+
+#[derive(Deserialize)]
+struct AlwaysBody {
+    scope: String,
+}
+
+/// "Always allow": approve a held call once and add a narrow policy so the same action
+/// goes ahead from now on, for tasks in this repo or for this agent.
+async fn always_allow(State(state): State<AppState>, Extension(caller): Extension<Caller>, Path(id): Path<Uuid>, Json(body): Json<AlwaysBody>) -> ApiResult<Json<Value>> {
+    if !caller.is_full() {
+        return Err(ApiError(StatusCode::FORBIDDEN, "deciding approvals needs an API token with the full scope".into()));
+    }
+    let a = crate::approvals::get_org(&state.pool, caller.org_id(), id).await?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "approval not found".into()))?;
+    if !a.decidable_by(caller.user_id(), caller.is_owner()) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "only org owners and the agent's owner can decide this approval".into()));
+    }
+    if a.status != sidefleet_core::ApprovalStatus::Pending {
+        return Err(ApiError(StatusCode::CONFLICT, format!("this approval was already {}", a.status.as_str())));
+    }
+    let (scope, applies_to, label) = match body.scope.as_str() {
+        "repo" => {
+            let repo = a.context.get("repo").and_then(Value::as_str).filter(|r| !r.is_empty()).map(str::to_string);
+            let repo = repo.ok_or_else(|| bad("this action wasn't made in a repo; allow it for the agent instead"))?;
+            ("repo", repo.clone(), format!("in {repo}"))
+        }
+        "agent" => {
+            let agent = a.agent.as_ref().and_then(|v| v.get("id")).and_then(Value::as_str).map(str::to_string).ok_or_else(|| bad("this approval has no agent"))?;
+            let name = a.agent.as_ref().and_then(|v| v.get("name")).and_then(Value::as_str).unwrap_or("this agent").to_string();
+            ("agent", agent, format!("for {name}"))
+        }
+        _ => return Err(bad("scope must be repo or agent")),
+    };
+    // Exactly this action: each part of it, as the gateway saw it.
+    let input: Value = sqlx::query_scalar("SELECT input FROM approvals WHERE id = $1").bind(id).fetch_one(&state.pool).await?;
+    let tools: Vec<String> = sidefleet_core::policy::classify(&a.tool_name, &input, None)
+        .into_iter()
+        .filter(|act| !act.target.trim().is_empty())
+        // A comma would split the pattern into arguments: keep the part before it.
+        .map(|act| format!("{}: {}", act.tool, act.target.split(',').next().unwrap_or_default().trim()))
+        .collect();
+    if tools.is_empty() {
+        return Err(bad("there is no specific action here to allow; approve it once instead"));
+    }
+    let held_priority: Option<i32> = match a.policy.as_ref().and_then(|p| p.get("id")).and_then(Value::as_str).and_then(|s| Uuid::parse_str(s).ok()) {
+        Some(pid) => policies::get(&state.pool, caller.org_id(), pid).await?.map(|p| p.priority),
+        None => None,
+    };
+    let short: String = a.command.chars().take(60).collect();
+    let actor = Actor::caller(&caller);
+    let input = PolicyInput {
+        name: Some(format!("Always allow {short} {label}")),
+        description: Some(format!("Added from the task thread by {}: this exact action goes ahead without asking.", actor.name)),
+        scope: Some(scope.into()),
+        applies_to: Some(applies_to),
+        tools: Some(tools),
+        category: Some("Allowed from a task".into()),
+        decision: Some("allow".into()),
+        priority: Some(held_priority.map_or(9, |p| (p - 1).max(1))),
+        active: Some(true),
+        guidance: None,
+    };
+    let p = policies::merged(None, &input).map_err(bad)?;
+    let saved = policies::insert(&state.pool, caller.org_id(), &p, &actor.name).await?;
+    audit::append_now(
+        &state.pool,
+        caller.org_id(),
+        policy_record(&actor, "policy.created", &saved, format!("Always allow {label}, from a held call"), format!("{} allowed a held action for good, {label}.", actor.name)),
+    )
+    .await?;
+    match crate::approvals::decide_any(&state.pool, caller.org_id(), id, true, &actor.name, None).await? {
+        DecideOutcome::Decided(_, ev) => state.events.publish(ev),
+        DecideOutcome::DecidedDetached => {}
+        DecideOutcome::Expired(_, ev) | DecideOutcome::RunEnded(_, ev) => ev.into_iter().for_each(|e| state.events.publish(e)),
+        _ => {}
+    }
+    let after = crate::approvals::get_org(&state.pool, caller.org_id(), id).await?;
+    Ok(Json(json!({"approval": after, "policy": saved})))
 }
 
 /// Custom agents' routes, with an agent key.
@@ -240,7 +347,6 @@ fn policy_record(actor: &Actor, event: &'static str, p: &policies::Policy, detai
 
 async fn create_policy(State(state): State<AppState>, Extension(caller): Extension<Caller>, Json(input): Json<PolicyInput>) -> ApiResult<(StatusCode, Json<Value>)> {
     owners_only(&caller, "change policies")?;
-    policies::ensure_seeded(&state.pool, caller.org_id()).await?;
     let p = policies::merged(None, &input).map_err(bad)?;
     let actor = Actor::caller(&caller);
     let saved = policies::insert(&state.pool, caller.org_id(), &p, &actor.name).await?;
@@ -296,7 +402,7 @@ async fn evaluate_policy(State(state): State<AppState>, Extension(caller): Exten
     };
     let Some((tool, input)) = req.call() else { return Err(bad("send {tool, action} or {tool_name, input}")) };
     let input = redact_tool_input(&input, crate::approvals::MAX_INPUT_STRING_BYTES);
-    let e = gateway::evaluate_call(&state.pool, caller.org_id(), agent.as_ref(), &tool, &input, req.workdir.as_deref()).await?;
+    let e = gateway::evaluate_call(&state.pool, caller.org_id(), agent.as_ref(), req.repo.as_deref(), &tool, &input, req.workdir.as_deref()).await?;
     Ok(Json(gateway::evaluated_json(&e)))
 }
 

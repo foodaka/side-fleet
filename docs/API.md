@@ -253,6 +253,28 @@ to every member. Changing policies, suspending and reactivating need an org owne
 key counts as one). Approvals are decided by an org owner or the agent's owner. Anything else
 answers `403`. No API token scope covers these routes yet, so tokens get `403` too.
 
+### Enforcement modes
+
+Each org has an enforcement mode, and nothing changes for an org until someone picks one:
+
+| Mode | What happens |
+|---|---|
+| `off` | The default, and what every org that existed before the control plane has. Runs get no policy hook, no policies are seeded and the page shows a single Control plane entry that explains the feature. |
+| `watch` | Every Claude Code tool call is checked and recorded, but nothing is enforced: the decision is stored as "would allow", "would need approval" or "would deny" and the call always goes ahead. No approvals are created, and an unreachable control plane never blocks a call. A new org lands here when it finishes the onboarding's safety step with the recommended choice. |
+| `balanced` | Policies are enforced with the defaults below. Writes outside the worktree and MCP tool calls are allowed (and recorded), so ordinary unattended tasks keep working. |
+| `strict` | Like `balanced`, but every shell command and every MCP tool call needs approval. Reading and editing files in the worktree stays allowed. |
+
+Watch evaluates with the `balanced` rules, so it shows what `balanced` would stop. Choosing a mode
+rewrites the seeded policies to that preset. Policies someone edited by hand are left as they are
+and listed in the answer. Suspension is separate from the mode: a suspended agent is blocked in
+every mode except `off`, where nothing is checked.
+
+| Method | Path | |
+|---|---|---|
+| `GET` | `/v1/control/mode` | `{mode, chosen, chosen_at, edited, decisions, pending_approvals}`. `chosen` says whether the org has been through the safety step; `edited` lists `{id, name}` of seeded policies changed by hand; `decisions` counts the tool calls checked so far |
+| `PUT` | `/v1/control/mode` `{mode}` | org owners. Sets the mode (marking the safety step done), applies the preset and answers like `GET`, plus `skipped`: the hand-edited policies the preset left alone. Audited as `enforcement.changed` |
+| `GET` | `/v1/control/insight` | what watch mode saw since the mode was chosen: `{mode, since, tasks, checked, would_need_approval, would_deny, items}`, where each item is `{outcome, command, tool, task, run_id, policy}` for a call that would have needed approval or been blocked, newest first (at most 10) |
+
 ### Agents
 
 An agent is something that runs work: a Claude Code, Codex or opencode install on a Sidefleet
@@ -312,7 +334,8 @@ events per outcome under the same filters without `outcome`.
 `permission_request`, `approval_approved`, `approval_rejected`, `approval_expired`,
 `approval_cancelled`, `agent_suspended`, `agent_reactivated`. `outcome` is one of `started`,
 `succeeded`, `failed`, `stopped`, `allowed`, `approval_required`, `denied`, `approved`,
-`rejected`, `expired`, `cancelled`, `suspended`, `reactivated`. Actions and inputs go through the
+`rejected`, `expired`, `cancelled`, `suspended`, `reactivated`, and in `watch` mode
+`would_allow`, `would_need_approval` and `would_deny` (`decision` keeps what the policy said). Actions and inputs go through the
 same redaction as run events before they are stored.
 
 ### Policies
@@ -324,12 +347,19 @@ A policy says what happens when an agent tries a matching action:
   "id": "…", "name": "Production data access", "description": "…", "scope": "org",
   "applies_to": "", "tools": ["database.query", "shell.exec: psql, mysql"],
   "category": "Access production database", "decision": "require_approval",
-  "priority": 10, "active": true, "builtin": false, "updated_at": "…", "updated_by": "riley"
+  "priority": 10, "active": true, "builtin": false, "edited": false,
+  "guidance": "Ask someone to approve it on the Approvals page.",
+  "updated_at": "…", "updated_by": "riley"
 }
 ```
 
-`scope` is `org` (every agent), `team` (`applies_to` is a team name) or `agent` (`applies_to` is
-an agent id). `decision` is `allow`, `require_approval` or `deny`. Each `tools` entry is a tool
+`guidance` is the one sentence the agent and the task thread get when the policy holds or blocks a
+call, with what to do instead ("pushing to main isn't allowed; open a pull request instead").
+`edited` is true once someone changes a seeded policy by hand, so presets leave it alone.
+
+`scope` is `org` (every agent), `team` (`applies_to` is a team name), `agent` (`applies_to` is
+an agent id) or `repo` (`applies_to` is a project, as tasks name it: calls made by tasks in that
+repo). `decision` is `allow`, `require_approval` or `deny`. Each `tools` entry is a tool
 pattern, optionally followed by `:` and comma-separated arguments: `shell.exec`, `deploy.*`,
 `git.push: main, release/*`, `database.write: DELETE, DROP`. A pattern with arguments matches
 when the action (or one of the shell command's parts) starts with one of them, word for word, or
@@ -347,12 +377,14 @@ themselves.
 
 For each action the matching active policy with the lowest priority number decides; nothing
 matching means deny. A tool call that is several actions gets the strictest of their decisions.
-A suspended agent gets deny for everything. A new org starts with these policies, all editable:
+A suspended agent gets deny for everything. An org gets these policies when it first picks a
+mode other than `off`, all editable (the `balanced` preset; `strict` differs where noted):
 Destructive production ops (deny, 1), Push to protected branches (deny, 5), Production data
 access (approval, 10), External credentials (approval, 15), Production deploys (approval, 20),
-Push task branches (allow, 60), Shell in worktree (allow, 90), Agent housekeeping (allow, 95),
-Web access (allow, 96), MCP tools (approval, 97), Project workspace (allow, 100), Temporary files
-(allow, 105) and Default deny (deny, 1000).
+Push task branches (allow, 60), Shell in worktree (allow, 90; `strict`: approval), Agent
+housekeeping (allow, 95), Web access (allow, 96), MCP tools (allow, 97; `strict`: approval),
+Project workspace (allow, 100), Temporary files (allow, 105), Writes outside the worktree (allow,
+110; `strict`: off) and Default deny (deny, 1000).
 
 | Method | Path | |
 |---|---|---|
@@ -374,6 +406,7 @@ call needs a new approval.
 | `GET` | `/v1/approvals?status=pending\|resolved` | `{approvals, counts: {pending, resolved}}`, newest first |
 | `POST` | `/v1/approvals/:id/approve` `{message?}` | approve once |
 | `POST` | `/v1/approvals/:id/reject` `{message?}` | reject; the message is what the agent is told |
+| `POST` | `/v1/approvals/:id/always` `{scope: "repo" \| "agent"}` | approve once and stop asking: adds a narrow `allow` policy for exactly this action, either for tasks in this repo or for this agent, one priority number ahead of the policy that held it. `{approval, policy}`; audited as `policy.created` |
 
 Each approval has `id`, `kind` (`policy` or `ask`), `status` (`pending`, `approved`, `denied`
 (shown as rejected), `expired`, `cancelled`), `agent`, `owner`, `runtime` (`Claude Code on
@@ -423,20 +456,33 @@ an agent without an owner), and `engine` `{p95_ms}`.
 
 Policies are enforced where tool calls run, not on the page.
 
-**Claude Code on a Sidefleet machine.** Every Claude Code run gets a `PreToolUse` hook (through
-`--settings`) that runs `sidefleet policy-hook --socket <path>` before each tool call. The hook
+**Claude Code on a Sidefleet machine.** In an org whose mode isn't `off`, every Claude Code run
+gets a `PreToolUse` hook (through `--settings`) that runs `sidefleet policy-hook --socket <path>`
+before each tool call. The worker learns the mode from the claimed run's `enforcement` field; a
+control plane that doesn't send one (from before the control plane) means `off`, and so does a
+`404` from the policy route. The hook
 passes the call over the run's Unix socket to the worker, which asks
 `POST /v1/worker/runs/:id/policy?worker_id=…` `{tool_name, input, tool_use_id?, workdir?,
 timeout_secs?}` (input redacted). The control plane evaluates the call for the run's agent,
-records the decision, and answers `{decision, policy, reason, digest, approval}`:
+records the decision, and answers `{decision, would, mode, policy, reason, digest, approval}`:
 
 - `deny`: the hook blocks the call and the agent is told why.
 - `require_approval`: `approval` is a new pending approval. The worker waits for it like an
   "Ask me" approval; approved (with the same digest) lets the call run, anything else blocks it.
 - `allow`: the hook steps aside and Claude Code's own permission mode applies as before.
 
-If the control plane cannot be reached, or the answer is unreadable, only reads (`fs.read`) and
-agent housekeeping (`agent.*`) go ahead: everything else is denied. Codex and opencode have no
+In `watch` the answer is always `allow`, with what enforcing would have done in `would`. `reason`
+is the one sentence the agent is told: the policy's `guidance` when it has one.
+
+A held call appends `approval_requested` to the run (with `kind: "policy"`, `policy {id, name}`,
+`digest`, `command` and `guidance`), and a blocked one appends `policy_denied` `{tool_name,
+tool_use_id, command, policy, reason, guidance}`, so the task thread can say what happened and what
+to do. In `watch`, a call that would have been held or blocked appends `policy_noted` `{would,
+tool_name, tool_use_id, command, policy, guidance}` instead.
+
+If the control plane cannot be reached, or the answer is unreadable, an enforcing mode lets only
+reads (`fs.read`) and agent housekeeping (`agent.*`) go ahead: everything else is denied. In
+`watch` the call goes ahead. Codex and opencode have no
 hook Sidefleet can use yet, so their tool calls are not checked; a suspension still stops their
 new tasks and running ones.
 
@@ -451,7 +497,25 @@ new tasks and running ones.
 A suspended agent's key is revoked (`401` from then on) unless the suspension kept it; with a kept
 key every evaluation answers `deny` with the reason "agent suspended".
 
+## Signing in on this machine
+
+`sidefleet up` starts the control plane, a worker and (unless `DATABASE_URL` is set) its own
+Postgres in Docker, and opens the page signed in; `sidefleet open` opens it signed in again for
+whatever `up` or `serve` runs on this machine; `sidefleet key` prints the developer key for
+scripts and this API. `up` and `open` sign the page in with a one-time link. The link puts a
+random token in the URL fragment (`/#/signin/<token>`), which browsers never send to the server or
+write to its logs. The page swaps it for the developer key, once:
+
+| Method | Path | |
+|---|---|---|
+| `POST` | `/v1/auth/links` | developer key only (not a session or API token): `201 {token, path, expires_at}`. The token is good for one swap within 60 seconds; only its SHA-256 is stored |
+| `POST` | `/v1/auth/links/redeem` `{token}` | public: `{key}`, the developer key, the first time; `401` for an unknown, used or expired token |
+
 ## Worker endpoints
+
+Each checkout in a worker's `capabilities.repos` may carry `last_commit_at`, when it last had a
+commit (read from its reflog); the first-task screen picks repos worked on in the last 30 days.
+
 
 Bearer one of `SIDEFLEET_WORKER_TOKENS` (comma-separated, one per machine if you want to revoke
 individually; compared as SHA-256 digests in constant time and never logged), acting in the

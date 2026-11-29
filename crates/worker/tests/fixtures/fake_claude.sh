@@ -63,18 +63,23 @@ print(json.loads(s.makefile().readline())["behavior"])
 esac
 case "$task" in
   *policy*)
+    [ -n "$settings" ] || settings='{"hooks":{"PreToolUse":[{"hooks":[{"command":"none"}]}]}}'
     python3 -c '
 import json, re, socket, sys
 hook = json.loads(sys.argv[1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-sock = re.search(r"--socket \x27([^\x27]*)\x27", hook).group(1)
+found = re.search(r"--socket \x27([^\x27]*)\x27", hook)
+sock = found.group(1) if found else None
 for i, cmd in enumerate(["pnpm test", "git push origin main", "psql \"$PROD_DB\" -c \"select 1\""], 1):
     tu = "tu_p%d" % i
     print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": tu, "name": "Bash", "input": {"command": cmd}}]}}), flush=True)
-    s = socket.socket(socket.AF_UNIX)
-    s.connect(sock)
-    s.sendall(json.dumps({"tool_name": "Bash", "input": {"command": cmd}, "tool_use_id": tu, "kind": "policy"}).encode() + b"\n")
-    a = json.loads(s.makefile().readline())
-    ran = a["behavior"] in ("allow", "defer")
+    if sock is None:
+        a = {"behavior": "no hook"}
+    else:
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(sock)
+        s.sendall(json.dumps({"tool_name": "Bash", "input": {"command": cmd}, "tool_use_id": tu, "kind": "policy"}).encode() + b"\n")
+        a = json.loads(s.makefile().readline())
+    ran = a["behavior"] in ("allow", "defer", "no hook")
     content = "ran (%s)" % a["behavior"] if ran else "blocked: " + a.get("message", "")
     print(json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tu, "content": content, "is_error": not ran}]}}), flush=True)
 ' "$settings";;

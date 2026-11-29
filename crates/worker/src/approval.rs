@@ -226,8 +226,17 @@ pub fn fail_closed(ask: &Ask, workdir: Option<&str>, why: &str) -> Decision {
 }
 
 /// The execution gateway for one tool call of `run_id`: ask the control plane, and wait
-/// for an approval when a policy holds the call. Fails closed.
-pub async fn check_policy(client: &ControlClient, run_id: Uuid, ask: &Ask, workdir: Option<&str>, timeout: Duration, mut stop: watch::Receiver<bool>) -> Decision {
+/// for an approval when a policy holds the call. When `enforcing` (the org's mode is
+/// `balanced` or `strict`) it fails closed; in `watch` nothing it can't check is blocked.
+pub async fn check_policy(
+    client: &ControlClient,
+    run_id: Uuid,
+    ask: &Ask,
+    workdir: Option<&str>,
+    timeout: Duration,
+    enforcing: bool,
+    mut stop: watch::Receiver<bool>,
+) -> Decision {
     let input = redact_tool_input(&ask.input, MAX_INPUT_STRING_BYTES);
     let digest = action_digest(&ask.tool_name, &input);
     let req = json!({
@@ -249,9 +258,16 @@ pub async fn check_policy(client: &ControlClient, run_id: Uuid, ask: &Ask, workd
             }
         }
     }
-    let Some(v) = answer else { return fail_closed(ask, workdir, &last_error) };
+    let v = match answer {
+        // The control plane has no policy route: it checks nothing, as with `off`.
+        Some(None) => return Decision::Defer,
+        Some(Some(v)) => v,
+        None if !enforcing => return Decision::Defer,
+        None => return fail_closed(ask, workdir, &last_error),
+    };
     let a: PolicyAnswer = match serde_json::from_value(v) {
         Ok(a) => a,
+        Err(_) if !enforcing => return Decision::Defer,
         Err(e) => return fail_closed(ask, workdir, &format!("unreadable answer: {e}")),
     };
     match a.decision {
@@ -277,9 +293,13 @@ fn shell_quote(s: &str) -> String {
 }
 
 /// The `--settings` that make Claude Code run `<exe> policy-hook --socket <socket>` before
-/// every tool call. `wait` is the longest a call may be held for approval.
-pub fn hook_settings(exe: &Path, socket: &Path, wait: Duration) -> String {
-    let command = format!("{} policy-hook --socket {}", shell_quote(&exe.to_string_lossy()), shell_quote(&socket.to_string_lossy()));
+/// every tool call. `wait` is the longest a call may be held for approval. With `watch`,
+/// the hook never blocks a call it can't check.
+pub fn hook_settings(exe: &Path, socket: &Path, wait: Duration, watch: bool) -> String {
+    let mut command = format!("{} policy-hook --socket {}", shell_quote(&exe.to_string_lossy()), shell_quote(&socket.to_string_lossy()));
+    if watch {
+        command.push_str(" --watch");
+    }
     json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{
         "type": "command", "command": command, "timeout": (wait + Duration::from_secs(60)).as_secs(),
     }]}]}})
@@ -298,9 +318,11 @@ pub enum HookReply {
 }
 
 /// Answer one `PreToolUse` call (its JSON on `input`) by asking the worker on `socket`.
-pub fn run_hook(input: &str, socket: &Path) -> HookReply {
+/// With `watch` (the org only records), a call that can't be checked goes ahead.
+pub fn run_hook(input: &str, socket: &Path, watch: bool) -> HookReply {
     let v: Value = match serde_json::from_str(input) {
         Ok(v) => v,
+        Err(_) if watch => return HookReply::Defer,
         Err(e) => return HookReply::Deny(format!("Sidefleet could not read the tool call ({e}), so it was denied.")),
     };
     let ask = Ask {
@@ -319,6 +341,7 @@ pub fn run_hook(input: &str, socket: &Path) -> HookReply {
     })();
     let reply = match asked {
         Ok(r) => r,
+        Err(_) if watch => return HookReply::Defer,
         Err(e) => {
             return match fail_closed(&ask, cwd, &format!("its worker could not be reached: {e}")) {
                 Decision::Deny(m) => HookReply::Deny(m),
@@ -335,13 +358,16 @@ pub fn run_hook(input: &str, socket: &Path) -> HookReply {
 
 /// `sidefleet policy-hook --socket <path>`: read the call on stdin, answer as Claude Code's
 /// hooks expect. A block exits 2 with the reason on stderr, which every version honours.
-pub fn serve_hook_stdio(socket: &Path) -> i32 {
+pub fn serve_hook_stdio(socket: &Path, watch: bool) -> i32 {
     let mut input = String::new();
     if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input) {
+        if watch {
+            return 0;
+        }
         eprintln!("Sidefleet could not read the tool call ({e}), so it was denied.");
         return 2;
     }
-    match run_hook(&input, socket) {
+    match run_hook(&input, socket, watch) {
         HookReply::Allow(reason) => {
             println!("{}", json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "permissionDecisionReason": reason}}));
             0
@@ -515,11 +541,15 @@ mod tests {
     #[test]
     fn the_hook_fails_closed_without_its_worker() {
         let socket = Path::new("/nonexistent/sf-ask/a.sock");
-        let call = |tool: &str, input: Value| run_hook(&json!({"tool_name": tool, "tool_input": input, "cwd": "/w"}).to_string(), socket);
+        let call = |tool: &str, input: Value| run_hook(&json!({"tool_name": tool, "tool_input": input, "cwd": "/w"}).to_string(), socket, false);
         assert_eq!(call("Read", json!({"file_path": "/w/a.rs"})), HookReply::Defer);
         assert!(matches!(call("Bash", json!({"command": "ls"})), HookReply::Deny(_)));
         assert!(matches!(call("Write", json!({"file_path": "/w/a.rs"})), HookReply::Deny(_)));
-        assert!(matches!(run_hook("not json", socket), HookReply::Deny(_)));
+        assert!(matches!(run_hook("not json", socket, false), HookReply::Deny(_)));
+        // Watching only: nothing it can't check is blocked.
+        let watching = |tool: &str, input: Value| run_hook(&json!({"tool_name": tool, "tool_input": input}).to_string(), socket, true);
+        assert_eq!(watching("Bash", json!({"command": "git push origin main"})), HookReply::Defer);
+        assert_eq!(run_hook("not json", socket, true), HookReply::Defer);
     }
 
     /// The hook's side, over the real socket bridge: each answer maps to what Claude Code expects.
@@ -538,7 +568,7 @@ mod tests {
         let socket = bridge.socket.clone();
         let call = move |cmd: &'static str| {
             let socket = socket.clone();
-            tokio::task::spawn_blocking(move || run_hook(&json!({"tool_name": "Bash", "tool_input": {"command": cmd}}).to_string(), &socket))
+            tokio::task::spawn_blocking(move || run_hook(&json!({"tool_name": "Bash", "tool_input": {"command": cmd}}).to_string(), &socket, false))
         };
         assert_eq!(call("ls").await.unwrap(), HookReply::Defer);
         assert_eq!(call("psql").await.unwrap(), HookReply::Allow("Approved on Sidefleet".into()));
@@ -547,11 +577,65 @@ mod tests {
 
     #[test]
     fn hook_settings_run_this_binary_before_every_tool() {
-        let s: Value = serde_json::from_str(&hook_settings(Path::new("/opt/side fleet/sidefleet"), Path::new("/tmp/sf-ask-1/a.sock"), Duration::from_secs(900))).unwrap();
+        let s: Value = serde_json::from_str(&hook_settings(Path::new("/opt/side fleet/sidefleet"), Path::new("/tmp/sf-ask-1/a.sock"), Duration::from_secs(900), false)).unwrap();
         let h = &s["hooks"]["PreToolUse"][0];
         assert_eq!(h["matcher"], "*");
         assert_eq!(h["hooks"][0]["command"], "'/opt/side fleet/sidefleet' policy-hook --socket '/tmp/sf-ask-1/a.sock'");
         assert_eq!(h["hooks"][0]["timeout"], 960);
+        let w: Value = serde_json::from_str(&hook_settings(Path::new("/s"), Path::new("/a.sock"), Duration::from_secs(1), true)).unwrap();
+        assert!(w["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().ends_with(" --watch"));
+    }
+
+    /// A control plane that answers every request with `status` and `body` (raw HTTP).
+    async fn canned(status: &'static str, body: &'static str) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+                    let reply = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// Version skew: a new worker and a control plane from before the control plane, which has
+    /// no policy route. The worker must act as `off` (let Claude Code's own mode decide), never
+    /// deny everything, even if it was told to enforce.
+    #[tokio::test]
+    async fn a_control_plane_without_the_policy_route_checks_nothing() {
+        let old = canned("404 Not Found", "").await;
+        let client = ControlClient::new(&old, "t", "w").unwrap();
+        let (_tx, stop) = watch::channel(false);
+        let ask = Ask { tool_name: "Bash".into(), input: json!({"command": "git push origin main"}), kind: Some(POLICY_KIND.into()), ..Default::default() };
+        for enforcing in [true, false] {
+            assert_eq!(check_policy(&client, Uuid::new_v4(), &ask, None, Duration::from_secs(5), enforcing, stop.clone()).await, Decision::Defer);
+        }
+        // A claim from such a control plane carries no mode: the worker adds no hook.
+        let run: sidefleet_core::Run = serde_json::from_value(json!({
+            "id": Uuid::new_v4(), "task": "t", "model": "m", "repo": "r", "status": "running", "worker_id": "w",
+            "stop_requested": false, "created_at": chrono::Utc::now(), "started_at": null, "finished_at": null, "result": null
+        }))
+        .unwrap();
+        assert_eq!(run.enforcement, None);
+    }
+
+    /// A control plane that is there but failing: enforcing fails closed, watching lets calls through.
+    #[tokio::test]
+    async fn an_unreachable_control_plane_only_blocks_when_enforcing() {
+        let broken = canned("503 Service Unavailable", "{\"error\": \"down\"}").await;
+        let client = ControlClient::new(&broken, "t", "w").unwrap();
+        let (_tx, stop) = watch::channel(false);
+        let ask = Ask { tool_name: "Bash".into(), input: json!({"command": "ls"}), kind: Some(POLICY_KIND.into()), ..Default::default() };
+        assert!(matches!(check_policy(&client, Uuid::new_v4(), &ask, None, Duration::from_secs(5), true, stop.clone()).await, Decision::Deny(_)));
+        assert_eq!(check_policy(&client, Uuid::new_v4(), &ask, None, Duration::from_secs(5), false, stop.clone()).await, Decision::Defer);
+        let read = Ask { tool_name: "Read".into(), input: json!({"file_path": "a"}), kind: Some(POLICY_KIND.into()), ..Default::default() };
+        assert_eq!(check_policy(&client, Uuid::new_v4(), &read, None, Duration::from_secs(5), true, stop).await, Decision::Defer, "reads go ahead");
     }
 
     #[test]

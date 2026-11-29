@@ -82,6 +82,8 @@ pub struct ApprovalHook {
     pub socket: PathBuf,
     /// How long a question waits before it is denied.
     pub timeout: Duration,
+    /// The policy hook only: the org just watches, so nothing is ever blocked.
+    pub watch: bool,
 }
 
 impl AgentSpec {
@@ -159,7 +161,7 @@ impl AgentSpec {
         }
         if let Some(h) = &self.policy_hook {
             a.push("--settings".into());
-            a.push(crate::approval::hook_settings(&h.exe, &h.socket, h.timeout));
+            a.push(crate::approval::hook_settings(&h.exe, &h.socket, h.timeout, h.watch));
         }
         if let Some(e) = self.claude_effort() {
             a.extend(["--effort".to_string(), e.to_string()]);

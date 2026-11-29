@@ -971,9 +971,56 @@ async fn ask_me_waits_for_approval_on_the_page() {
 /// The org's policies at the tool-call boundary: the worker asks the control plane about
 /// each call its hook passes on. An allowed call runs, a denied one never does, and one a
 /// policy holds waits until someone approves it on the Approvals page.
+async fn set_mode(h: &Harness, mode: &str) {
+    let r = h.http.put(format!("{}/v1/control/mode", h.env.base_url)).bearer_auth(DEV_KEY).json(&json!({"mode": mode})).send().await.unwrap();
+    assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
+}
+
+/// A tool call's result in the run's events, by its id.
+fn result_of(events: &[(RunEvent, std::time::Instant)], tu: &str) -> serde_json::Value {
+    events.iter().find(|(e, _)| e.kind == "tool_result" && e.payload["tool_use_id"] == tu).unwrap_or_else(|| panic!("{tu}")).0.payload.clone()
+}
+
+/// An org that never turned the control plane on runs exactly as before: no hook, nothing checked.
+#[tokio::test]
+async fn with_the_control_plane_off_runs_get_no_policy_hook() {
+    let h = Harness::start(1).await;
+    let id = h.create("policy check", "demo").await;
+    h.wait_status(id, RunStatus::Succeeded, Duration::from_secs(15)).await;
+    let events = h.sse_collect(id, Duration::from_secs(5)).await;
+    let started = events.iter().find(|(e, _)| e.kind == "started").unwrap();
+    assert!(!started.0.payload["command"].as_str().unwrap().contains("policy-hook"), "{}", started.0.payload);
+    // The fake agent finds no hook to ask, so it reports the calls as unchecked runs.
+    assert_eq!(result_of(&events, "tu_p2")["content"], "ran (no hook)");
+    let act: serde_json::Value = h.dev_get("/v1/activity?type=tool_call").await;
+    assert_eq!(act["events"], json!([]));
+    h.teardown().await;
+}
+
+/// Watch only: every call is checked and recorded, none is held or blocked.
+#[tokio::test]
+async fn in_watch_mode_every_call_runs_and_is_noted() {
+    let h = Harness::start(1).await;
+    set_mode(&h, "watch").await;
+    let id = h.create("policy check", "demo").await;
+    h.wait_status(id, RunStatus::Succeeded, Duration::from_secs(15)).await;
+    let events = h.sse_collect(id, Duration::from_secs(5)).await;
+    for tu in ["tu_p1", "tu_p2", "tu_p3"] {
+        assert_eq!(result_of(&events, tu)["content"], "ran (defer)", "{tu}");
+    }
+    let started = events.iter().find(|(e, _)| e.kind == "started").unwrap();
+    assert!(started.0.payload["command"].as_str().unwrap().contains("--watch"), "{}", started.0.payload);
+    assert!(events.iter().any(|(e, _)| e.kind == "policy_noted" && e.payload["would"] == "deny"));
+    let ins: serde_json::Value = h.dev_get("/v1/control/insight").await;
+    assert_eq!(ins["would_deny"], 1);
+    assert_eq!(ins["would_need_approval"], 1);
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn policies_decide_each_tool_call_before_it_runs() {
     let h = Harness::start(1).await;
+    set_mode(&h, "balanced").await;
     let id = h.create("policy check", "demo").await;
     let mut held = None;
     for _ in 0..100 {
@@ -999,7 +1046,8 @@ async fn policies_decide_each_tool_call_before_it_runs() {
     let result = |tu: &str| events.iter().find(|(e, _)| e.kind == "tool_result" && e.payload["tool_use_id"] == tu).unwrap_or_else(|| panic!("{tu}")).0.payload.clone();
     assert_eq!(result("tu_p1")["content"], "ran (defer)", "allowed: Claude Code's own mode decides");
     assert_eq!(result("tu_p2")["is_error"], true);
-    assert!(result("tu_p2")["content"].as_str().unwrap().contains("Push to protected branches"));
+    assert!(result("tu_p2")["content"].as_str().unwrap().contains("open a pull request instead"), "{}", result("tu_p2"));
+    assert!(events.iter().any(|(e, _)| e.kind == "policy_denied" && e.payload["policy"]["name"] == "Push to protected branches"));
     assert_eq!(result("tu_p3")["content"], "ran (allow)", "approved for exactly this call");
     let started = events.iter().find(|(e, _)| e.kind == "started").unwrap();
     assert!(started.0.payload["command"].as_str().unwrap().contains("policy-hook --socket"), "{}", started.0.payload);

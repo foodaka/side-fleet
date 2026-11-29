@@ -904,18 +904,25 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
     let permission_mode = run.permission_mode.clone().unwrap_or_else(|| cfg.permission_mode.clone());
     let stop_rx = stop_tx.subscribe();
 
+    // The org's enforcement mode, from the claim. A control plane that doesn't say (one
+    // from before the control plane) checks nothing: the same as `off`.
+    let enforcement = run.enforcement.as_deref().unwrap_or("off");
+    let checked = run.agent == Agent::Claude && matches!(enforcement, "watch" | "balanced" | "strict");
+    let watch_only = enforcement == "watch";
+
     // Claude Code's tool calls come to us over a socket: each one from the policy hook (the
     // org's policies, checked with the control plane) and, with "Ask me", its permission
     // prompts, which go to the page.
     let mut bridge = None;
-    if run.agent == Agent::Claude && cfg.approval_exe.is_some() {
-        match start_approvals(client, cfg, run_id, &stop_tx, &cwd) {
+    if run.agent == Agent::Claude && cfg.approval_exe.is_some() && (checked || permission_mode == ASK_MODE) {
+        match start_approvals(client, cfg, run_id, &stop_tx, &cwd, !watch_only) {
             Ok(b) => bridge = Some(b),
             Err(e) => {
-                let msg = if permission_mode == ASK_MODE {
-                    format!("could not set up \"Ask me\" or the policy check ({e:#}); only reads go ahead, other tool calls are refused")
+                let what = if permission_mode == ASK_MODE { "\"Ask me\" or the policy check" } else { "the policy check" };
+                let msg = if checked && !watch_only {
+                    format!("could not set up {what} ({e:#}); only reads go ahead, other tool calls are refused")
                 } else {
-                    format!("could not set up the policy check ({e:#}); only reads go ahead, other tool calls are refused")
+                    format!("could not set up {what} ({e:#}); tool calls that need approval are refused, as with Read & edit files")
                 };
                 tracing::warn!(run_id = %run_id, "{msg}");
                 let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
@@ -923,15 +930,19 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         }
     }
     let approval = match (&bridge, &cfg.approval_exe) {
-        (Some(b), Some(exe)) if permission_mode == ASK_MODE => Some(ApprovalHook { exe: exe.clone(), socket: b.socket.clone(), timeout: cfg.approval_timeout }),
+        (Some(b), Some(exe)) if permission_mode == ASK_MODE => {
+            Some(ApprovalHook { exe: exe.clone(), socket: b.socket.clone(), timeout: cfg.approval_timeout, watch: false })
+        }
         _ => None,
     };
-    // Without a bridge the hook finds no worker on the socket and fails closed.
-    let policy_hook = match (run.agent, &cfg.approval_exe) {
-        (Agent::Claude, Some(exe)) => Some(ApprovalHook {
+    // Without a bridge the hook finds no worker on the socket: it fails closed when the org
+    // enforces, and lets everything through when it only watches.
+    let policy_hook = match (checked, &cfg.approval_exe) {
+        (true, Some(exe)) => Some(ApprovalHook {
             exe: exe.clone(),
             socket: bridge.as_ref().map_or_else(|| approval::socket_dir(run_id).join("a.sock"), |b| b.socket.clone()),
             timeout: cfg.approval_timeout,
+            watch: watch_only,
         }),
         _ => None,
     };
@@ -1258,7 +1269,8 @@ impl LiveText {
     }
 }
 
-fn start_approvals(client: &ControlClient, cfg: &WorkerConfig, run_id: Uuid, stop: &watch::Sender<bool>, workdir: &Path) -> Result<Bridge> {
+/// `enforcing`: the org enforces its policies, so a call that can't be checked is refused.
+fn start_approvals(client: &ControlClient, cfg: &WorkerConfig, run_id: Uuid, stop: &watch::Sender<bool>, workdir: &Path, enforcing: bool) -> Result<Bridge> {
     anyhow::ensure!(cfg.approval_exe.is_some(), "this worker does not know its own executable");
     let (client, timeout, stop) = (client.clone(), cfg.approval_timeout, stop.subscribe());
     let workdir = workdir.to_string_lossy().to_string();
@@ -1266,7 +1278,7 @@ fn start_approvals(client: &ControlClient, cfg: &WorkerConfig, run_id: Uuid, sto
         let (client, stop, workdir) = (client.clone(), stop.clone(), workdir.clone());
         async move {
             if ask.kind.as_deref() == Some(approval::POLICY_KIND) {
-                approval::check_policy(&client, run_id, &ask, Some(&workdir), timeout, stop).await
+                approval::check_policy(&client, run_id, &ask, Some(&workdir), timeout, enforcing, stop).await
             } else {
                 approval::ask_page(&client, run_id, &ask, timeout, stop).await
             }
@@ -1472,7 +1484,7 @@ mod tests {
     }
 
     fn r(name: &str, id: &str) -> RepoInfo {
-        RepoInfo { name: name.into(), path: format!("/home/u/{name}"), id: id.into(), commands: vec![] }
+        RepoInfo { name: name.into(), path: format!("/home/u/{name}"), id: id.into(), commands: vec![], last_commit_at: None }
     }
 
     #[test]

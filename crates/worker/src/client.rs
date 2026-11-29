@@ -355,12 +355,21 @@ impl ControlClient {
         Ok(r.json().await?)
     }
 
-    /// Check a tool call against the org's policies (the execution gateway).
-    pub async fn check_policy(&self, run_id: Uuid, req: &serde_json::Value) -> Result<serde_json::Value> {
+    /// Check a tool call against the org's policies (the execution gateway). `None`: this
+    /// control plane has no policy route (it predates the control plane), so nothing is checked.
+    pub async fn check_policy(&self, run_id: Uuid, req: &serde_json::Value) -> Result<Option<serde_json::Value>> {
         let post = self.http.post(self.url(&format!("/v1/worker/runs/{run_id}/policy?worker_id={}", self.worker_id))).bearer_auth(&self.token);
         let r = self.body(post, req)?.send().await.context("policy check failed")?;
+        // An unknown route answers 404 with no body; a missing run says so.
+        if r.status() == StatusCode::NOT_FOUND {
+            let body = r.text().await.unwrap_or_default();
+            if body.trim().is_empty() {
+                return Ok(None);
+            }
+            anyhow::bail!("policy check failed (404): {}", brief_body(&body));
+        }
         let r = Self::check(r).await.map_err(|e| anyhow!("{e}"))?;
-        Ok(r.json().await?)
+        Ok(Some(r.json().await?))
     }
 
     /// An approval as it stands (expired or cancelled once past its deadline or run).

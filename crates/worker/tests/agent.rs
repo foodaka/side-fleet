@@ -353,6 +353,7 @@ fn every_claude_code_tool_call_goes_through_the_policy_hook() {
         exe: "/opt/sidefleet".into(),
         socket: "/tmp/sf-ask-1/a.sock".into(),
         timeout: Duration::from_secs(600),
+        watch: false,
     };
     for mode in ["acceptEdits", "bypassPermissions", "plan", "ask"] {
         let s = AgentSpec { permission_mode: mode.into(), policy_hook: Some(hook.clone()), ..spec("t") };
@@ -372,6 +373,7 @@ fn ask_me_relays_claude_codes_permission_prompts() {
         exe: "/opt/sidefleet".into(),
         socket: "/tmp/sf-ask-1/a.sock".into(),
         timeout: Duration::from_secs(600),
+        watch: false,
     };
     let s = AgentSpec { permission_mode: "ask".into(), approval: Some(hook), ..spec("t") };
     let args = s.args();

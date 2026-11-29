@@ -2236,6 +2236,7 @@ dependencies = [
  "clap",
  "dotenvy",
  "rand 0.8.8",
+ "reqwest",
  "serde_json",
  "sidefleet-core",
  "sidefleet-server",

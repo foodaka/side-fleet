@@ -48,11 +48,36 @@ fn docker(args: &[&str]) -> std::io::Result<std::process::Output> {
     Command::new("docker").args(args).output()
 }
 
+/// Whether nothing listens on `port`, for `host` and for every address. macOS lets
+/// 127.0.0.1:N bind while another process (Docker Desktop, say) holds 0.0.0.0:N, so a
+/// check on `host` alone can call a taken port free.
+fn port_free(host: &str, port: u16) -> bool {
+    TcpListener::bind((host, port)).is_ok() && (host == "0.0.0.0" || TcpListener::bind(("0.0.0.0", port)).is_ok())
+}
+
+/// Start something on the first free port that works: `pick` chooses a free port, avoiding
+/// the ones already tried, and `run` tries it. Docker can still find a port taken that our
+/// check called free (its own allocator, a container that is stopping), so a port it says is
+/// already allocated moves on to the next, up to five tries. 5432 is never used.
+fn start_on_free_port(mut pick: impl FnMut(&[u16]) -> Option<u16>, mut run: impl FnMut(u16) -> std::result::Result<(), String>) -> Result<u16> {
+    const TRIES: usize = 5;
+    let mut avoid = vec![5432];
+    for attempt in 1..=TRIES {
+        let port = pick(&avoid).context("no free port for the database")?;
+        match run(port) {
+            Ok(()) => return Ok(port),
+            Err(e) if e.contains("port is already allocated") && attempt < TRIES => avoid.push(port),
+            Err(e) => bail!("Could not start a database in Docker: {e}"),
+        }
+    }
+    unreachable!("the last try returns or fails")
+}
+
 /// A port nothing listens on, trying `preferred` first, then the next ones.
 pub fn free_port(host: &str, preferred: u16, avoid: &[u16]) -> Option<u16> {
     (preferred..preferred.saturating_add(50))
         .filter(|p| !avoid.contains(p))
-        .find(|p| TcpListener::bind((host, *p)).is_ok())
+        .find(|p| port_free(host, *p))
         .or_else(|| TcpListener::bind((host, 0)).ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()).filter(|p| !avoid.contains(p)))
 }
 
@@ -102,18 +127,26 @@ pub async fn database() -> Result<(String, String)> {
                     random_token()
                 }
             };
-            let port = free_port("127.0.0.1", PG_PORT, &[5432]).context("no free port for the database")?;
             std::fs::create_dir_all(pg_dir()).with_context(|| format!("creating {}", pg_dir().display()))?;
             let volume = format!("{}:/var/lib/postgresql/data", pg_dir().display());
-            let publish = format!("127.0.0.1:{port}:5432");
             let pw = format!("POSTGRES_PASSWORD={password}");
-            let out = docker(&[
-                "run", "-d", "--name", &name, "--restart", "unless-stopped", "-e", "POSTGRES_USER=sidefleet", "-e", &pw, "-e", "POSTGRES_DB=sidefleet",
-                "-p", &publish, "-v", &volume, "postgres:16-alpine",
-            ])?;
-            if !out.status.success() {
-                bail!("Could not start a database in Docker: {}", String::from_utf8_lossy(&out.stderr).trim());
-            }
+            let port = start_on_free_port(
+                |avoid| free_port("127.0.0.1", PG_PORT, avoid),
+                |port| {
+                    let publish = format!("127.0.0.1:{port}:5432");
+                    let out = docker(&[
+                        "run", "-d", "--name", &name, "--restart", "unless-stopped", "-e", "POSTGRES_USER=sidefleet", "-e", &pw, "-e", "POSTGRES_DB=sidefleet",
+                        "-p", &publish, "-v", &volume, "postgres:16-alpine",
+                    ])
+                    .map_err(|e| e.to_string())?;
+                    if out.status.success() {
+                        return Ok(());
+                    }
+                    // Don't leave a half-made container behind to block the next try.
+                    let _ = docker(&["rm", "-f", &name]);
+                    Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+                },
+            )?;
             let url = format!("postgres://sidefleet:{password}@127.0.0.1:{port}/sidefleet");
             set_private_var(&server_env_path(), UP_DB_VAR, &url)?;
             std::env::set_var(UP_DB_VAR, &url);
@@ -247,6 +280,52 @@ mod tests {
         assert_eq!(advertised("0.0.0.0:7373".parse().unwrap(), lan()), Some("10.1.2.3".into()));
         assert_eq!(advertised("0.0.0.0:7373".parse().unwrap(), Some("127.0.0.1".into())), None);
         assert_eq!(advertised("10.9.9.9:7373".parse().unwrap(), lan()), Some("10.9.9.9".into()));
+    }
+
+    #[test]
+    fn a_port_held_on_every_address_is_not_free() {
+        let held = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let p = held.local_addr().unwrap().port();
+        assert!(!port_free("127.0.0.1", p), "taken on 0.0.0.0, so taken");
+        assert_ne!(free_port("127.0.0.1", p, &[]), Some(p));
+    }
+
+    #[test]
+    fn a_port_docker_says_is_taken_moves_on_to_the_next() {
+        // Docker refuses the first two ports; the third works.
+        let mut tried = Vec::new();
+        let port = start_on_free_port(
+            |avoid| (55432..55500).find(|p| !avoid.contains(p)),
+            |p| {
+                tried.push(p);
+                if tried.len() < 3 { Err(format!("Bind for 0.0.0.0:{p} failed: port is already allocated")) } else { Ok(()) }
+            },
+        )
+        .unwrap();
+        assert_eq!(tried, [55432, 55433, 55434]);
+        assert_eq!(port, 55434);
+
+        // Any other failure stops at once.
+        let mut n = 0;
+        let err = start_on_free_port(|_| Some(55432), |_| {
+            n += 1;
+            Err("no such image".into())
+        })
+        .unwrap_err();
+        assert_eq!(n, 1);
+        assert!(err.to_string().contains("no such image"));
+
+        // And it gives up after five taken ports.
+        let mut n = 0;
+        let err = start_on_free_port(|avoid| (55432..55500).find(|p| !avoid.contains(p)), |_| {
+            n += 1;
+            Err("port is already allocated".into())
+        })
+        .unwrap_err();
+        assert_eq!(n, 5);
+        assert!(err.to_string().contains("already allocated"));
+        // 5432 is never offered.
+        start_on_free_port(|avoid| { assert!(avoid.contains(&5432)); Some(55432) }, |_| Ok(())).unwrap();
     }
 
     #[test]

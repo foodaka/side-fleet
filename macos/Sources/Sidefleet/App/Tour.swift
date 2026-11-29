@@ -46,11 +46,22 @@ enum Tour {
                 ("room", .room("room-applepay")),
                 ("team", .team),
                 ("chat-apps", .chatApps),
+                // The control plane's pages (the demo org is in Balanced, so there's something in them).
+                ("control-dashboard", .control(.dashboard)),
+                ("control-agents", .control(.agents)),
+                ("control-agent", .control(.agent("ag-mac-claude"))),
+                // Suspending an agent: what stops, and what can't be.
+                ("control-suspend", .control(.agent("ag-mac-claude"))),
+                ("control-activity", .control(.activity)),
+                ("control-approvals", .control(.approvals)),
+                ("control-policies", .control(.policies)),
+                ("control-audit", .control(.audit)),
             ]
             try? await Task.sleep(for: .seconds(2))
             for (name, route) in stops {
                 if name == "sidebar-projects" { stores.fleet.projects.setView(.project) }
                 if name == "pr-sheet" { stores.prSheetThread = "demo-checkout" }
+                if name == "control-suspend" { stores.suspendAgent = "ag-mac-claude" }
                 if name == "onboarding-safety" { stores.onboardingPreview = .safety }
                 if name == "first-task" { stores.onboardingPreview = .firstTask }
                 if name == "overview-insight" {
@@ -61,6 +72,12 @@ enum Tour {
                 }
                 stores.route = route
                 try? await Task.sleep(for: .seconds(name == "sidebar-projects" ? 3.5 : 2.5))
+                if name == "control-suspend" {
+                    captureSheet(folder.appendingPathComponent("\(name)-\(suffix).png"))
+                    stores.suspendAgent = nil
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
                 if name == "pr-sheet" {
                     captureSheet(folder.appendingPathComponent("\(name)-\(suffix).png"))
                     // Close it: the next stop is another screen.

@@ -306,12 +306,8 @@ struct SidebarView: View {
             NavRow(title: "Overview", symbol: "square.grid.2x2", active: stores.route == .overview) { stores.route = .overview }
             NavRow(title: "Pull requests", symbol: "arrow.triangle.pull", active: stores.route == .pullRequests) { stores.route = .pullRequests }
             NavRow(title: "Machines", symbol: "server.rack", active: stores.route == .machines) { stores.route = .machines } trailing: { machineStatus }
-            // The control plane's pages are on the web page; this opens them (or, while it's off,
-            // the page that explains it). Not shown by a control plane from before it.
-            if fleet.control != nil {
-                NavRow(title: "Control plane", symbol: "checkmark.shield", external: true) { stores.openWeb("#/control") } trailing: { modeChip }
-                    .help("Agents, approvals, policies and the audit log, on the web page")
-            }
+            // Not shown by a control plane from before it.
+            if fleet.control != nil { controlPlane }
             NavRow(title: "Rooms", symbol: "shippingbox", active: inRooms) { stores.route = .rooms }
             if fleet.me?.user != nil {
                 NavRow(title: "Team", symbol: "person.2", active: stores.route == .team) { stores.route = .team }
@@ -321,6 +317,57 @@ struct SidebarView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+    }
+
+    private var controlPage: ControlPage? {
+        if case .control(let p) = stores.route { return p }
+        return nil
+    }
+
+    private var onAgents: Bool {
+        switch controlPage {
+        case .agents, .agent: true
+        default: false
+        }
+    }
+
+    /// The control plane: one row (to what it does while it's off, else the dashboard) until there's
+    /// something in it, then the whole section under its safety level.
+    @ViewBuilder private var controlPlane: some View {
+        if fleet.enforcement == .off || !stores.control.hasActivity {
+            NavRow(title: "Control plane", symbol: "checkmark.shield", active: controlPage != nil) { stores.route = .control(.dashboard) } trailing: { modeChip }
+                .help(fleet.enforcement == .off ? "What the control plane does, and turning it on" : "Agents, approvals, policies and the audit log")
+        } else {
+            HStack {
+                Text("CONTROL PLANE").font(SF.font(11, .semibold)).tracking(0.4).foregroundStyle(SF.muted)
+                Spacer()
+                modeChip
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+            NavRow(title: "Dashboard", symbol: "gauge.with.dots.needle.33percent", active: controlPage == .dashboard) { stores.route = .control(.dashboard) }
+            NavRow(title: "Agents", symbol: "cpu", active: onAgents) {
+                stores.route = .control(.agents)
+            } trailing: {
+                if let n = stores.control.agents?.count { Text("\(n)").font(SF.font(11.5)).foregroundStyle(SF.muted).monospacedDigit() }
+            }
+            NavRow(title: "Activity", symbol: "waveform.path.ecg", active: controlPage == .activity) { stores.route = .control(.activity) }
+            NavRow(title: "Approvals", symbol: "checkmark.shield", active: controlPage == .approvals) { stores.route = .control(.approvals) } trailing: {
+                if let n = fleet.control?.pendingApprovals, n > 0 {
+                    Text("\(n)")
+                        .font(SF.font(11, .semibold))
+                        .foregroundStyle(SF.queueInk)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 20, minHeight: 18)
+                        .background(SF.queueSoft, in: Capsule())
+                        .accessibilityLabel("\(n) waiting")
+                }
+            }
+            NavRow(title: "Policies", symbol: "slider.horizontal.3", active: controlPage == .policies) { stores.route = .control(.policies) }
+            NavRow(title: "Audit log", symbol: "list.bullet.rectangle", active: controlPage == .audit) { stores.route = .control(.audit) }
+                .padding(.bottom, 6)
+        }
     }
 
     private var inRooms: Bool {

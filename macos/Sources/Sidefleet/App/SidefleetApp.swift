@@ -159,6 +159,8 @@ private struct MainView: View {
                     JoinScreen(code: code).id(code)
                 case .thread(let id):
                     ThreadScreen(runID: id).id(id)
+                case .control(let page):
+                    ControlScreen(page: page)
                 }
             }
             .animation(.easeOut(duration: 0.2), value: stores.fleet.conn)
@@ -189,6 +191,7 @@ private struct MainView: View {
         case .chatApps: "Chat apps"
         case .join: "Join a team"
         case .thread(let id): stores.fleet.runs.first { $0.id == id }?.run.task ?? "Task"
+        case .control(let page): page.title
         }
     }
 }

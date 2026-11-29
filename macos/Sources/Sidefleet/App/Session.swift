@@ -16,6 +16,9 @@ enum Route: Hashable {
     /// An invite link, opened in the app.
     case join(String)
     case thread(String)
+    /// The control plane's pages: the dashboard (or, while it's off, what it does), agents,
+    /// activity, approvals, policies and the audit log.
+    case control(ControlPage)
 }
 
 /// Everything for one signed-in control plane.
@@ -51,6 +54,8 @@ final class Stores {
     var renameOrgOpen = false
     var newOrgOpen = false
     var feedbackOpen = false
+    /// The agent whose Suspend sheet is open.
+    var suspendAgent: String?
     /// Signing out ends the session this belongs to, so the session does it.
     @ObservationIgnored var onSignOut: (@MainActor () -> Void)?
     /// A thread whose screen should open its fork sheet (asked from the sidebar).
@@ -74,6 +79,7 @@ final class Stores {
         pullRequests = PullRequestsStore(api: api)
         team = TeamStore(fleet: fleet)
         chatApps = ChatAppsStore(fleet: fleet)
+        control = ControlStore(fleet: fleet)
         self.controlURL = controlURL
         self.isDemo = isDemo
     }
@@ -159,6 +165,7 @@ final class Stores {
         pullRequests.reset()
         team.reset()
         chatApps.reset()
+        control.reset()
         fleet.switchOrg(id)
         inbox.connect()
     }
@@ -170,6 +177,8 @@ final class Stores {
     let pullRequests: PullRequestsStore
     let team: TeamStore
     let chatApps: ChatAppsStore
+    /// The control plane's pages.
+    let control: ControlStore
 }
 
 /// Signed in or out, and to where.

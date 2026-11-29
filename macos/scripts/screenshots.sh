@@ -17,8 +17,8 @@ done
 ls "$out"
 # Twenty-three stops in two appearances. Without this, a tour that saves nothing still passes.
 count="$(find "$out" -name '*.png' | wc -l | tr -d ' ')"
-if [ "$count" -ne 46 ]; then
-  echo "expected 46 screenshots, got $count" >&2
+if [ "$count" -ne 62 ]; then
+  echo "expected 62 screenshots, got $count" >&2
   exit 1
 fi
 # A locked or sleeping screen captures as the same blank image every time.

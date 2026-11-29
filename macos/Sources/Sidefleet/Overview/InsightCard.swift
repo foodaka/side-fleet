@@ -54,7 +54,7 @@ struct InsightCard: View {
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(busy || !stores.fleet.isOwner)
                 .help(stores.fleet.isOwner ? "Enforce the Balanced rules from the next task" : "An org owner changes the safety level")
-                Button("Review the rules") { stores.openWeb("#/control/policies") }
+                Button("Review the rules") { stores.route = .control(.policies) }
                     .buttonStyle(SecondaryButtonStyle())
                     .help("Opens the policies on the web page")
                 Button("Keep watching") { stores.fleet.dismissInsight() }

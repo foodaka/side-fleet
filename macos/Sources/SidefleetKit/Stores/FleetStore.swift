@@ -71,6 +71,10 @@ public final class FleetStore {
     public private(set) var updatesCleared: String
     /// The org's enforcement mode, as the control plane last said; nil until it has (or when it's too old to say).
     public private(set) var control: ControlMode?
+    /// What the policies saw while only watching (watch mode only).
+    public private(set) var insight: ControlInsight?
+    /// Bumped when "Keep watching" hides the insight card, so views re-read it.
+    public private(set) var insightTick = 0
 
     public let api: API
     public let toasts: ToastCenter
@@ -90,6 +94,7 @@ public final class FleetStore {
 
     private static let orgKey = "sidefleet_org"
     private static let clearedKey = "sf.updatesCleared"
+    private static let insightKey = "sf.insightDismissed."
 
     public init(api: API, toasts: ToastCenter, defaults: UserDefaults = .standard) {
         self.api = api
@@ -119,6 +124,18 @@ public final class FleetStore {
     public var waitingApprovals: Int { runs.filter { $0.isLive }.reduce(0) { $0 + $1.pendingApprovals } }
     /// How hard the org's policies bite: off when the control plane doesn't say.
     public var enforcement: EnforcementMode { control?.mode ?? .off }
+    /// "How careful should agents be?", once, before the first task.
+    public var showsSafetyStep: Bool {
+        Onboarding.showsSafetyStep(control: control, isOwner: isOwner, machineOnline: !myOnline.isEmpty, hasTasks: !runs.isEmpty)
+    }
+    /// Repos on your machines with a commit in the last 30 days, the most recent first.
+    public var recentRepos: [String] { Onboarding.recentRepos(myOnline, now: now) }
+    /// "What your policies saw" on Overview: watching, a few calls checked, and not put away.
+    public var showsInsight: Bool {
+        _ = insightTick
+        guard enforcement == .watch, let insight, insight.checked >= 3 else { return false }
+        return !defaults.bool(forKey: Self.insightKey + (org?.id ?? orgID))
+    }
 
     /// A machine is updated by its owner; org owners only step in for one nobody owns.
     public func canUpdate(_ w: Worker) -> Bool { w.mine || (w.owner == nil && isOwner) }
@@ -217,6 +234,7 @@ public final class FleetStore {
             if setup == nil { setup = try? await api.setup() }
             // An older control plane has no modes, which is the same as off.
             control = try? await api.controlMode()
+            insight = control?.mode == .watch ? try? await api.controlInsight() : nil
             await loadMembers()
             conn = .ok
             loaded = true
@@ -272,16 +290,26 @@ public final class FleetStore {
 
     // MARK: Control plane
 
-    /// Org owners: pick how hard the policies bite.
-    public func setEnforcement(_ mode: EnforcementMode) async {
+    /// Org owners: pick how hard the policies bite. `quiet`: no toast (the safety step moves on by itself,
+    /// and a first pick has no hand-edited policies to report).
+    public func setEnforcement(_ mode: EnforcementMode, quiet: Bool = false) async {
         do {
             let answer = try await api.setControlMode(mode)
             control = answer
+            insight = mode == .watch ? try? await api.controlInsight() : nil
             let kept = answer.skipped.map(\.name)
-            toasts.show("Safety: \(mode.title)", detail: kept.isEmpty ? nil : "Left as you edited them: \(kept.joined(separator: ", "))")
+            if !quiet {
+                toasts.show("Safety: \(mode.title)", detail: kept.isEmpty ? nil : "Left as you edited them: \(kept.joined(separator: ", "))")
+            }
         } catch {
             toasts.error("Could not change the safety level", error)
         }
+    }
+
+    /// "Keep watching": put the insight card away for this org.
+    public func dismissInsight() {
+        defaults.set(true, forKey: Self.insightKey + (org?.id ?? orgID))
+        insightTick += 1
     }
 
     // MARK: Lists

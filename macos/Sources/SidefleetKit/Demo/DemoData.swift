@@ -30,13 +30,21 @@ enum DemoData {
     private static func iso(_ d: Date) -> JSONValue { .string(Timestamp.format(d)) }
 
     static func workers(now: Date) -> [JSONValue] {
+        // Storefront and the CLI had commits this month; the docs haven't for a while.
+        func lastCommit(_ repo: String) -> JSONValue {
+            switch repo {
+            case "acme/storefront": iso(now.addingTimeInterval(-3 * 3600))
+            case "acme/cli": iso(now.addingTimeInterval(-6 * 86_400))
+            default: iso(now.addingTimeInterval(-45 * 86_400))
+            }
+        }
         func worker(_ id: String, _ name: String, os: String, cores: Int, cpu: Double, memUsed: Double, memTotal: Double, diskFree: Double, diskTotal: Double, up: Int, parallel: Int, online: Bool, agents: JSONValue, repos: [String], seen: Date) -> JSONValue {
             [
                 "id": .string(id), "display_name": .string(name), "online": .bool(online), "update_requested": false, "outdated": false,
                 "last_heartbeat_at": iso(seen), "limited_until": .object([:]), "owner": .null, "mine": true, "guest": false,
                 "capabilities": [
                     "hostname": .string(id + ".local"), "os": .string(os), "version": "0.1.0 (2026-11-06 9fa511c59)", "agents": agents,
-                    "repos": .array(repos.map { ["name": .string(String($0.split(separator: "/").last ?? "")), "path": .string("/home/dev/" + $0), "id": .string("github.com/" + $0)] }),
+                    "repos": .array(repos.map { ["name": .string(String($0.split(separator: "/").last ?? "")), "path": .string("/home/dev/" + $0), "id": .string("github.com/" + $0), "last_commit_at": lastCommit($0)] }),
                     "system": ["cpu_cores": .number(Double(cores)), "cpu_percent": .number(cpu), "load_avg_1m": 1.2, "mem_total_mb": .number(memTotal * 1024), "mem_used_mb": .number(memUsed * 1024), "disk_total_gb": .number(diskTotal), "disk_free_gb": .number(diskFree), "uptime_secs": .number(Double(up))],
                     "slots": ["parallel": .number(Double(parallel)), "active": 0],
                     // The MacBook runs an older build, which can't clean up its worktrees.
@@ -413,8 +421,9 @@ enum DemoData {
             "mode": .string(mode), "since": .string(Timestamp.format(since)), "tasks": 6, "checked": 412,
             "would_need_approval": 2, "would_deny": 1,
             "items": [
-                ["outcome": "would_deny", "command": "git push origin main", "tool": "git.push", "task": "Bump the worker's Rust version", "run_id": .null, "policy": ["id": "pol-push", "name": "Push to protected branches"]],
-                ["outcome": "would_need_approval", "command": "psql \"$PROD_DB\" -c \"select count(*) from runs\"", "tool": "shell.exec", "task": "Why are runs slow on Fridays?", "run_id": .null, "policy": ["id": "pol-prod", "name": "Production data access"]],
+                ["outcome": "would_deny", "command": "git push origin main", "tool": "git.push", "task": "Backfill the ledger batches after the schema change", "run_id": "demo-ledger", "policy": ["id": "pol-push", "name": "Push to protected branches"]],
+                ["outcome": "would_need_approval", "command": "mcp: linear.create_issue", "tool": "mcp.linear.create_issue", "task": "Add rate limiting to the public webhook endpoint", "run_id": "demo-rate", "policy": ["id": "pol-mcp", "name": "MCP tools"]],
+                ["outcome": "would_need_approval", "command": "psql \"$PROD_DB\" -c \"select count(*) from ledger_entries\"", "tool": "shell.exec", "task": "Backfill the ledger batches after the schema change", "run_id": "demo-ledger", "policy": ["id": "pol-prod", "name": "Production data access"]],
             ],
         ]
     }

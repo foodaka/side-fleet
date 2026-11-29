@@ -20,6 +20,9 @@ enum Tour {
 
         Task {
             let stops: [(String, Route)] = [
+                // The first run past connecting a machine: the safety level, then the first task.
+                ("onboarding-safety", .newTask),
+                ("first-task", .newTask),
                 ("new-task", .newTask),
                 ("thread-finished", .thread("demo-checkout")),
                 ("thread-approval", .thread("demo-rate")),
@@ -37,6 +40,8 @@ enum Tour {
                 ("sidebar-projects", .overview),
                 ("machines", .machines),
                 ("overview", .overview),
+                // Watch mode's card: what Balanced would have asked about or stopped.
+                ("overview-insight", .overview),
                 ("rooms", .rooms),
                 ("room", .room("room-applepay")),
                 ("team", .team),
@@ -46,6 +51,9 @@ enum Tour {
             for (name, route) in stops {
                 if name == "sidebar-projects" { stores.fleet.projects.setView(.project) }
                 if name == "pr-sheet" { stores.prSheetThread = "demo-checkout" }
+                if name == "onboarding-safety" { stores.onboardingPreview = .safety }
+                if name == "first-task" { stores.onboardingPreview = .firstTask }
+                if name == "overview-insight" { await stores.fleet.setEnforcement(.watch, quiet: true) }
                 stores.route = route
                 try? await Task.sleep(for: .seconds(name == "sidebar-projects" ? 3.5 : 2.5))
                 if name == "pr-sheet" {
@@ -56,6 +64,9 @@ enum Tour {
                     continue
                 }
                 capture(folder.appendingPathComponent("\(name)-\(suffix).png"))
+                if name == "onboarding-safety" || name == "first-task" { stores.onboardingPreview = nil }
+                // Back to the demo's own level, which the rest of the tour (and the next run) expects.
+                if name == "overview-insight" { await stores.fleet.setEnforcement(.balanced, quiet: true) }
                 if name == "new-task" {
                     // The menu of skills a slash opens.
                     stores.newTask.task = "/"

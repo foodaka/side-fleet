@@ -44,6 +44,8 @@ final class Stores {
     /// The New project sheet's form, kept while it's shut so a clone in flight isn't lost.
     let newProject: NewProjectModel
     var addMachineOpen = false
+    /// The screenshot tour's look at the first run in an org that has already done it.
+    var onboardingPreview: OnboardingPreview?
     /// The same for the sheets the org switcher and the Settings menu open.
     var machinesOpen = false
     var renameOrgOpen = false
@@ -220,4 +222,9 @@ final class AppSession {
         stores = nil
         Keychain.clear()
     }
+}
+
+/// A first-run screen to show whatever the org's state (the screenshot tour).
+enum OnboardingPreview {
+    case safety, firstTask
 }

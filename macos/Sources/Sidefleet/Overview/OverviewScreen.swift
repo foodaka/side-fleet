@@ -52,6 +52,7 @@ struct OverviewScreen: View {
                 Text("Overview").font(SF.font(22, .semibold)).tracking(-0.3)
                 Text("What the fleet is doing, and every task it has run, newest activity first.").font(SF.font(13)).foregroundStyle(SF.muted)
             }
+            if fleet.showsInsight, let insight = fleet.insight { InsightCard(insight: insight) }
             stats
             filters
             list

@@ -306,6 +306,12 @@ struct SidebarView: View {
             NavRow(title: "Overview", symbol: "square.grid.2x2", active: stores.route == .overview) { stores.route = .overview }
             NavRow(title: "Pull requests", symbol: "arrow.triangle.pull", active: stores.route == .pullRequests) { stores.route = .pullRequests }
             NavRow(title: "Machines", symbol: "server.rack", active: stores.route == .machines) { stores.route = .machines } trailing: { machineStatus }
+            // The control plane's pages are on the web page; this opens them (or, while it's off,
+            // the page that explains it). Not shown by a control plane from before it.
+            if fleet.control != nil {
+                NavRow(title: "Control plane", symbol: "checkmark.shield", external: true) { stores.openWeb("#/control") } trailing: { modeChip }
+                    .help("Agents, approvals, policies and the audit log, on the web page")
+            }
             NavRow(title: "Rooms", symbol: "shippingbox", active: inRooms) { stores.route = .rooms }
             if fleet.me?.user != nil {
                 NavRow(title: "Team", symbol: "person.2", active: stores.route == .team) { stores.route = .team }
@@ -344,6 +350,19 @@ struct SidebarView: View {
             .font(SF.font(11.5))
             .foregroundStyle(SF.muted)
             .help(connLabel)
+        }
+    }
+
+    /// The org's safety level beside Control plane.
+    @ViewBuilder private var modeChip: some View {
+        if fleet.enforcement != .off {
+            Text(fleet.enforcement.chip)
+                .font(SF.font(11, .medium))
+                .foregroundStyle(SF.muted)
+                .padding(.horizontal, 7)
+                .frame(height: 18)
+                .background(SF.fill, in: Capsule())
+                .accessibilityLabel("Safety: \(fleet.enforcement.title)")
         }
     }
 

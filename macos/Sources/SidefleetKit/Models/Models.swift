@@ -421,12 +421,15 @@ public struct RepoRef: Sendable, Hashable, Decodable {
     public var name: String
     public var path: String
     public var id: String?
+    /// When the checkout last had a commit; nil from older workers.
+    public var lastCommitAt: Date?
 
     public init(from decoder: Decoder) throws {
         let f = try Fields(decoder)
         name = f.str("name")
         path = f.str("path")
         id = f.opt("id")
+        lastCommitAt = f.date("last_commit_at")
     }
 
     /// A repo's identity across machines; older workers only report the folder name.

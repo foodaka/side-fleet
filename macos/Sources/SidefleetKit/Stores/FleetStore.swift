@@ -69,6 +69,8 @@ public final class FleetStore {
     public private(set) var recentEvents: [FleetEvent] = []
     public private(set) var eventCounter = 0
     public private(set) var updatesCleared: String
+    /// The org's enforcement mode, as the control plane last said; nil until it has (or when it's too old to say).
+    public private(set) var control: ControlMode?
 
     public let api: API
     public let toasts: ToastCenter
@@ -115,6 +117,8 @@ public final class FleetStore {
     public var isOwner: Bool { org?.role == "owner" }
     public var running: Int { runs.filter { $0.threadStatus == .running }.count }
     public var waitingApprovals: Int { runs.filter { $0.isLive }.reduce(0) { $0 + $1.pendingApprovals } }
+    /// How hard the org's policies bite: off when the control plane doesn't say.
+    public var enforcement: EnforcementMode { control?.mode ?? .off }
 
     /// A machine is updated by its owner; org owners only step in for one nobody owns.
     public func canUpdate(_ w: Worker) -> Bool { w.mine || (w.owner == nil && isOwner) }
@@ -211,6 +215,8 @@ public final class FleetStore {
             now = Date()
             ingest(w, r)
             if setup == nil { setup = try? await api.setup() }
+            // An older control plane has no modes, which is the same as off.
+            control = try? await api.controlMode()
             await loadMembers()
             conn = .ok
             loaded = true
@@ -262,6 +268,20 @@ public final class FleetStore {
         primed = true
         recentEvents = events
         if !events.isEmpty { eventCounter += events.count }
+    }
+
+    // MARK: Control plane
+
+    /// Org owners: pick how hard the policies bite.
+    public func setEnforcement(_ mode: EnforcementMode) async {
+        do {
+            let answer = try await api.setControlMode(mode)
+            control = answer
+            let kept = answer.skipped.map(\.name)
+            toasts.show("Safety: \(mode.title)", detail: kept.isEmpty ? nil : "Left as you edited them: \(kept.joined(separator: ", "))")
+        } catch {
+            toasts.error("Could not change the safety level", error)
+        }
     }
 
     // MARK: Lists

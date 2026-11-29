@@ -195,6 +195,9 @@ is the normal case here.
 | Pull requests screen | `GET /v1/pull-requests` → `{machines: [{id, name, online, can_list, fetched_at, error, looking}], prs: [{url, number, repo, title, state, draft, additions, deletions, head, base, created_at, updated_at, review, checks, machine, thread: {id, task} \| null}]}`. `POST /v1/pull-requests/refresh` asks your machines to look again (on open, every two minutes while it's open, and Refresh) |
 | Check a PR now | `POST /:root/pr/check`: the machine looks at the open PR on its next heartbeat (409 with none open). The thread asks once when it opens. A run's `pr` carries `title`, `base`, `draft`, `review` (`approved`, `changes_requested`, `review_required`), `conflicts` and `checks {passed, failed, pending, failing: [{name, url?}]}` when the machine reports them |
 | Approve, deny | `POST /approvals/:id/approve`, `/deny` |
+| Always allow (a policy's hold) | `POST /v1/approvals/:id/always {scope: repo \| agent}` → `{approval, policy}`: approves once and adds a narrow `allow` policy for exactly this action in the repo, or for the agent |
+| Safety level | `GET /v1/control/mode` → `{mode: off \| watch \| balanced \| strict, chosen, chosen_at, edited, decisions, pending_approvals}`, read with the fleet (a `404` from an older control plane means `off`); `PUT /v1/control/mode {mode}` (org owners) answers the same plus `skipped`, the hand-edited policies the preset left alone. The new-task box says what the mode lets a task do, with Change |
+| What watch mode saw | `GET /v1/control/insight` → `{mode, since, tasks, checked, would_need_approval, would_deny, items: [{outcome, command, tool, task, run_id, policy}]}`. Decoded; the app has no Overview card for it yet |
 | Archive, snooze | `POST /archive {archived}`, `POST /snooze {until}`, optimistic with rollback and Undo |
 | Pin | `POST /pin {pinned}`, optimistic with rollback; the list puts pinned threads first |
 | Inbox | `POST /v1/inbox/:id/dismiss`, `POST /v1/inbox/dismiss-all` |
@@ -230,7 +233,8 @@ event sequences recorded from a real control plane and assert the resulting turn
 | `workspace`, `started`, `agent_init`, `checkpoint`, `snapshot` | Branch or note, command, session and model, checkpoint sha, restore points |
 | `assistant_thinking`, `assistant_live`, `assistant_text` | Activity line; live text; a text item that replaces the live text |
 | `tool_use`, `tool_result` | Tool item, matched by `tool_use_id`, with output, error flag, truncation, images |
-| `approval_requested`, `approval_decided` | Approval item and its outcome |
+| `approval_requested`, `approval_decided` | Approval item and its outcome. A policy's hold (`kind: "policy"`) carries `policy {id, name}`, `digest`, `command` and `guidance`: the card says which rule held it and what to do, with Approve once, Always allow in this repo, Always allow for this agent and Deny |
+| `policy_denied`, `policy_noted` | A call a policy blocked, with the rule and what to do instead; in watch mode, a quiet line with what Balanced would have done |
 | `result` | Duration, turns, cost or tokens, context fill |
 | `diff` | `{turn, total}` |
 | `restored`, `pull_request`, `error`, `omitted`, `stderr` | Notes, with a link for the PR; stderr groups into a log |

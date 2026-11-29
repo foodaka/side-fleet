@@ -66,6 +66,9 @@ private actor DemoWorld {
     private var worktrees: [String: [JSONValue]] = [:]
     private var previews: [String: JSONValue] = [:]
     private var cleanups: [String: JSONValue] = [:]
+    /// The org's enforcement mode, and when the safety step picked it.
+    private var mode = "balanced"
+    private var modeChosenAt = Date().addingTimeInterval(-3 * 86_400)
 
     /// The totals of a machine's last cleanup, as everyone polling the list sees them.
     private func withCleanup(_ w: JSONValue) -> JSONValue {
@@ -218,6 +221,28 @@ private actor DemoWorld {
             return try encode(DemoData.pullRequests(now: now))
         case ("POST", "pull-requests"):
             return try encode(["asked": true])
+        case ("GET", "control") where seg.last == "mode":
+            return try encode(controlMode(skipped: []))
+        case ("PUT", "control") where seg.last == "mode":
+            guard let m = body?["mode"]?.string, ["off", "watch", "balanced", "strict"].contains(m) else {
+                throw APIError.status(400, "mode must be off, watch, balanced or strict")
+            }
+            mode = m
+            modeChosenAt = now
+            return try encode(controlMode(skipped: [["id": "pol-shell", "name": "Shell in worktree"]]))
+        case ("GET", "control") where seg.last == "insight":
+            return try encode(DemoData.insight(mode: mode, since: modeChosenAt))
+        case ("POST", "approvals") where seg.count == 4 && seg[3] == "always":
+            guard let runID = runs.values.first(where: { r in r.events.contains { $0.kind == "approval_requested" && $0.payload["id"]?.string == seg[2] } })?.id else {
+                throw APIError.status(404, "approval not found")
+            }
+            let scope = body?["scope"]?.string == "agent" ? "agent" : "repo"
+            let decision: JSONValue = ["id": .string(seg[2]), "status": "approved", "decided_by": "you", "message": .null, "tool_name": "Bash"]
+            append(runID, "approval_decided", decision, now: now)
+            runs[runID]?.waitingOnApproval = false
+            play(runID, script: DemoData.afterApproval(run: runID, approved: true))
+            let name = scope == "repo" ? "Always allow in github.com/acme/storefront" : "Always allow for Claude Code on mac-mini"
+            return try encode(["approval": decision, "policy": ["id": .string("pol-always-\(nextID)"), "name": .string(name)]])
         case ("GET", "runs") where seg.count == 2:
             return try encode(.array(summaries(archived: query.contains("archived=true"), now: now)))
         case ("POST", "runs") where seg.count == 2:
@@ -325,7 +350,7 @@ private actor DemoWorld {
             let decision: JSONValue = ["id": .string(approvalID), "status": approve ? "approved" : "denied", "decided_by": "you", "message": .null, "tool_name": "Bash"]
             append(id, "approval_decided", decision, now: now)
             runs[id]?.waitingOnApproval = false
-            play(id, script: DemoData.afterApproval(approved: approve))
+            play(id, script: DemoData.afterApproval(run: id, approved: approve))
             return try encode(decision)
         default:
             throw APIError.status(404, "Not in the demo")
@@ -333,6 +358,11 @@ private actor DemoWorld {
     }
 
     private var pendingAfter: [String: [String]] = [:]
+
+    private func controlMode(skipped: [JSONValue]) -> JSONValue {
+        ["mode": .string(mode), "chosen": true, "chosen_at": .string(Timestamp.format(modeChosenAt)), "edited": .array([]),
+         "decisions": 412, "pending_approvals": .number(Double(runs.values.filter(\.waitingOnApproval).count)), "skipped": .array(skipped)]
+    }
 
     // MARK: Building runs
 

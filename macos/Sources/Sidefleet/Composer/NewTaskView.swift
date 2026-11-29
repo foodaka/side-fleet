@@ -59,6 +59,7 @@ private struct NewTaskForm: View {
                         .padding(.bottom, 4)
                     box(maxHeight: geo.size.height * 0.55)
                     explanation
+                    safetyLine
                     statChips
                     if stores.fleet.runs.isEmpty { exampleChips.padding(.top, 28) }
                 }
@@ -229,6 +230,41 @@ private struct NewTaskForm: View {
         .font(SF.font(12))
         .foregroundStyle(SF.muted)
         .frame(minHeight: 20)
+    }
+
+    /// What a task may do under the org's enforcement mode; nothing when it's off.
+    @ViewBuilder private var safetyLine: some View {
+        if let summary = stores.fleet.enforcement.summary {
+            HStack(spacing: 8) {
+                (Text(summary.lead).font(SF.font(12.5, .semibold)) + Text(" " + summary.rest))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                if stores.fleet.isOwner {
+                    Menu("Change") {
+                        ForEach(EnforcementMode.choices) { mode in
+                            Button {
+                                Task { await stores.fleet.setEnforcement(mode) }
+                            } label: {
+                                if mode == stores.fleet.enforcement {
+                                    Label(mode.title, systemImage: "checkmark")
+                                } else {
+                                    Text(mode.title)
+                                }
+                            }
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("How careful agents must be: change it for the whole org")
+                }
+            }
+            .font(SF.font(12.5))
+            .foregroundStyle(SF.ink)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(SF.fill, in: Capsule())
+            .accessibilityElement(children: .contain)
+        }
     }
 
     @ViewBuilder private var statChips: some View {

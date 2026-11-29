@@ -253,6 +253,16 @@ public final class ThreadStore {
         let d = try await api.decide(run: item.runID, approval: item.id, approve: approve)
         update(item.runID) { $0.setStatus(item.id, status: d.status, decidedBy: d.decidedBy, message: d.message) }
     }
+
+    /// Approve a call a policy held and stop asking about exactly this action, in its repo or for its
+    /// agent. Answers with the narrow policy it added.
+    @discardableResult
+    public func alwaysAllow(_ item: ApprovalItem, scope: AlwaysScope) async throws -> PolicyRef? {
+        let r = try await api.alwaysAllow(approval: item.id, scope: scope)
+        let d = r.approval
+        update(item.runID) { $0.setStatus(item.id, status: d?.status ?? "approved", decidedBy: d?.decidedBy, message: d?.message) }
+        return r.policy
+    }
 }
 
 /// An image attached to a task or reply.

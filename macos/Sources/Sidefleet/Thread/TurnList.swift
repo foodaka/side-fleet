@@ -283,7 +283,14 @@ private struct TurnRows: View {
             ApprovalCard(item: item, agent: run.agent, live: live, onDecide: theirs ? nil : { item, approve in
                 try await thread.decide(item, approve: approve)
                 await stores.fleet.refresh()
+            }, onAlways: theirs ? nil : { item, scope in
+                if let policy = try await thread.alwaysAllow(item, scope: scope) {
+                    stores.toasts.show("Allowed, and won't ask again", detail: policy.name)
+                }
+                await stores.fleet.refresh()
             })
+        case .policy(let notice):
+            PolicyNoticeRow(notice: notice)
         case .note(let note):
             NoteRow(note: note)
         case .log(_, let lines):

@@ -199,6 +199,30 @@ enum DemoData {
             ],
             waitingOnApproval: true)])
 
+        // A policy at work: a push to main blocked, then a query on production held for your OK.
+        let ledgerStart = ago(4)
+        out.append([SeedRun(
+            json: run("demo-ledger", "Backfill the ledger batches after the schema change", status: "running", created: ledgerStart, started: ledgerStart, worker: "mac-mini"),
+            events: [
+                ("status", ["status": "running", "worker_id": "mac-mini"], ledgerStart),
+                ("workspace", ["mode": "worktree", "branch": "sidefleet/3b9d0a12", "from": ["ref": "origin/main", "commit": "e03b19d4c1"]], ledgerStart),
+                ("agent_init", ["model": "claude-opus-5-5", "session_id": "demo-session-ledger"], ledgerStart),
+                ("assistant_text", ["text": "The migration is written. I'll push it so CI runs it against a copy of the schema."], ago(3.6)),
+                ("tool_use", ["id": "l1", "name": "Bash", "summary": "git push origin main"], ago(3.5)),
+                ("policy_denied", ["tool_name": "Bash", "tool_use_id": "l1", "command": "git push origin main", "policy": ["id": "pol-push", "name": "Push to protected branches"],
+                                   "reason": "Sidefleet's \"Push to protected branches\" rule blocked this: pushing to main isn't allowed; open a pull request instead.",
+                                   "guidance": "Pushing to main isn't allowed; open a pull request instead."], ago(3.5)),
+                ("tool_result", ["tool_use_id": "l1", "content": "Sidefleet's \"Push to protected branches\" rule blocked this: pushing to main isn't allowed; open a pull request instead.", "is_error": true], ago(3.5)),
+                ("assistant_text", ["text": "Main is protected, so I'll leave the push for the pull request. Before writing the backfill I need to know how many rows have no batch."], ago(2)),
+                ("approval_requested", ["id": "approval-ledger", "kind": "policy", "tool_name": "Bash", "summary": "psql \"$PROD_DB\" -c \"select count(*) from ledger_entries where batch_id is null\"",
+                                        "command": "psql \"$PROD_DB\" -c \"select count(*) from ledger_entries where batch_id is null\"",
+                                        "input": ["command": "psql \"$PROD_DB\" -c \"select count(*) from ledger_entries where batch_id is null\"", "description": "Count rows without a batch"],
+                                        "policy": ["id": "pol-prod", "name": "Production data access"], "digest": "sha256:7f3a19c2e4b8d0a5c91e",
+                                        "guidance": "It reads the production database, so someone has to approve it here first.",
+                                        "status": "pending", "expires_at": iso(now.addingTimeInterval(28 * 60))], ago(1.8)),
+            ],
+            waitingOnApproval: true)])
+
         // Scheduled for later.
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.date(bySettingHour: 7, minute: 0, second: 0, of: now) ?? now) ?? now
         out.append([SeedRun(
@@ -359,6 +383,40 @@ enum DemoData {
         steps.append(DemoStep(0.4, "result", ["subtype": "success", "is_error": false, "result": "", "duration_ms": 8_000, "num_turns": 2, "total_cost_usd": 0.01, "session_id": "demo-session-new", "context": ["used": 12_000, "limit": 200_000]]))
         steps.append(DemoStep(0.1, "status", ["status": "succeeded"]))
         return steps
+    }
+
+    /// What the agent does once the call it waited on is decided.
+    static func afterApproval(run: String, approved: Bool) -> [DemoStep] {
+        run == "demo-ledger" ? afterLedgerApproval(approved: approved) : afterApproval(approved: approved)
+    }
+
+    private static func afterLedgerApproval(approved: Bool) -> [DemoStep] {
+        guard approved else {
+            return [
+                DemoStep(1.2, "assistant_text", ["text": "Understood, I won't touch production. The migration is ready on the branch; run it from your release checklist."]),
+                DemoStep(0.4, "result", ["subtype": "success", "is_error": false, "result": "", "duration_ms": 388_000, "num_turns": 7, "total_cost_usd": 0.41, "session_id": "demo-session-ledger"]),
+                DemoStep(0.1, "status", ["status": "succeeded"]),
+            ]
+        }
+        return [
+            DemoStep(0.6, "tool_use", ["id": "l4", "name": "Bash", "summary": "psql \"$PROD_DB\" -c \"select count(*) from ledger_entries where batch_id is null\""]),
+            DemoStep(1.6, "tool_result", ["tool_use_id": "l4", "content": " count\n-------\n   212\n(1 row)", "is_error": false]),
+            DemoStep(0.8, "assistant_text", ["text": "212 rows have no batch, so the backfill needs its own batch for them. I've added that to the migration and opened nothing on main."]),
+            DemoStep(0.3, "result", ["subtype": "success", "is_error": false, "result": "", "duration_ms": 402_000, "num_turns": 9, "total_cost_usd": 0.58, "session_id": "demo-session-ledger"]),
+            DemoStep(0.1, "status", ["status": "succeeded"]),
+        ]
+    }
+
+    /// What watch mode saw: the Overview card's numbers.
+    static func insight(mode: String, since: Date) -> JSONValue {
+        [
+            "mode": .string(mode), "since": .string(Timestamp.format(since)), "tasks": 6, "checked": 412,
+            "would_need_approval": 2, "would_deny": 1,
+            "items": [
+                ["outcome": "would_deny", "command": "git push origin main", "tool": "git.push", "task": "Bump the worker's Rust version", "run_id": .null, "policy": ["id": "pol-push", "name": "Push to protected branches"]],
+                ["outcome": "would_need_approval", "command": "psql \"$PROD_DB\" -c \"select count(*) from runs\"", "tool": "shell.exec", "task": "Why are runs slow on Fridays?", "run_id": .null, "policy": ["id": "pol-prod", "name": "Production data access"]],
+            ],
+        ]
     }
 
     static func afterApproval(approved: Bool) -> [DemoStep] {

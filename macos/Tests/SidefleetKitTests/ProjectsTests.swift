@@ -66,15 +66,15 @@ final class ProjectsTests: XCTestCase {
         XCTAssertEqual(s.projects.map(\.repo), ["github.com/acme/storefront", "github.com/acme/docs", "github.com/acme/cli"], "waiting on you, then running, then the rest")
         let store = s.projects[0]
         XCTAssertEqual(store.urgency, 0)
-        XCTAssertEqual(store.waiting, 1)
+        XCTAssertEqual(store.waiting, 2)
         XCTAssertEqual(store.running, 0, "the one waiting on you isn't counted as running too")
         XCTAssertEqual(store.runs.first?.id, "demo-rate")
         XCTAssertFalse(store.runs.contains { $0.id == "demo-images" }, "pinned stays in Pinned")
         XCTAssertFalse(store.runs.contains { $0.id == "demo-review" }, "snoozed stays apart")
-        XCTAssertEqual(store.runs.count, 7)
+        XCTAssertEqual(store.runs.count, 8)
         XCTAssertEqual(store.visible(showAll: false, openID: nil).count, ProjectGroup.shown)
         XCTAssertEqual(store.visible(showAll: false, openID: "demo-contrast").last?.id, "demo-contrast", "the open thread is always shown")
-        XCTAssertEqual(store.visible(showAll: true, openID: nil).count, 7)
+        XCTAssertEqual(store.visible(showAll: true, openID: nil).count, 8)
         let finished = store.runs.filter { !$0.isLive }
         XCTAssertEqual(finished.map(\.lastActivityAt), finished.map(\.lastActivityAt).sorted(by: >), "then the latest first")
         XCTAssertEqual(s.projects[1].running, 1)

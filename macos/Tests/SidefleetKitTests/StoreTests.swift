@@ -113,8 +113,8 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(fleet.conn, .ok)
         XCTAssertEqual(fleet.workers.count, 3)
         XCTAssertEqual(fleet.online.count, 2)
-        XCTAssertEqual(fleet.running, 2)
-        XCTAssertEqual(fleet.waitingApprovals, 1)
+        XCTAssertEqual(fleet.running, 3)
+        XCTAssertEqual(fleet.waitingApprovals, 2)
         XCTAssertEqual(fleet.composerRepos, ["github.com/acme/cli", "github.com/acme/docs", "github.com/acme/storefront"])
         XCTAssertEqual(fleet.org?.name, "Acme")
         XCTAssertTrue(fleet.isOwner)
@@ -127,7 +127,7 @@ final class StoreTests: XCTestCase {
         await fleet.refresh()
         let s = SidebarSections(runs: fleet.runs, userID: nil, teamScope: true, filtering: false, now: Date())
         XCTAssertEqual(s.active.first?.id, "demo-rate", "waiting on you comes first")
-        XCTAssertEqual(s.active.map(\.id), ["demo-rate", "demo-guide", "demo-audit"], "then running, then scheduled")
+        XCTAssertEqual(s.active.map(\.id), ["demo-rate", "demo-ledger", "demo-guide", "demo-audit"], "then running, then scheduled")
         XCTAssertEqual(s.snoozed.map(\.id), ["demo-review"])
         XCTAssertEqual(s.pinned.map(\.id), ["demo-images"], "pinned sits apart, at the top")
         XCTAssertFalse(s.groups.flatMap(\.runs).contains { $0.id == "demo-images" })
@@ -176,7 +176,7 @@ final class StoreTests: XCTestCase {
         guard case .approval(let approval)? = thread.turns[0].items.last else { return XCTFail() }
         XCTAssertEqual(approval.main, "pnpm test src/routes/webhooks.test.ts")
         await fleet.refresh()
-        XCTAssertEqual(fleet.waitingApprovals, 1)
+        XCTAssertEqual(fleet.waitingApprovals, 2, "this one and the policy hold")
 
         try await thread.decide(approval, approve: true)
         await eventually("it finishes") { thread.turns[0].run.status == .succeeded }
@@ -185,8 +185,54 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(thread.changes?.fileCount, 1)
         await eventually("the list hears about it") { ended }
         await fleet.refresh()
-        XCTAssertEqual(fleet.waitingApprovals, 0)
+        XCTAssertEqual(fleet.waitingApprovals, 1)
         thread.dispose()
+    }
+
+    /// A call one of the org's policies held: why, and "Always allow" adds a narrow policy and lets it run.
+    func testAPolicyHoldExplainsItselfAndCanBeAllowedForGood() async throws {
+        let (api, fleet, _, _) = world()
+        let thread = ThreadStore(api: api, liveInterval: .milliseconds(1))
+        await thread.load("demo-ledger")
+        await eventually("the hold arrives") { thread.turns.first?.activity == "Waiting for you to approve" }
+        let items = thread.turns[0].items
+        guard case .policy(let blocked)? = items.first(where: { if case .policy = $0 { true } else { false } }) else { return XCTFail("the blocked push shows") }
+        XCTAssertTrue(blocked.blocked)
+        XCTAssertEqual(blocked.command, "git push origin main")
+        XCTAssertEqual(blocked.headline, "Blocked by the Push to protected branches rule")
+        XCTAssertEqual(blocked.advice, "Pushing to main isn't allowed; open a pull request instead.")
+        guard case .approval(let hold)? = items.last else { return XCTFail() }
+        XCTAssertTrue(hold.isPolicyHold)
+        XCTAssertEqual(hold.policyName, "Production data access")
+        XCTAssertEqual(hold.digest, "sha256:7f3a19c2e4b8d0a5c91e")
+        XCTAssertNotNil(hold.guidance)
+
+        let policy = try await thread.alwaysAllow(hold, scope: .repo)
+        XCTAssertEqual(policy?.name, "Always allow in github.com/acme/storefront")
+        await eventually("it runs and finishes") { thread.turns[0].run.status == .succeeded }
+        guard case .approval(let done)? = thread.turns[0].items.first(where: { if case .approval = $0 { true } else { false } }) else { return XCTFail() }
+        XCTAssertEqual(done.status, "approved")
+        await fleet.refresh()
+        XCTAssertEqual(fleet.waitingApprovals, 1, "the Ask me one is still waiting")
+        thread.dispose()
+    }
+
+    /// The org's enforcement mode: read with the fleet, changed by an owner, and what watch mode saw.
+    func testEnforcementMode() async throws {
+        let (api, fleet, _, _) = world()
+        await fleet.refresh()
+        XCTAssertEqual(fleet.enforcement, .balanced)
+        XCTAssertEqual(fleet.control?.chosen, true)
+        XCTAssertEqual(fleet.enforcement.summary?.lead, "Balanced:")
+        await fleet.setEnforcement(.watch)
+        XCTAssertEqual(fleet.enforcement, .watch)
+        XCTAssertEqual(fleet.control?.skipped.map(\.name), ["Shell in worktree"], "hand-edited policies are left alone and named")
+        XCTAssertEqual(fleet.enforcement.summary?.rest, "nothing is blocked; Sidefleet notes what Balanced would stop.")
+        let insight = try await api.controlInsight()
+        XCTAssertEqual(insight.mode, .watch)
+        XCTAssertEqual(insight.checked, 412)
+        XCTAssertEqual(insight.items.first?.label, "Would be blocked")
+        XCTAssertEqual(insight.items.first?.policy?.name, "Push to protected branches")
     }
 
     func testRunningATaskThenReplying() async throws {

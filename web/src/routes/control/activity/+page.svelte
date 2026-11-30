@@ -85,7 +85,8 @@
 		return () => clearInterval(t);
 	});
 
-	const owners = $derived([...new Map(agents.filter((a) => a.owner).map((a) => [a.owner!.id, a.owner!.login])).entries()].sort((a, b) => a[1].localeCompare(b[1])));
+	// Filtering goes by account: an owner named by hand has none.
+	const owners = $derived([...new Map(agents.filter((a) => a.owner?.id).map((a) => [a.owner!.id!, a.owner!.login])).entries()].sort((a, b) => a[1].localeCompare(b[1])));
 	const teams = $derived([...new Set(agents.map((a) => a.team).filter(Boolean))].sort());
 	const total = $derived(Object.values(counts).reduce((s, n) => s + n, 0));
 	const pills = $derived([

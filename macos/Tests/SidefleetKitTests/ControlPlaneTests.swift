@@ -81,6 +81,41 @@ final class ControlPlaneTests: XCTestCase {
     }
 
     @MainActor
+    func testAnOwnerIsAMemberOrANameAndTheChangeIsAudited() async throws {
+        let fleet = FleetStore(api: API(backend: DemoBackend(speed: 50)), toasts: ToastCenter(), defaults: UserDefaults(suiteName: "cp-\(UUID())")!)
+        await fleet.refresh()
+        let store = ControlStore(fleet: fleet)
+        XCTAssertFalse(store.claimNeedsName, "signed in as a person")
+        await store.loadAgent("ag-mac-codex")
+        let a = try XCTUnwrap(store.detail?.agent)
+        XCTAssertNil(a.owner)
+        XCTAssertTrue(store.canEdit(a), "org owners edit any agent")
+
+        // The Edit sheet sends only what changed, and the owner only for org owners.
+        var edit = AgentEdit(a)
+        XCTAssertEqual(edit.owner, "")
+        XCTAssertEqual(edit.changes(from: a, members: fleet.members, isOrgOwner: true), [:])
+        edit.owner = "u-grace"
+        edit.team = " Platform "
+        XCTAssertEqual(edit.changes(from: a, members: fleet.members, isOrgOwner: true), ["owner_id": "u-grace", "team": "Platform"])
+        XCTAssertEqual(edit.changes(from: a, members: fleet.members, isOrgOwner: false), ["team": "Platform"])
+        edit.owner = "Riley "
+        XCTAssertEqual(edit.changes(from: a, members: fleet.members, isOrgOwner: true)["owner_name"], "Riley")
+
+        // Assign owner: someone without an account, then a member; each goes in the audit log.
+        let named = await store.assignOwner("ag-mac-codex", to: "Riley")
+        XCTAssertTrue(named)
+        XCTAssertEqual(store.detail?.agent.owner?.login, "Riley")
+        XCTAssertEqual(store.detail?.agent.owner?.id, "", "no account")
+        XCTAssertEqual(store.detail.map { AgentEdit($0.agent).owner }, "Riley")
+        await store.assignOwner("ag-mac-codex", to: "u-linus")
+        XCTAssertEqual(store.detail?.agent.owner?.login, "linus")
+        await store.loadAudit()
+        let assigned = store.audit?.records.filter { $0.event == "agent.owner_assigned" }.map(\.detail) ?? []
+        XCTAssertEqual(Array(assigned.prefix(2)), ["owner linus", "owner Riley"])
+    }
+
+    @MainActor
     func testSuspendingClaimingDecidingAndPolicies() async throws {
         let fleet = FleetStore(api: API(backend: DemoBackend(speed: 50)), toasts: ToastCenter(), defaults: UserDefaults(suiteName: "cp-\(UUID())")!)
         let store = ControlStore(fleet: fleet)

@@ -134,7 +134,7 @@ impl AgentRow {
             worker_id: self.worker_id.clone(),
             environment: self.environment.clone(),
             team: self.team.clone(),
-            owner: self.owner_id.map(|id| UserRef { id, login: self.owner_login.clone().unwrap_or_default() }),
+            owner: self.owner_login.clone().map(|login| UserRef { id: self.owner_id, login }),
             risk: self.risk.clone(),
             source: self.source.clone(),
             status: self.status().to_string(),
@@ -152,7 +152,7 @@ impl AgentRow {
     }
 }
 
-const SELECT: &str = "SELECT a.*, u.login AS owner_login,
+const SELECT: &str = "SELECT a.*, COALESCE(u.login, a.owner_name) AS owner_login,
         (SELECT count(*) FROM approvals p WHERE p.agent_id = a.id AND p.status = 'pending' AND p.expires_at > now()) AS pending,
         -- A registered agent counts as running for 10 minutes after it reports task_started.
         CASE WHEN a.source = 'discovered' THEN EXISTS (
@@ -345,6 +345,8 @@ pub struct AgentInput {
     pub team: Option<String>,
     pub risk: Option<String>,
     pub owner_id: Option<Uuid>,
+    /// An owner named by hand, for a person without an account here; replaces `owner_id`.
+    pub owner_name: Option<String>,
 }
 
 fn cut(s: &Option<String>, n: usize) -> Option<String> {
@@ -455,12 +457,21 @@ pub async fn update(pool: &PgPool, org: Uuid, current: &AgentRow, input: &AgentI
             return Err(RegisterError::Bad("the owner must be a member of this org".into()));
         }
     }
+    let owner_name = cut(&input.owner_name, 80);
+    if owner_name.as_deref() == Some("") {
+        return Err(RegisterError::Bad("an owner needs a name".into()));
+    }
+    if input.owner_id.is_some() && owner_name.is_some() {
+        return Err(RegisterError::Bad("set owner_id or owner_name, not both".into()));
+    }
     let name = cut(&input.name, 120).filter(|n| !n.is_empty());
     let team = cut(&input.team, 80);
     let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE agents SET name = COALESCE($3, name), description = COALESCE($4, description), team = COALESCE($5, team),
-                environment = COALESCE($6, environment), risk = COALESCE($7, risk), owner_id = COALESCE($8, owner_id),
+                environment = COALESCE($6, environment), risk = COALESCE($7, risk),
+                owner_id = CASE WHEN $12::text IS NOT NULL THEN NULL ELSE COALESCE($8, owner_id) END,
+                owner_name = CASE WHEN $8::uuid IS NOT NULL THEN NULL ELSE COALESCE($12, owner_name) END,
                 model = COALESCE($9, model), provider = COALESCE($10, provider), host = COALESCE($11, host)
           WHERE org_id = $1 AND id = $2",
     )
@@ -475,6 +486,7 @@ pub async fn update(pool: &PgPool, org: Uuid, current: &AgentRow, input: &AgentI
     .bind(cut(&input.model, 120).filter(|_| current.source == "registered"))
     .bind(cut(&input.provider, 80).filter(|_| current.source == "registered"))
     .bind(cut(&input.host, 120).filter(|_| current.source == "registered"))
+    .bind(&owner_name)
     .execute(&mut *tx)
     .await?;
     let after = get(&mut *tx, org, current.id).await?.ok_or(sqlx::Error::RowNotFound)?;
@@ -482,7 +494,8 @@ pub async fn update(pool: &PgPool, org: Uuid, current: &AgentRow, input: &AgentI
     if after.name != current.name {
         changed.push(format!("renamed from {}", current.name));
     }
-    if after.owner_id != current.owner_id {
+    let owner_changed = after.owner_id != current.owner_id || after.owner_login != current.owner_login;
+    if owner_changed {
         changed.push(format!("owner {}", after.owner_login.clone().unwrap_or_default()));
     }
     if after.risk != current.risk {
@@ -496,7 +509,6 @@ pub async fn update(pool: &PgPool, org: Uuid, current: &AgentRow, input: &AgentI
     }
     let team_changed = after.team != current.team;
     if !changed.is_empty() {
-        let owner_changed = after.owner_id != current.owner_id;
         audit::append(
             &mut tx,
             org,

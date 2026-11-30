@@ -308,6 +308,18 @@ struct DemoControl {
                                    "incidents": .array(incidents[id] ?? [])])
             case ("PATCH", ""):
                 for k in ["name", "description", "team", "environment", "risk"] { if let v = body?[k] { agents[i][k] = v } }
+                // A member by id, or someone without an account by name, as the control plane takes it.
+                if let o = body?["owner_id"]?.string {
+                    guard let m = DemoTeam.members.first(where: { $0["id"]?.string == o }) else { throw APIError.status(400, "the owner must be a member of this org") }
+                    agents[i]["owner"] = ["id": .string(o), "login": m["login"] ?? ""]
+                } else if let n = body?["owner_name"]?.string {
+                    guard !n.trimmingCharacters(in: .whitespaces).isEmpty else { throw APIError.status(400, "an owner needs a name") }
+                    agents[i]["owner"] = ["id": .null, "login": .string(n)]
+                }
+                if body?["owner_id"] != nil || body?["owner_name"] != nil {
+                    let login = agents[i]["owner"]?["login"]?.string ?? ""
+                    record("ada", "agent.owner_assigned", agent: id, target: name, detail: "owner \(login)", what: "The agent got a new owner.", now: now)
+                }
                 return try encode(agentJSON(agents[i]))
             case ("POST", "claim"):
                 guard agents[i]["owner"]?.isNull ?? true else { throw APIError.status(409, "someone already owns this agent") }

@@ -8,6 +8,8 @@ import Observation
 public final class ControlStore {
     public private(set) var summary: ControlSummary?
     public private(set) var agents: [ControlAgent]?
+    /// The filter the agents list opens with, set by a link that leads there ("2 without an owner").
+    public var agentsFilter = ""
     public private(set) var detail: AgentDetail?
     public private(set) var activity: ActivityPage?
     /// The agent page's own activity and audit history.
@@ -130,23 +132,60 @@ public final class ControlStore {
         }
     }
 
-    public func claim(_ id: String) async {
+    /// Signed in with the developer key, which isn't a person: claiming asks for a name.
+    public var claimNeedsName: Bool { fleet.me?.user == nil }
+    /// The name last claimed with, offered again.
+    public var lastOwnerName: String {
+        get { fleet.defaults.string(forKey: "sidefleet_owner_name") ?? "" }
+        set { fleet.defaults.set(newValue, forKey: "sidefleet_owner_name") }
+    }
+
+    /// Become the agent's owner; `name` when claiming with the developer key.
+    @discardableResult
+    public func claim(_ id: String, name: String? = nil) async -> Bool {
         do {
-            let a = try await api.claimAgent(id)
-            fleet.toasts.show("You now own \(a.name)", detail: "Its actions count as attributed from here on.")
+            let a = try await api.claimAgent(id, name: name)
+            if let name { lastOwnerName = name }
+            fleet.toasts.show("You now own \(a.name)", detail: "Its actions count as attributed from here on. Recorded in the audit log.")
             await loadAgent(id)
+            return true
         } catch {
             report("Could not claim the agent", error)
+            return false
         }
     }
 
-    public func update(_ id: String, _ changes: [String: JSONValue]) async {
+    /// Give the agent to someone: a member's id, or the name of someone without an account (org owners).
+    @discardableResult
+    public func assignOwner(_ id: String, to value: String) async -> Bool {
+        do {
+            let a = try await api.updateAgent(id, AgentEdit.ownerChange(value, members: fleet.members))
+            fleet.toasts.show("\(a.owner?.login ?? "They") now own\(a.owner == nil ? "" : "s") \(a.name)", detail: "Recorded in the audit log.")
+            await loadAgent(id)
+            return true
+        } catch {
+            report("Could not assign the owner", error)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func update(_ id: String, _ changes: [String: JSONValue]) async -> Bool {
+        guard !changes.isEmpty else { return true }
         do {
             _ = try await api.updateAgent(id, changes)
+            fleet.toasts.show("Saved", detail: changes["team"] != nil ? "A new team changes which team policies apply. Recorded in the audit log." : nil)
             await loadAgent(id)
+            return true
         } catch {
             report("Could not save", error)
+            return false
         }
+    }
+
+    /// Whether you may edit the agent: org owners, and its own owner.
+    public func canEdit(_ a: ControlAgent) -> Bool {
+        isOwner || (a.owner != nil && !(a.owner?.id.isEmpty ?? true) && a.owner?.id == fleet.me?.user?.id)
     }
 
     /// Suspend an agent. Returns the incident, so the sheet can say what couldn't be stopped.

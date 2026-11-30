@@ -8,12 +8,17 @@ extension API {
     public func controlAgent(_ id: String) async throws -> AgentDetail { try await get("/v1/agents/\(Self.pathPart(id))") }
     public func registerAgent(_ a: NewAgent) async throws -> RegisteredAgent { try await post("/v1/agents", a.json) }
 
-    /// Change an agent's details: any of name, description, team, environment, risk, owner_id.
+    /// Change an agent's details: any of name, description, team, environment, risk, and owner_id
+    /// (a member) or owner_name (someone without an account here).
     public func updateAgent(_ id: String, _ changes: [String: JSONValue]) async throws -> ControlAgent {
         try Self.decode(try await backend.send("PATCH", "/v1/agents/\(Self.pathPart(id))", body: .object(changes)))
     }
 
-    public func claimAgent(_ id: String) async throws -> ControlAgent { try await post("/v1/agents/\(Self.pathPart(id))/claim") }
+    /// Take an agent on. The developer key isn't a person, so with it you give your name.
+    public func claimAgent(_ id: String, name: String? = nil) async throws -> ControlAgent {
+        if let name { return try await post("/v1/agents/\(Self.pathPart(id))/claim", ["name": .string(name)]) }
+        return try await post("/v1/agents/\(Self.pathPart(id))/claim")
+    }
 
     public func suspendAgent(_ id: String, reason: String, revokeCredentials: Bool, cancelRunning: Bool) async throws -> SuspendResult {
         try await post("/v1/agents/\(Self.pathPart(id))/suspend",

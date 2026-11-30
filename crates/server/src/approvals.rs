@@ -514,7 +514,7 @@ impl OrgApproval {
 }
 
 const ORG_SELECT: &str = "SELECT p.*, a.name AS agent_name, a.kind AS agent_kind, a.host AS agent_host, a.owner_id AS agent_owner,
-        u.login AS owner_login, pol.scope AS policy_scope, pol.priority AS policy_priority, pol.applies_to AS policy_applies_to,
+        COALESCE(u.login, a.owner_name) AS owner_login, pol.scope AS policy_scope, pol.priority AS policy_priority, pol.applies_to AS policy_applies_to,
         pol.category AS policy_category,
         (SELECT t.created_by FROM runs t WHERE t.id = COALESCE(r.parent_id, r.id)) AS thread_owner
    FROM approvals p
@@ -553,7 +553,7 @@ fn row_to_org(r: &PgRow) -> OrgApproval {
         id: r.get("id"),
         status: ApprovalStatus::parse(r.get::<&str, _>("status")).unwrap_or(ApprovalStatus::Cancelled),
         agent: agent_id.map(|id| json!({"id": id, "name": r.get::<Option<String>, _>("agent_name")})),
-        owner: agent_owner.map(|id| json!({"id": id, "login": r.get::<Option<String>, _>("owner_login")})),
+        owner: r.get::<Option<String>, _>("owner_login").map(|login| json!({"id": agent_owner, "login": login})),
         runtime: match (&agent_kind, &host) {
             (Some(k), Some(h)) if !h.is_empty() => format!("{} on {h}", kind_label(k)),
             (Some(k), _) => kind_label(k).to_string(),

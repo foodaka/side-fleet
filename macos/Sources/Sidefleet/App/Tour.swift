@@ -54,6 +54,8 @@ enum Tour {
                 ("control-agent", .control(.agent("ag-mac-claude"))),
                 // Suspending an agent: what stops, and what can't be.
                 ("control-suspend", .control(.agent("ag-mac-claude"))),
+                // An agent nobody owns: Claim, or Assign owner.
+                ("control-agent-unowned", .control(.agent("ag-mac-codex"))),
                 ("control-activity", .control(.activity)),
                 ("control-approvals", .control(.approvals)),
                 ("control-policies", .control(.policies)),

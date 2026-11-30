@@ -33,7 +33,24 @@ struct ControlDashboardScreen: View {
     private func stats(_ s: ControlSummary) -> some View {
         HStack(spacing: 12) {
             stat("Registered agents", s.agentsTotal) {
-                Text("\(s.teams) teams · ") + Text("\(s.unowned) without an owner").foregroundColor(SF.queueInk)
+                HStack(spacing: 4) {
+                    Text("\(s.teams) team\(s.teams == 1 ? "" : "s")")
+                    if s.unowned > 0 {
+                        Text("·")
+                        // Leads to the one agent, or the list showing only those.
+                        Button("\(s.unowned) without an owner") {
+                            let unowned = (control.agents ?? []).filter { $0.owner == nil }
+                            if unowned.count == 1 {
+                                stores.route = .control(.agent(unowned[0].id))
+                            } else {
+                                control.agentsFilter = "unowned"
+                                stores.route = .control(.agents)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(SF.queueInk)
+                    }
+                }
             }
             stat("Active now", s.running + s.waiting) { Text("\(s.running) running · \(s.waiting) waiting on approval") }
             stat("Suspended", s.suspended) { Text("New tasks and tool calls blocked") }
@@ -54,7 +71,7 @@ struct ControlDashboardScreen: View {
         }
     }
 
-    private func stat(_ title: String, _ value: Int, note: () -> Text) -> some View {
+    private func stat<Note: View>(_ title: String, _ value: Int, @ViewBuilder note: () -> Note) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(SF.font(12)).foregroundStyle(SF.muted)
             Text("\(value)").font(SF.font(28, .semibold)).monospacedDigit()

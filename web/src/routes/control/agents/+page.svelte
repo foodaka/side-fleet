@@ -21,7 +21,8 @@
 	let agents = $state<Agent[] | null>(null);
 	let error = $state('');
 	let query = $state('');
-	let filter = $state<'all' | AgentStatus>('all');
+	let filter = $state<'all' | 'unowned' | AgentStatus>((control.agentsFilter || 'all') as 'all');
+	control.agentsFilter = '';
 
 	async function load() {
 		try {
@@ -43,12 +44,13 @@
 		{ id: 'running', label: 'Running', n: count('running') },
 		{ id: 'waiting', label: 'Waiting', n: count('waiting') },
 		{ id: 'idle', label: 'Idle', n: count('idle') },
-		{ id: 'suspended', label: 'Suspended', n: count('suspended') }
+		{ id: 'suspended', label: 'Suspended', n: count('suspended') },
+		...((agents ?? []).some((a) => !a.owner) || filter === 'unowned' ? [{ id: 'unowned', label: 'No owner', n: (agents ?? []).filter((a) => !a.owner).length }] : [])
 	]);
 	const rows = $derived.by(() => {
 		const q = query.trim().toLowerCase();
 		return (agents ?? []).filter(
-			(a) => (filter === 'all' || a.status === filter) && (!q || `${a.name} ${a.owner?.login ?? ''} ${a.id} ${a.team}`.toLowerCase().includes(q))
+			(a) => (filter === 'all' || a.status === filter || (filter === 'unowned' && !a.owner)) && (!q || `${a.name} ${a.owner?.login ?? ''} ${a.id} ${a.team}`.toLowerCase().includes(q))
 		);
 	});
 

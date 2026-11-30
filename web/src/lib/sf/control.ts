@@ -10,7 +10,8 @@ export type Decision = 'allow' | 'require_approval' | 'deny';
 export type Tone = 'ok' | 'warn' | 'err' | 'run' | 'off';
 
 export interface UserRef {
-	id: string;
+	/** Null for an owner named by hand, who has no account here. */
+	id: string | null;
 	login: string;
 }
 
@@ -387,9 +388,14 @@ export const listAgents = () => api<Agent[]>('/v1/agents');
 export const getAgent = (id: string) => api<AgentDetail>(`/v1/agents/${encodeURIComponent(id)}`);
 export const registerAgent = (body: Partial<Agent> & { name: string; owner_id?: string }) =>
 	api<{ agent: Agent; key: string }>('/v1/agents', json(body));
-export const updateAgent = (id: string, body: Partial<Pick<Agent, 'name' | 'description' | 'team' | 'environment' | 'risk'>> & { owner_id?: string | null }) =>
+export const updateAgent = (id: string, body: Partial<Pick<Agent, 'name' | 'description' | 'team' | 'environment' | 'risk'>> & { owner_id?: string | null; owner_name?: string }) =>
 	api<Agent>(`/v1/agents/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
-export const claimAgent = (id: string) => api<Agent>(`/v1/agents/${encodeURIComponent(id)}/claim`, { method: 'POST' });
+/** Take an agent on. The developer key isn't a person, so with it you give your name. */
+export const claimAgent = (id: string, name?: string) =>
+	api<Agent>(`/v1/agents/${encodeURIComponent(id)}/claim`, name ? json({ name }) : { method: 'POST' });
+/** The body that sets an owner: a member's id, or a name for someone without an account. */
+export const ownerBody = (value: string, members: { id: string }[]) =>
+	members.some((m) => m.id === value) ? { owner_id: value } : { owner_name: value.trim() };
 export const suspendAgent = (id: string, body: { reason: string; revoke_credentials: boolean; cancel_running: boolean }) =>
 	api<{ agent: Agent; incident: Incident }>(`/v1/agents/${encodeURIComponent(id)}/suspend`, json(body));
 export const reactivateAgent = (id: string) => api<Agent>(`/v1/agents/${encodeURIComponent(id)}/reactivate`, { method: 'POST' });

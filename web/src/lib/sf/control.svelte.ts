@@ -14,6 +14,8 @@ class ControlCounts {
 	suspended = $state<Agent[]>([]);
 	/** The org's enforcement mode; null until the first answer. */
 	mode = $state<Mode | null>(null);
+	/** The filter the agents list opens with, set by a link that leads there ("2 without an owner"). */
+	agentsFilter = $state('');
 	/** Whether the org has been through the onboarding's safety step. */
 	chosen = $state(true);
 	/** Tool calls checked so far. */

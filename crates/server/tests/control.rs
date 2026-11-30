@@ -709,3 +709,69 @@ async fn a_held_command_shows_as_waiting_until_it_is_answered() {
     assert_eq!(api.ok(Method::GET, "/v1/approvals?status=pending", None).await["counts"]["pending"], 0);
     env.teardown().await;
 }
+
+#[tokio::test]
+async fn an_unowned_agent_can_be_claimed_or_given_an_owner() {
+    let env = TestEnv::start().await;
+    let api = Api::in_mode(&env, "balanced").await;
+    api.running("build-01").await;
+    let agents = api.ok(Method::GET, "/v1/agents", None).await;
+    let a = agents.as_array().unwrap().iter().find(|a| a["worker_id"] == "build-01").unwrap().clone();
+    let id = a["id"].as_str().unwrap();
+    assert!(a["owner"].is_null());
+    let unowned = |v: &Value| v["agents"]["unowned"].as_i64().unwrap();
+    let before = unowned(&api.ok(Method::GET, "/v1/control/summary", None).await);
+
+    // The developer key isn't a person, so it says who is claiming.
+    let (s, _) = api.dev(Method::POST, &format!("/v1/agents/{id}/claim"), None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let v = api.ok(Method::POST, &format!("/v1/agents/{id}/claim"), Some(json!({"name": "Dana"}))).await;
+    assert_eq!(v["owner"]["login"], "Dana");
+    assert!(v["owner"]["id"].is_null(), "named by hand, no account");
+    assert_eq!(unowned(&api.ok(Method::GET, "/v1/control/summary", None).await), before - 1);
+    let (s, _) = api.dev(Method::POST, &format!("/v1/agents/{id}/claim"), Some(json!({"name": "Sam"}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "Dana owns it now");
+
+    // An org owner gives it to someone else from the Edit form.
+    let v = api.ok(Method::PATCH, &format!("/v1/agents/{id}"), Some(json!({"owner_name": "Riley"}))).await;
+    assert_eq!(v["owner"]["login"], "Riley");
+    let (s, _) = api.dev(Method::PATCH, &format!("/v1/agents/{id}"), Some(json!({"owner_name": "  "}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // Both are in the audit log, and the approvals and activity name the owner.
+    let audit = api.ok(Method::GET, &format!("/v1/audit?agent={id}&limit=50"), None).await;
+    let assigned: Vec<&str> = audit["records"].as_array().unwrap().iter().filter(|r| r["event"] == "agent.owner_assigned").map(|r| r["detail"].as_str().unwrap()).collect();
+    assert_eq!(assigned.len(), 2, "{audit}");
+    assert!(assigned.iter().any(|d| d.contains("owner Dana")) && assigned.iter().any(|d| d.contains("owner Riley")), "{assigned:?}");
+    assert_eq!(api.ok(Method::GET, "/v1/audit/verify", None).await["intact"], true);
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn members_claim_for_themselves_and_only_org_owners_assign() {
+    let env = TestEnv::start_hosted().await;
+    let alice = Browser::login(&env, "alice").await;
+    let _carol = Browser::login(&env, "carol").await;
+    let (s, _) = alice.json(Method::POST, &format!("/v1/orgs/{}/members", alice.org), Some(json!({"login": "carol", "role": "member"}))).await;
+    assert!(s.is_success());
+    let mut carol = Browser::login(&env, "carol").await;
+    carol.org = alice.org.clone();
+    let (s, _) = alice.json(Method::PUT, "/v1/control/mode", Some(json!({"mode": "balanced"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, reg) = alice.json(Method::POST, "/v1/agents", Some(json!({"name": "nightly-report", "owner_id": null}))).await;
+    let id = reg["agent"]["id"].as_str().unwrap().to_string();
+
+    // A member may not hand it to someone by name...
+    let (s, _) = carol.json(Method::PATCH, &format!("/v1/agents/{id}"), Some(json!({"owner_name": "Riley"}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    // ...nor take it from its owner, but an org owner may give it to her.
+    let (s, _) = carol.json(Method::POST, &format!("/v1/agents/{id}/claim"), None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "alice registered it, so she owns it");
+    let members = alice.json(Method::GET, &format!("/v1/orgs/{}/members", alice.org), None).await.1;
+    let carol_id = members.as_array().unwrap().iter().find(|m| m["login"] == "carol").unwrap()["id"].as_str().unwrap().to_string();
+    let (s, v) = alice.json(Method::PATCH, &format!("/v1/agents/{id}"), Some(json!({"owner_id": carol_id}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["owner"]["login"], "carol");
+    assert_eq!(v["owner"]["id"], carol_id.as_str());
+    env.teardown().await;
+}

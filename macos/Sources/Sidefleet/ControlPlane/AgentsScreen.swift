@@ -10,7 +10,9 @@ struct AgentsScreen: View {
 
     private var control: ControlStore { stores.control }
     private var all: [ControlAgent] { control.agents ?? [] }
-    private var rows: [ControlAgent] { all.filter { (filter == "all" || $0.status == filter) && $0.matches(query) } }
+    private var rows: [ControlAgent] {
+        all.filter { (filter == "all" || $0.status == filter || (filter == "unowned" && $0.owner == nil)) && $0.matches(query) }
+    }
 
     var body: some View {
         CPPage(title: "Agents", detail: "Agents launched through Sidefleet register themselves. Others register with POST /v1/agents.") {
@@ -45,6 +47,12 @@ struct AgentsScreen: View {
             .card(cornerRadius: 12)
         }
         .task(id: stores.fleet.org?.id) { await control.loadAgents() }
+        .onAppear {
+            if !control.agentsFilter.isEmpty {
+                filter = control.agentsFilter
+                control.agentsFilter = ""
+            }
+        }
         .sheet(isPresented: $registering) { RegisterAgentSheet() }
     }
 
@@ -53,6 +61,7 @@ struct AgentsScreen: View {
         return [CPPills.Item(id: "all", label: "All", count: all.count), CPPills.Item(id: "running", label: "Running", count: n("running")),
                 CPPills.Item(id: "waiting", label: "Waiting", count: n("waiting")), CPPills.Item(id: "idle", label: "Idle", count: n("idle")),
                 CPPills.Item(id: "suspended", label: "Suspended", count: n("suspended"))]
+            + (all.contains { $0.owner == nil } || filter == "unowned" ? [CPPills.Item(id: "unowned", label: "No owner", count: all.filter { $0.owner == nil }.count)] : [])
     }
 
     private var header: some View {

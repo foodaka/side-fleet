@@ -6,6 +6,8 @@ struct AgentScreen: View {
     var agentID: String
     @Environment(Stores.self) private var stores
     @State private var tab = "overview"
+    @State private var owning: OwnerSheet.Mode?
+    @State private var editing = false
 
     private var control: ControlStore { stores.control }
     private var detail: AgentDetail? { control.detail?.agent.id == agentID ? control.detail : nil }
@@ -48,6 +50,12 @@ struct AgentScreen: View {
         }
         .sheet(isPresented: Binding(get: { stores.suspendAgent == agentID }, set: { if !$0 { stores.suspendAgent = nil } })) {
             if let a = detail?.agent { SuspendSheet(agent: a, pending: a.pendingApprovals) }
+        }
+        .sheet(isPresented: Binding(get: { owning != nil }, set: { if !$0 { owning = nil } })) {
+            if let a = detail?.agent, let owning { OwnerSheet(agent: a, mode: owning) }
+        }
+        .sheet(isPresented: $editing) {
+            if let a = detail?.agent { EditAgentSheet(agent: a) }
         }
         .sheet(isPresented: Binding(get: { control.freshKey != nil }, set: { if !$0 { control.freshKey = nil } })) {
             if let fresh = control.freshKey {
@@ -111,11 +119,19 @@ struct AgentScreen: View {
         }
         if a.owner == nil {
             CPBanner(tone: .warn, symbol: "person.crop.circle.badge.questionmark", title: "No one owns this agent.",
-                     detail: "It was discovered from a machine. Its actions count as unattributed until someone takes responsibility for it.") {
-                Button("Assign to me") { Task { await control.claim(a.id) } }
+                     detail: "\(a.source == "discovered" ? "It was discovered from a machine of this org." : "It was registered without an owner.") Its actions count as unattributed until someone takes responsibility for it.") {
+                HStack(spacing: 8) {
+                    Button("Claim") {
+                        if control.claimNeedsName { owning = .claim } else { Task { await control.claim(a.id) } }
+                    }
                     .buttonStyle(SecondaryButtonStyle(height: 26))
-                    .disabled(stores.fleet.me?.user == nil)
-                    .help(stores.fleet.me?.user == nil ? "Signed in with the developer key, there's nobody to assign it to" : "Become its owner")
+                    .help("Assign it to you")
+                    if control.isOwner {
+                        Button("Assign owner") { owning = .assign }
+                            .buttonStyle(SecondaryButtonStyle(height: 26))
+                            .help("Give it to someone")
+                    }
+                }
             }
         }
     }
@@ -125,6 +141,10 @@ struct AgentScreen: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
                 CPSection(title: "Identity & configuration") {
+                    if control.canEdit(a) {
+                        Button("Edit") { editing = true }.buttonStyle(LinkButtonStyle()).font(SF.font(12))
+                    }
+                } content: {
                     VStack(spacing: 0) {
                         KVRow(label: "Owner", value: a.ownerLabel, warn: a.owner == nil)
                         KVRow(label: "Team", value: a.team)

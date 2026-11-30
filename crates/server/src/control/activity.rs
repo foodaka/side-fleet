@@ -65,7 +65,8 @@ pub struct Ref {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UserRef {
-    pub id: Uuid,
+    /// None for an owner named by hand, who has no account here.
+    pub id: Option<Uuid>,
     pub login: String,
 }
 
@@ -96,7 +97,7 @@ fn row_to_event(r: &PgRow) -> Event {
         id: r.get("id"),
         at: r.get("at"),
         agent: agent_id.map(|id| Ref { id, name: r.get::<Option<String>, _>("agent_name").unwrap_or_default() }),
-        owner: owner_id.map(|id| UserRef { id, login: r.get::<Option<String>, _>("owner_login").unwrap_or_default() }),
+        owner: r.get::<Option<String>, _>("owner_login").map(|login| UserRef { id: owner_id, login }),
         team: r.get::<Option<String>, _>("team").unwrap_or_default(),
         run_id: r.get("run_id"),
         kind: r.get("type"),
@@ -145,7 +146,7 @@ pub async fn list(pool: &PgPool, org: Uuid, f: &Filter) -> sqlx::Result<(Vec<Eve
         None => None,
     };
     let rows = sqlx::query(&format!(
-        "SELECT e.*, a.name AS agent_name, a.owner_id, a.team, u.login AS owner_login {FROM}
+        "SELECT e.*, a.name AS agent_name, a.owner_id, a.team, COALESCE(u.login, a.owner_name) AS owner_login {FROM}
           WHERE {WHERE} AND ($8::text IS NULL OR e.outcome = $8) AND ($9::timestamptz IS NULL OR e.at < $9)
           ORDER BY e.at DESC LIMIT $10"
     ))
@@ -182,8 +183,8 @@ pub async fn list(pool: &PgPool, org: Uuid, f: &Filter) -> sqlx::Result<(Vec<Eve
 pub async fn summary(pool: &PgPool, org: Uuid) -> sqlx::Result<Value> {
     let a = sqlx::query(
         "SELECT count(*) AS total,
-                count(DISTINCT NULLIF(team, '')) FILTER (WHERE owner_id IS NOT NULL) AS teams,
-                count(*) FILTER (WHERE owner_id IS NULL) AS unowned,
+                count(DISTINCT NULLIF(team, '')) FILTER (WHERE owner_id IS NOT NULL OR owner_name IS NOT NULL) AS teams,
+                count(*) FILTER (WHERE owner_id IS NULL AND owner_name IS NULL) AS unowned,
                 count(*) FILTER (WHERE suspended_at IS NOT NULL) AS suspended
            FROM agents WHERE org_id = $1",
     )
@@ -220,9 +221,9 @@ pub async fn summary(pool: &PgPool, org: Uuid) -> sqlx::Result<Value> {
     let (allowed, approval, denied) = (sum("allowed"), sum("approval"), sum("denied"));
     let g = sqlx::query(
         "SELECT count(*) AS total,
-                count(*) FILTER (WHERE a.owner_id IS NULL) AS unattributed,
-                count(*) FILTER (WHERE a.owner_id IS NOT NULL AND (e.policy_id IS NULL OR pol.builtin = 'default_deny')) AS no_policy,
-                count(*) FILTER (WHERE a.owner_id IS NOT NULL AND e.policy_id IS NOT NULL AND pol.builtin IS DISTINCT FROM 'default_deny') AS governed,
+                count(*) FILTER (WHERE a.owner_id IS NULL AND a.owner_name IS NULL) AS unattributed,
+                count(*) FILTER (WHERE (a.owner_id IS NOT NULL OR a.owner_name IS NOT NULL) AND (e.policy_id IS NULL OR pol.builtin = 'default_deny')) AS no_policy,
+                count(*) FILTER (WHERE (a.owner_id IS NOT NULL OR a.owner_name IS NOT NULL) AND e.policy_id IS NOT NULL AND pol.builtin IS DISTINCT FROM 'default_deny') AS governed,
                 percentile_cont(0.95) WITHIN GROUP (ORDER BY (e.metadata->>'elapsed_ms')::float8)
                     FILTER (WHERE e.at > now() - interval '24 hours') AS p95
            FROM agent_events e LEFT JOIN agents a ON a.id = e.agent_id LEFT JOIN policies pol ON pol.id = e.policy_id

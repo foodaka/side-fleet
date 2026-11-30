@@ -84,7 +84,7 @@ public final class FleetStore {
     public let projects: ProjectsStore
     /// After each refresh that worked: the app keeps its badge, read marks and notifications up to date from here.
     @ObservationIgnored public var onRefreshed: (@MainActor () -> Void)?
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored public let defaults: UserDefaults
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var active = true
     @ObservationIgnored private var membersFor = ""

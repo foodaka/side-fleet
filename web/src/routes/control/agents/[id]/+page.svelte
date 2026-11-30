@@ -24,6 +24,7 @@
 		listActivity,
 		listAudit,
 		newAgentKey,
+		ownerBody,
 		reactivateAgent,
 		suspendAgent,
 		updateAgent,
@@ -44,6 +45,7 @@
 	import Tabs from '#lib/sf/ui/control/Tabs.svelte';
 	import ActivityRows from '#lib/sf/ui/control/ActivityRows.svelte';
 	import CopyButton from '#lib/sf/ui/CopyButton.svelte';
+	import OwnerField from '#lib/sf/ui/control/OwnerField.svelte';
 
 	const id = $derived(page.params.id ?? '');
 	let data = $state<AgentDetail | null>(null);
@@ -89,14 +91,44 @@
 		{ id: 'audit', label: 'Audit history' }
 	];
 
+	// ---- ownership ----
+	/** The open form under the banner: claiming it (with the developer key, by name) or giving it to someone. */
+	let owning = $state<'' | 'claim' | 'assign'>('');
+	let ownerValue = $state('');
+	const NAME_KEY = 'sidefleet_owner_name';
 	async function claim() {
 		if (!a) return;
+		// The developer key isn't a person: whoever holds it says who they are.
+		if (!fleet.me?.user && owning !== 'claim') {
+			ownerValue = localStorage.getItem(NAME_KEY) ?? '';
+			owning = 'claim';
+			return;
+		}
+		const name = fleet.me?.user ? undefined : ownerValue.trim();
+		if (name === '') return;
 		try {
-			await claimAgent(a.id);
-			toast.success(`You now own ${a.name}. Its actions count as attributed from here on.`);
+			await claimAgent(a.id, name);
+			if (name) localStorage.setItem(NAME_KEY, name);
+			owning = '';
+			toast.success(`You now own ${a.name}.`, { description: 'Its actions count as attributed from here on. Recorded in the audit log.' });
 			await load();
 		} catch (e) {
-			toast.error('Could not assign the agent', { description: writeError(e) });
+			toast.error('Could not claim the agent', { description: writeError(e) });
+		}
+	}
+	function startAssign() {
+		ownerValue = '';
+		owning = 'assign';
+	}
+	async function assign() {
+		if (!a || !ownerValue.trim()) return;
+		try {
+			const after = await updateAgent(a.id, ownerBody(ownerValue, fleet.members));
+			owning = '';
+			toast.success(`${after.owner?.login ?? 'They'} now own${after.owner ? 's' : ''} ${a.name}.`, { description: 'Recorded in the audit log.' });
+			await load();
+		} catch (e) {
+			toast.error('Could not assign the owner', { description: writeError(e, 'an org owner') });
 		}
 	}
 
@@ -115,17 +147,20 @@
 
 	// ---- editing ----
 	let editing = $state(false);
-	let edit = $state({ description: '', team: '', environment: '', risk: 'unknown' as Risk });
+	let edit = $state({ description: '', team: '', environment: '', risk: 'unknown' as Risk, owner: '' });
+	/** The owner as the field holds it: a member's id, or the name typed in. */
+	const ownerNow = $derived(a?.owner ? (a.owner.id ?? a.owner.login) : '');
 	function startEdit() {
 		if (!a) return;
-		edit = { description: a.description, team: a.team, environment: a.environment, risk: a.risk };
+		edit = { description: a.description, team: a.team, environment: a.environment, risk: a.risk, owner: ownerNow };
 		editing = true;
 	}
 	async function saveEdit(e: SubmitEvent) {
 		e.preventDefault();
 		if (!a) return;
 		try {
-			await updateAgent(a.id, { description: edit.description.trim(), team: edit.team.trim(), environment: edit.environment.trim(), risk: edit.risk });
+			const owner = fleet.isOwner && edit.owner.trim() && edit.owner !== ownerNow ? ownerBody(edit.owner, fleet.members) : {};
+			await updateAgent(a.id, { description: edit.description.trim(), team: edit.team.trim(), environment: edit.environment.trim(), risk: edit.risk, ...owner });
 			editing = false;
 			toast.success('Saved', { description: edit.team.trim() !== a.team ? 'A new team changes which team policies apply. Recorded in the audit log.' : undefined });
 			await load();
@@ -244,7 +279,33 @@
 					<div class="font-semibold">No one owns this agent.</div>
 					<div class="text-[12px]">{a.source === 'discovered' ? 'It was discovered from a machine of this org.' : 'It was registered without an owner.'} Its actions count as unattributed until someone takes responsibility for it.</div>
 				</div>
-				{#if fleet.me?.user}<Button variant="outline" size="sm" class="h-7 bg-card text-[12px] text-foreground" onclick={claim}>Assign to me</Button>{/if}
+				<div class="flex flex-wrap gap-2">
+					<Button variant="outline" size="sm" class="h-7 bg-card text-[12px] text-foreground" onclick={claim} title="Assign it to you">Claim</Button>
+					{#if fleet.isOwner}<Button variant="outline" size="sm" class="h-7 bg-card text-[12px] text-foreground" onclick={startAssign}>Assign owner</Button>{/if}
+				</div>
+				{#if owning}
+					<form
+						class="flex w-full flex-wrap items-end gap-2 border-t border-queue/30 pt-3 text-foreground"
+						onsubmit={(e) => {
+							e.preventDefault();
+							void (owning === 'claim' ? claim() : assign());
+						}}
+					>
+						<div class="min-w-[220px] flex-1">
+							{#if owning === 'claim'}
+								<label class="flex flex-col gap-1 text-[12px] text-muted-foreground">
+									Your name <span class="text-[11.5px]">You're signed in with the developer key, which isn't a person.</span>
+									<!-- svelte-ignore a11y_autofocus -->
+									<Input bind:value={ownerValue} class="h-9 bg-card" maxlength={80} placeholder="Your name" autofocus />
+								</label>
+							{:else}
+								<OwnerField bind:value={ownerValue} members={fleet.members} label="New owner" autofocus />
+							{/if}
+						</div>
+						<Button type="button" variant="outline" size="sm" class="h-9 bg-card" onclick={() => (owning = '')}>Cancel</Button>
+						<Button type="submit" size="sm" class="h-9" disabled={!ownerValue.trim()}>{owning === 'claim' ? 'Claim' : 'Assign'}</Button>
+					</form>
+				{/if}
 			</div>
 		{/if}
 
@@ -264,6 +325,7 @@
 								<label class="flex flex-col gap-1 text-[12px] text-muted-foreground">Team<Input bind:value={edit.team} class="h-9" placeholder="No team" /></label>
 								<label class="flex flex-col gap-1 text-[12px] text-muted-foreground">Environment<Input bind:value={edit.environment} class="h-9" /></label>
 							</div>
+							{#if fleet.isOwner}<OwnerField bind:value={edit.owner} members={fleet.members} />{/if}
 							<div class="flex flex-col gap-1 text-[12px] text-muted-foreground">Risk
 								<Select.Root type="single" bind:value={edit.risk}>
 									<Select.Trigger class="h-9 w-full" aria-label="Risk">{RISK[edit.risk].label}</Select.Trigger>

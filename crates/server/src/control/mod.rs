@@ -13,6 +13,7 @@ pub mod gateway;
 pub mod mode;
 pub mod policies;
 
+use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
@@ -237,22 +238,39 @@ async fn update_agent(State(state): State<AppState>, Extension(caller): Extensio
     if !may_manage(&caller, &a) {
         return Err(ApiError(StatusCode::FORBIDDEN, "only org owners and the agent's owner can change it".into()));
     }
-    if input.owner_id.is_some_and(|o| Some(o) != a.owner_id) && !caller.is_owner() {
+    if (input.owner_id.is_some_and(|o| Some(o) != a.owner_id) || input.owner_name.is_some()) && !caller.is_owner() {
         return Err(ApiError(StatusCode::FORBIDDEN, "only org owners can give an agent to someone else".into()));
     }
     let after = agents::update(&state.pool, caller.org_id(), &a, &input, &Actor::caller(&caller)).await?;
     Ok(Json(json!(after.view())))
 }
 
-async fn claim_agent(State(state): State<AppState>, Extension(caller): Extension<Caller>, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
+/// What a claim with the developer key says: it isn't a person, so whoever holds it names themselves.
+#[derive(Debug, Default, Deserialize)]
+struct ClaimInput {
+    name: Option<String>,
+}
+
+async fn claim_agent(State(state): State<AppState>, Extension(caller): Extension<Caller>, Path(id): Path<Uuid>, body: Bytes) -> ApiResult<Json<Value>> {
     let a = agent_or_404(&state, &caller, id).await?;
-    let Some(me) = caller.user_id() else {
-        return Err(bad("the developer key is not a person; set owner_id with PATCH instead"));
+    let claim: ClaimInput = if body.is_empty() { ClaimInput::default() } else { serde_json::from_slice(&body).map_err(|e| bad(format!("bad claim: {e}")))? };
+    let input = match caller.user_id() {
+        Some(me) => {
+            if a.owner_login.is_some() && a.owner_id != Some(me) {
+                return Err(ApiError(StatusCode::CONFLICT, "someone already owns this agent".into()));
+            }
+            AgentInput { owner_id: Some(me), ..Default::default() }
+        }
+        None => {
+            let Some(name) = claim.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) else {
+                return Err(bad("the developer key is not a person: say who you are with {\"name\": …}"));
+            };
+            if a.owner_login.as_deref().is_some_and(|o| o != name) {
+                return Err(ApiError(StatusCode::CONFLICT, "someone already owns this agent".into()));
+            }
+            AgentInput { owner_name: Some(name), ..Default::default() }
+        }
     };
-    if a.owner_id.is_some() && a.owner_id != Some(me) {
-        return Err(ApiError(StatusCode::CONFLICT, "someone already owns this agent".into()));
-    }
-    let input = AgentInput { owner_id: Some(me), ..Default::default() };
     let after = agents::update(&state.pool, caller.org_id(), &a, &input, &Actor::caller(&caller)).await?;
     Ok(Json(json!(after.view())))
 }

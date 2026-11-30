@@ -77,6 +77,43 @@ public struct Suspension: Sendable, Hashable, Decodable {
     }
 }
 
+/// The Edit sheet's fields for an agent. `owner` is a member's id or a name typed in for someone
+/// without an account here (a single-user install has no members).
+public struct AgentEdit: Sendable, Hashable {
+    public var description: String
+    public var team: String
+    public var environment: String
+    public var risk: String
+    public var owner: String
+
+    public init(_ a: ControlAgent) {
+        description = a.description
+        team = a.team
+        environment = a.environment
+        risk = a.risk
+        owner = a.owner.map { $0.id.isEmpty ? $0.login : $0.id } ?? ""
+    }
+
+    /// The body that sets an owner: `owner_id` for a member, else `owner_name`.
+    public static func ownerChange(_ value: String, members: [Member]) -> [String: JSONValue] {
+        members.contains { $0.id == value } ? ["owner_id": .string(value)] : ["owner_name": .string(value.trimmingCharacters(in: .whitespaces))]
+    }
+
+    /// What changed against `a`; the owner only for org owners (the server refuses it otherwise).
+    public func changes(from a: ControlAgent, members: [Member], isOrgOwner: Bool) -> [String: JSONValue] {
+        var out: [String: JSONValue] = [:]
+        let trim = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if trim(description) != a.description { out["description"] = .string(trim(description)) }
+        if trim(team) != a.team { out["team"] = .string(trim(team)) }
+        if trim(environment) != a.environment { out["environment"] = .string(trim(environment)) }
+        if risk != a.risk { out["risk"] = .string(risk) }
+        if isOrgOwner, !trim(owner).isEmpty, owner != AgentEdit(a).owner {
+            out.merge(Self.ownerChange(owner, members: members)) { $1 }
+        }
+        return out
+    }
+}
+
 public struct ControlAgent: Sendable, Hashable, Decodable, Identifiable {
     public var id: String
     public var name: String

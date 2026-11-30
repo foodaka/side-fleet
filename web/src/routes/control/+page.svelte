@@ -25,6 +25,9 @@
 
 	let sum = $state<Summary | null>(null);
 	let agents = $state<Agent[]>([]);
+	/** "2 without an owner" leads to the one agent, or the list showing only those. */
+	const unowned = $derived(agents.filter((a) => !a.owner));
+	const unownedHref = $derived(unowned.length === 1 ? `#/control/agents/${unowned[0].id}` : '#/control/agents');
 	let pending = $state<ControlApproval[]>([]);
 	let recent = $state<ActivityEvent[]>([]);
 	let error = $state('');
@@ -96,7 +99,7 @@
 		<div class="flex flex-col gap-1 rounded-xl border bg-card px-4.5 py-4">
 			<div class="text-[12px] text-muted-foreground">Registered agents</div>
 			<div class="tnum text-[28px] font-semibold tracking-tight">{sum ? sum.agents.total : '–'}</div>
-			<div class="text-[12px] text-muted-foreground">{sum?.agents.teams ?? 0} team{sum?.agents.teams === 1 ? '' : 's'}{#if sum?.agents.unowned}{' · '}<span class="text-queue-ink">{sum.agents.unowned} without an owner</span>{/if}</div>
+			<div class="text-[12px] text-muted-foreground">{sum?.agents.teams ?? 0} team{sum?.agents.teams === 1 ? '' : 's'}{#if sum?.agents.unowned}{' · '}<a class="text-queue-ink underline-offset-2 hover:underline" href={unownedHref} onclick={() => (control.agentsFilter = 'unowned')}>{sum.agents.unowned} without an owner</a>{/if}</div>
 		</div>
 		<div class="flex flex-col gap-1 rounded-xl border bg-card px-4.5 py-4">
 			<div class="text-[12px] text-muted-foreground">Active now</div>

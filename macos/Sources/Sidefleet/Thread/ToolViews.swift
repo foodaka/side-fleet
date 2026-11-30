@@ -333,21 +333,16 @@ struct ApprovalCard: View {
                 .background(SF.code, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
             if let note = item.note { Text(note).font(SF.font(12.5)).foregroundStyle(SF.muted) }
-            HStack(spacing: 8) {
-                if onDecide != nil {
-                    // The same choices as the Approvals page.
-                    ApprovalChoiceButtons(choices: ApprovalChoice.choices(held: item.isPolicyHold, repo: onAlways != nil, agent: onAlways != nil),
-                                          held: item.isPolicyHold, busy: choosing, choose: choose)
-                } else {
-                    Text("Only the task's owner can answer: it runs on their machine.").font(SF.font(12.5)).foregroundStyle(SF.muted)
+            // The choices and the time left on one line when they fit; else the time under them.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    choiceRow
+                    Spacer()
+                    timeLeft
                 }
-                Spacer()
-                LiveText { now in
-                    Label(item.timeLeft(now: now), systemImage: "clock")
-                        .font(SF.font(11.5))
-                        .monospacedDigit()
-                        .foregroundStyle(SF.muted)
-                        .help("Denied automatically when the time runs out")
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) { choiceRow }
+                    timeLeft
                 }
             }
             .padding(.top, 4)
@@ -358,6 +353,26 @@ struct ApprovalCard: View {
         .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(Format.agentName(agent)) asks to \(item.ask)")
+    }
+
+    @ViewBuilder private var choiceRow: some View {
+        if onDecide != nil {
+            // The same choices as the Approvals page.
+            ApprovalChoiceButtons(choices: ApprovalChoice.choices(held: item.isPolicyHold, repo: onAlways != nil, agent: onAlways != nil),
+                                  held: item.isPolicyHold, busy: choosing, choose: choose)
+        } else {
+            Text("Only the task's owner can answer: it runs on their machine.").font(SF.font(12.5)).foregroundStyle(SF.muted)
+        }
+    }
+
+    private var timeLeft: some View {
+        LiveText { now in
+            Label(item.timeLeft(now: now), systemImage: "clock")
+                .font(SF.font(11.5))
+                .monospacedDigit()
+                .foregroundStyle(SF.muted)
+                .help("Denied automatically when the time runs out")
+        }
     }
 
     private var decided: some View {

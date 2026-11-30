@@ -157,34 +157,55 @@ private struct PendingApprovalCard: View {
             }
             .padding(20)
             Divider()
-            HStack(spacing: 8) {
-                Text(a.canDecide ? "You can decide this." : "Only org owners and the agent's owner can decide this.")
-                    .font(SF.font(12)).foregroundStyle(SF.muted)
-                if let task = a.taskID {
-                    Button("Open the task") { stores.open(task) }.buttonStyle(LinkButtonStyle()).font(SF.font(12))
+            // The note and the choices on one line when they fit; else the choices on a line of
+            // their own, rather than cut short.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    footerNote(a)
+                    Spacer()
+                    choices(a)
                 }
-                Spacer()
-                if a.canDecide {
-                    // The same choices as the task's thread.
-                    ApprovalChoiceButtons(choices: a.choices, held: a.kind == "policy", busy: choosing, height: 30) { c in
-                        choosing = c
-                        Task {
-                            switch c {
-                            case .approve: await stores.control.decide(a, approve: true)
-                            case .deny: await stores.control.decide(a, approve: false)
-                            case .always(let scope): await stores.control.alwaysAllow(a, scope: scope)
-                            }
-                            choosing = nil
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 10) {
+                    footerNote(a)
+                    HStack(spacing: 8) { choices(a) }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
             .background(SF.fill.opacity(0.6))
         }
         .card(cornerRadius: 12)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func footerNote(_ a: ControlApproval) -> some View {
+        HStack(spacing: 8) {
+            Text(a.canDecide ? "You can decide this." : "Only org owners and the agent's owner can decide this.")
+                .font(SF.font(12)).foregroundStyle(SF.muted)
+            if let task = a.taskID {
+                Button("Open the task") { stores.open(task) }.buttonStyle(LinkButtonStyle()).font(SF.font(12))
+            }
+        }
+        .fixedSize()
+    }
+
+    @ViewBuilder private func choices(_ a: ControlApproval) -> some View {
+        if a.canDecide {
+            // The same choices as the task's thread.
+            ApprovalChoiceButtons(choices: a.choices, held: a.kind == "policy", busy: choosing, height: 30) { c in
+                choosing = c
+                Task {
+                    switch c {
+                    case .approve: await stores.control.decide(a, approve: true)
+                    case .deny: await stores.control.decide(a, approve: false)
+                    case .always(let scope): await stores.control.alwaysAllow(a, scope: scope)
+                    }
+                    choosing = nil
+                }
+            }
+            .fixedSize()
+        }
     }
 
     private func fact(_ label: String, _ value: String, _ note: String?, mono: Bool = false, full: String? = nil, link: String? = nil) -> some View {

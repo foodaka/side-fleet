@@ -31,6 +31,8 @@ struct ApprovalChoiceButtons: View {
                 }
             }
             .disabled(busy != nil)
+            .lineLimit(1)
+            .fixedSize()
         }
     }
 }

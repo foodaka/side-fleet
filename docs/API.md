@@ -516,7 +516,10 @@ task failure:
 - The task's inbox item has `reason: "signed_out"`, a `detail` saying what to run ("Claude Code on
   studio is signed out. Run `claude auth login` on studio, then it picks tasks up again.") and
   `sign_in` `{worker_id, machine, agent}`. It is pushed like other waiting tasks, and chat apps get
-  `task.agent_signed_out`.
+  `task.agent_signed_out`. An agent that is signed out before any task runs into it (found by the
+  worker's start-up check) gets an inbox item of its own with `kind: "machine"`, for the machine's
+  owner: its `id` is not a task (dismiss it the same way; the page opens Machines for it), and it is
+  pushed once.
 
 The machine's owner can sign it in from the page (on a machine nobody owns, an org owner). The
 worker runs the agent's own sign-in (`claude auth login`; `codex login --device-auth`) in a

@@ -577,11 +577,32 @@ public struct Evaluation: Sendable, Hashable, Decodable {
         }
     }
 
+    /// An active rule a real task could meet that the check left out, for want of a repo or an agent.
+    public struct Unchecked: Sendable, Hashable, Decodable, Identifiable {
+        public var id: String
+        public var name: String
+        public var priority: Int
+        public var scope: String
+        public var appliesTo: String
+
+        public init(from decoder: Decoder) throws {
+            let f = try Fields(decoder)
+            id = f.str("id")
+            name = f.str("name")
+            priority = f.int("priority")
+            scope = f.str("scope")
+            appliesTo = f.str("applies_to")
+        }
+    }
+
     public var decision: String
     public var policy: ScopedPolicyRef?
     public var overridden: [Overridden]
     public var reason: String
     public var elapsedMs: Double
+    /// The repo it was checked for, as a task there would be.
+    public var repo: String?
+    public var unchecked: [Unchecked]
 
     public init(from decoder: Decoder) throws {
         let f = try Fields(decoder)
@@ -590,6 +611,16 @@ public struct Evaluation: Sendable, Hashable, Decodable {
         overridden = f.opt("overridden") ?? []
         reason = f.str("reason")
         elapsedMs = f.opt("elapsed_ms") ?? 0
+        repo = f.opt("repo")
+        unchecked = f.opt("unchecked") ?? []
+    }
+
+    /// "Not checked: … Pick a repository to check as a task there would be."
+    public var uncheckedNote: String? {
+        guard !unchecked.isEmpty else { return nil }
+        let list = unchecked.map { "\($0.name) (priority \($0.priority), \($0.scope) \($0.scope == "repo" ? Format.repoLabel($0.appliesTo) : $0.appliesTo))" }
+        let pick = unchecked.contains { $0.scope == "repo" } ? "a repository" : "an agent"
+        return "Not checked: \(list.joined(separator: "; ")). Pick \(pick) to check as a task there would be."
     }
 
     public var decided: Labelled { ControlLabels.decision(decision) }

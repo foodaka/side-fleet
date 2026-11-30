@@ -394,7 +394,7 @@ Project workspace (allow, 100), Temporary files (allow, 105), Writes outside the
 | `POST` | `/v1/policies` `{name, description?, scope, applies_to?, tools, category?, decision, priority, active?}` | org owners; `201` with the policy |
 | `PATCH` | `/v1/policies/:id` | org owners; any of the fields above. Audited as `policy.updated`, or `policy.activated` / `policy.deactivated` |
 | `DELETE` | `/v1/policies/:id` | org owners; the Default deny policy can be turned off but not deleted |
-| `POST` | `/v1/policy/evaluate` `{agent_id?, tool, action}` or `{agent_id?, tool_name, input, workdir?}` | the decision the gateway would make, without acting on it: `{decision, policy, overridden, actions, reason, elapsed_ms}`. `policy` (`{id, name, priority, scope}`, or null for the built-in fallback) decided; `overridden` lists the other policies that matched, with their decisions |
+| `POST` | `/v1/policy/evaluate` `{agent_id?, repo?, tool, action}` or `{agent_id?, repo?, tool_name, input, workdir?}` | the decision the gateway would make for a task of that agent in that repo, without acting on it (the gateway's own evaluator, so the two agree): `{decision, policy, overridden, actions, reason, elapsed_ms, repo, agent_id, unchecked}`. `policy` (`{id, name, priority, scope}`, or null for the built-in fallback) decided; `overridden` lists the other policies that matched, with their decisions; `unchecked` lists the active repo rules left out for want of a `repo`, and the agent and team rules left out for want of an `agent_id` (`{id, name, priority, scope, applies_to}`) |
 
 ### Approvals
 

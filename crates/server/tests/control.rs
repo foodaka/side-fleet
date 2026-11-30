@@ -776,3 +776,48 @@ async fn members_claim_for_themselves_and_only_org_owners_assign() {
     assert_eq!(v["owner"]["id"], carol_id.as_str());
     env.teardown().await;
 }
+
+#[tokio::test]
+async fn try_an_action_gives_what_the_gateway_gives_a_real_task() {
+    let env = TestEnv::start().await;
+    let api = Api::in_mode(&env, "balanced").await;
+    let run = api.running("w").await;
+    let agent = api.agent_named("Claude Code on w").await;
+    let aid = agent["id"].as_str().unwrap();
+    let (_, held) = api.check("w", run, "Bash", json!({"command": "psql --version"})).await;
+    let approval = held["approval"]["id"].as_str().unwrap().to_string();
+    let rule = api.ok(Method::POST, &format!("/v1/approvals/{approval}/always"), Some(json!({"scope": "repo"}))).await;
+    assert_eq!(rule["policy"]["scope"], "repo");
+
+    // For each call, the dry run with the task's agent and repo says what the gateway did.
+    for command in ["psql --version", "psql -V", "ls -la", "git push origin main", "rm -rf /var/lib/postgresql", "cat .env", "curl https://example.com"] {
+        let input = json!({"command": command});
+        let (_, real) = api.check("w", run, "Bash", input.clone()).await;
+        let dry = api
+            .ok(Method::POST, "/v1/policy/evaluate", Some(json!({"agent_id": aid, "tool_name": "Bash", "input": input, "repo": "acme/api", "workdir": "/tmp/acme-api"})))
+            .await;
+        assert_eq!(dry["decision"], real["decision"], "{command}: dry {dry} vs real {real}");
+        assert_eq!(dry["policy"]["id"], real["policy"]["id"], "{command}: same deciding rule");
+        assert_eq!(dry["unchecked"], json!([]), "{command}: nothing left out");
+        if let Some(id) = real["approval"]["id"].as_str() {
+            api.ok(Method::POST, &format!("/v1/approvals/{id}/reject"), None).await;
+        }
+    }
+    let (_, real) = api.check("w", run, "Bash", json!({"command": "psql --version"})).await;
+    assert_eq!(real["decision"], "allow", "the repo rule lets it through");
+    assert_eq!(real["policy"]["id"], rule["policy"]["id"]);
+
+    // The action form, as the Policies page sends it, agrees too.
+    let dry = api.ok(Method::POST, "/v1/policy/evaluate", Some(json!({"agent_id": aid, "tool": "shell.exec", "action": "psql --version", "repo": "acme/api"}))).await;
+    assert_eq!((dry["decision"].as_str(), dry["policy"]["id"].as_str()), (Some("allow"), rule["policy"]["id"].as_str()));
+    assert_eq!(dry["repo"], "acme/api");
+
+    // Without a repo, a repo's rules can't apply: it says which ones it left out.
+    let dry = api.ok(Method::POST, "/v1/policy/evaluate", Some(json!({"agent_id": aid, "tool": "shell.exec", "action": "psql --version"}))).await;
+    assert_eq!(dry["decision"], "require_approval");
+    let unchecked = dry["unchecked"].as_array().unwrap();
+    assert_eq!(unchecked.len(), 1, "{dry}");
+    assert_eq!(unchecked[0]["id"], rule["policy"]["id"]);
+    assert_eq!(unchecked[0]["applies_to"], "acme/api");
+    env.teardown().await;
+}

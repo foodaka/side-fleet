@@ -58,10 +58,12 @@ extension API {
 
     public func deletePolicy(_ id: String) async throws { try await call("DELETE", "/v1/policies/\(id)") }
 
-    /// What the gateway would decide, without acting on it. Nil agent: organisation policies only.
-    public func evaluate(agent: String?, tool: String, action: String) async throws -> Evaluation {
+    /// What the gateway would decide for a task of `agent` in `repo`, without acting on it. Nil
+    /// agent: no agent or team rules; nil repo: no repo rules (the answer lists what it left out).
+    public func evaluate(agent: String?, repo: String? = nil, tool: String, action: String) async throws -> Evaluation {
         var body: [String: JSONValue] = ["tool": .string(tool), "action": .string(action)]
         if let agent { body["agent_id"] = .string(agent) }
+        if let repo { body["repo"] = .string(repo) }
         return try await post("/v1/policy/evaluate", .object(body))
     }
 

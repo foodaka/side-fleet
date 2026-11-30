@@ -237,10 +237,12 @@ private struct ModeControl: View {
     }
 }
 
-/// "Try an action against these policies": the same check agents get, without acting on it.
+/// "Try an action against these policies": the gateway's own check, as a task of this agent in
+/// this repo would get it, without acting on it.
 private struct TryAction: View {
     @Environment(Stores.self) private var stores
     @State private var agent = ""
+    @State private var repo = ""
     @State private var tool = "shell.exec"
     @State private var action = "psql \"$PROD_DB\" -c \"SELECT count(*) FROM invoices\""
     @State private var busy = false
@@ -251,7 +253,7 @@ private struct TryAction: View {
             HStack {
                 Text("Try an action against these policies").font(SF.font(14, .semibold))
                 Spacer()
-                Text("Same check agents get from POST /v1/policy/evaluate").font(SF.font(12)).foregroundStyle(SF.muted)
+                Text("The gateway's own check, as a task of this agent in this repo would get it").font(SF.font(12)).foregroundStyle(SF.muted)
             }
             HStack(alignment: .bottom, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -261,6 +263,16 @@ private struct TryAction: View {
                         ForEach(control.agents ?? []) { a in Text(a.name).tag(a.id) }
                     }
                     .labelsHidden()
+                }
+                .frame(width: 200)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Repository").font(SF.font(11.5)).foregroundStyle(SF.muted)
+                    Picker("Repository", selection: $repo) {
+                        Text("No repository (skips repo rules)").tag("")
+                        ForEach(control.evaluationRepos, id: \.self) { r in Text(Format.repoLabel(r)).tag(r) }
+                    }
+                    .labelsHidden()
+                    .help(repo.isEmpty ? "Repo rules only apply to a task in that repo" : repo)
                 }
                 .frame(width: 200)
                 VStack(alignment: .leading, spacing: 4) {
@@ -275,7 +287,7 @@ private struct TryAction: View {
                 Button(busy ? "Checking…" : "Check") {
                     busy = true
                     Task {
-                        await control.evaluate(agent: agent.isEmpty ? nil : agent, tool: tool, action: action)
+                        await control.evaluate(agent: agent.isEmpty ? nil : agent, repo: repo.isEmpty ? nil : repo, tool: tool, action: action)
                         busy = false
                     }
                 }
@@ -297,6 +309,9 @@ private struct TryAction: View {
                                 .font(SF.font(12)).foregroundStyle(SF.muted).fixedSize(horizontal: false, vertical: true)
                         }
                         if !e.reason.isEmpty { Text(e.reason).font(SF.font(12)).foregroundStyle(SF.muted).fixedSize(horizontal: false, vertical: true) }
+                        if let note = e.uncheckedNote {
+                            Text(note).font(SF.font(12)).foregroundStyle(SF.queueInk).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     Spacer()
                     Text(String(format: "%.1f ms", e.elapsedMs)).font(SF.mono(11.5)).foregroundStyle(SF.muted)

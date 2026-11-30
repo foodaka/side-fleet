@@ -423,8 +423,22 @@ async fn evaluate_policy(State(state): State<AppState>, Extension(caller): Exten
     };
     let Some((tool, input)) = req.call() else { return Err(bad("send {tool, action} or {tool_name, input}")) };
     let input = redact_tool_input(&input, crate::approvals::MAX_INPUT_STRING_BYTES);
-    let e = gateway::evaluate_call(&state.pool, caller.org_id(), agent.as_ref(), req.repo.as_deref(), &tool, &input, req.workdir.as_deref()).await?;
-    Ok(Json(gateway::evaluated_json(&e)))
+    let repo = req.repo.as_deref().map(str::trim).filter(|r| !r.is_empty());
+    // The gateway's own evaluator, given what a task would give it: its agent and its repo.
+    let e = gateway::evaluate_call(&state.pool, caller.org_id(), agent.as_ref(), repo, &tool, &input, req.workdir.as_deref()).await?;
+    let mut out = gateway::evaluated_json(&e);
+    // Rules a real task could meet that this check left out, for want of a repo or an agent.
+    let unchecked: Vec<Value> = policies::list(&state.pool, caller.org_id())
+        .await?
+        .iter()
+        .filter(|p| p.active && !p.applies(agent.as_ref(), repo))
+        .filter(|p| (p.scope == "repo" && repo.is_none()) || (matches!(p.scope.as_str(), "agent" | "team") && agent.is_none()))
+        .map(|p| json!({"id": p.id, "name": p.name, "priority": p.priority, "scope": p.scope, "applies_to": p.applies_to}))
+        .collect();
+    out["repo"] = json!(repo);
+    out["agent_id"] = json!(agent.as_ref().map(|a| a.id));
+    out["unchecked"] = json!(unchecked);
+    Ok(Json(out))
 }
 
 // ---- approvals ----

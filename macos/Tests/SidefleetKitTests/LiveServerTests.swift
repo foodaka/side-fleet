@@ -412,6 +412,26 @@ final class LiveServerTests: XCTestCase {
         let eval = try await api.evaluate(agent: reg.agent.id, tool: "git.push", action: "main")
         XCTAssertEqual(eval.decision, "deny")
         XCTAssertEqual(eval.policy?.name, "Push to protected branches")
+        // A repo's own rule: left out (and named) without the repo, applied with it, as a task there gets it.
+        let repo = "github.com/acme/live-\(workerID)"
+        var draft = PolicyDraft()
+        draft.name = "Releases push to main in \(repo)"
+        draft.scope = "repo"
+        draft.appliesTo = repo
+        draft.tools = "git.push: main"
+        draft.decision = "allow"
+        draft.priority = 4
+        let rule = try await api.createPolicy(draft)
+        let without = try await api.evaluate(agent: reg.agent.id, tool: "git.push", action: "main")
+        XCTAssertEqual(without.decision, "deny")
+        XCTAssertEqual(without.unchecked.map(\.id), [rule.id])
+        XCTAssertNotNil(without.uncheckedNote)
+        let with = try await api.evaluate(agent: reg.agent.id, repo: repo, tool: "git.push", action: "main")
+        XCTAssertEqual(with.decision, "allow")
+        XCTAssertEqual(with.policy?.id, rule.id)
+        XCTAssertEqual(with.repo, repo)
+        XCTAssertTrue(with.unchecked.isEmpty)
+        try await api.deletePolicy(rule.id)
         let suspended = try await api.suspendAgent(reg.agent.id, reason: "testing", revokeCredentials: true, cancelRunning: true)
         XCTAssertTrue(suspended.agent.isSuspended)
         XCTAssertNotNil(suspended.incident.suspendedAt)

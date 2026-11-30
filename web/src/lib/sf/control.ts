@@ -122,6 +122,10 @@ export interface Evaluation {
 	actions: { tool: string; target: string }[];
 	reason: string;
 	elapsed_ms: number;
+	/** The repo it was checked for, as a task there would be. */
+	repo?: string | null;
+	/** Active rules a real task could meet that this check left out, for want of a repo or an agent. */
+	unchecked?: { id: string; name: string; priority: number; scope: string; applies_to: string }[];
 }
 
 export interface ControlApproval {
@@ -421,7 +425,7 @@ export const createPolicy = (body: PolicyInput) => api<Policy>('/v1/policies', j
 export const updatePolicy = (id: string, body: Partial<PolicyInput>) =>
 	api<Policy>(`/v1/policies/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
 export const deletePolicy = (id: string) => api(`/v1/policies/${encodeURIComponent(id)}`, { method: 'DELETE' });
-export const evaluate = (body: { agent_id?: string; tool: string; action: string }) => api<Evaluation>('/v1/policy/evaluate', json(body));
+export const evaluate = (body: { agent_id?: string; tool: string; action: string; repo?: string }) => api<Evaluation>('/v1/policy/evaluate', json(body));
 
 export const getMode = () => api<ModeState>('/v1/control/mode');
 export const setMode = (mode: Mode) => api<ModeState>('/v1/control/mode', { method: 'PUT', body: JSON.stringify({ mode }) });

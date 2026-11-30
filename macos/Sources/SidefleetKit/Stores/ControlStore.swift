@@ -183,6 +183,13 @@ public final class ControlStore {
         }
     }
 
+    /// Repos "Try an action" can check for: the machines', and those repo rules name.
+    public var evaluationRepos: [String] {
+        let fromMachines = fleet.workers.flatMap { $0.capabilities.repos.map(\.key) }
+        let fromRules = (policies ?? []).filter { $0.scope == "repo" && !$0.appliesTo.isEmpty }.map(\.appliesTo)
+        return Array(Set(fromMachines + fromRules)).sorted()
+    }
+
     /// Whether you may edit the agent: org owners, and its own owner.
     public func canEdit(_ a: ControlAgent) -> Bool {
         isOwner || (a.owner != nil && !(a.owner?.id.isEmpty ?? true) && a.owner?.id == fleet.me?.user?.id)
@@ -285,8 +292,8 @@ public final class ControlStore {
         await loadPolicies()
     }
 
-    public func evaluate(agent: String?, tool: String, action: String) async {
-        do { evaluation = try await api.evaluate(agent: agent, tool: tool, action: action) } catch { report("Could not check that", error) }
+    public func evaluate(agent: String?, repo: String? = nil, tool: String, action: String) async {
+        do { evaluation = try await api.evaluate(agent: agent, repo: repo, tool: tool, action: action) } catch { report("Could not check that", error) }
     }
 
     /// Owners pick the org's mode; the policies follow its preset.

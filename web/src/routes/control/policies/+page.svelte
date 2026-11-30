@@ -9,6 +9,7 @@
 	import Plus from '@lucide/svelte/icons/plus';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import { fleet } from '#lib/sf/state.svelte';
+	import { repoLabel } from '#lib/sf/format';
 	import {
 		createPolicy,
 		deletePolicy,
@@ -158,6 +159,11 @@
 
 	// ---- try an action ----
 	let tryAgent = $state('');
+	let tryRepo = $state('');
+	/** Repos a task could run in: the machines', and those repo rules name. */
+	const tryRepos = $derived(
+		[...new Set([...fleet.allRepos.keys(), ...(policies ?? []).filter((p) => p.scope === 'repo' && p.applies_to).map((p) => p.applies_to)])].sort()
+	);
 	let tryTool = $state('shell.exec');
 	let tryAction = $state('psql "$PROD_DB" -c "SELECT count(*) FROM invoices"');
 	let result = $state<Evaluation | null>(null);
@@ -166,7 +172,7 @@
 		e.preventDefault();
 		trying = true;
 		try {
-			result = await evaluate({ agent_id: tryAgent || undefined, tool: tryTool.trim(), action: tryAction });
+			result = await evaluate({ agent_id: tryAgent || undefined, tool: tryTool.trim(), action: tryAction, repo: tryRepo || undefined });
 		} catch (err) {
 			toast.error('Could not evaluate', { description: (err as Error).message });
 		}
@@ -306,7 +312,7 @@
 		<form onsubmit={tryIt} class="flex flex-col gap-3 rounded-xl border bg-card px-5 py-4.5">
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<h2 class="text-[14px] font-semibold">Try an action against these policies</h2>
-				<span class="text-[12px] text-muted-foreground">Same check agents get from <span class="font-mono">POST /v1/policy/evaluate</span></span>
+				<span class="text-[12px] text-muted-foreground">The gateway's own check, as a task of this agent in this repo would get it</span>
 			</div>
 			<div class="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-2.5">
 				<div class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Agent
@@ -315,6 +321,15 @@
 						<Select.Content>
 							<Select.Item value="" label="Any agent">Any agent (organisation policies)</Select.Item>
 							{#each agents as a (a.id)}<Select.Item value={a.id} label={a.name}>{a.name}</Select.Item>{/each}
+						</Select.Content>
+					</Select.Root>
+				</div>
+				<div class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Repository
+					<Select.Root type="single" bind:value={tryRepo}>
+						<Select.Trigger class="h-8.5 w-full font-mono text-[12px] text-foreground" aria-label="Repository" title={tryRepo || undefined}>{tryRepo ? repoLabel(tryRepo) : 'No repository'}</Select.Trigger>
+						<Select.Content>
+							<Select.Item value="" label="No repository">No repository (skips repo rules)</Select.Item>
+							{#each tryRepos as r (r)}<Select.Item value={r} label={repoLabel(r)}>{repoLabel(r)}</Select.Item>{/each}
 						</Select.Content>
 					</Select.Root>
 				</div>
@@ -332,6 +347,12 @@
 							{#if result.overridden.length}Also matched {result.overridden.map((o) => `${o.name} (priority ${o.priority}, ${DECISION[o.decision].label.toLowerCase()})`).join('; ')}. The lower number wins.{:else}{result.reason || 'No other policy matched.'}{/if}
 						</div>
 						{#if result.actions.length > 1}<div class="mt-1 font-mono text-[11.5px] text-muted-foreground">Checked as {result.actions.map((a) => a.tool).join(', ')}</div>{/if}
+						{#if result.unchecked?.length}
+							<div class="mt-1.5 text-[12px] text-queue-ink">
+								Not checked: {result.unchecked.map((u) => `${u.name} (priority ${u.priority}, ${u.scope} ${u.scope === 'repo' ? repoLabel(u.applies_to) : u.applies_to})`).join('; ')}.
+								Pick {result.unchecked.some((u) => u.scope === 'repo') ? 'a repository' : 'an agent'} to check as a task there would be.
+							</div>
+						{/if}
 					</div>
 					<span class="font-mono text-[12px] text-muted-foreground">{result.elapsed_ms} ms</span>
 				</div>

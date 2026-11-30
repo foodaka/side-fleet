@@ -457,8 +457,16 @@ struct DemoControl {
             let overridden: [JSONValue] = tool.hasPrefix("shell") && policy != "Shell in worktree"
                 ? [["id": "pol-shell-in-worktree", "name": "Shell in worktree", "priority": 90, "decision": "allow"], ["id": "pol-default-deny", "name": "Default deny", "priority": 1000, "decision": "deny"]]
                 : [["id": "pol-default-deny", "name": "Default deny", "priority": 1000, "decision": "deny"]]
+            // As the control plane does: without a repo, a repo's rules are left out, and it says so.
+            let repo = body?["repo"]?.string ?? ""
+            let unchecked: [JSONValue] = repo.isEmpty
+                ? policies.filter { $0["scope"]?.string == "repo" && $0["active"]?.bool == true }.map {
+                    ["id": $0["id"] ?? .null, "name": $0["name"] ?? .null, "priority": $0["priority"] ?? .null, "scope": "repo", "applies_to": $0["applies_to"] ?? ""]
+                }
+                : []
             return try encode(["decision": .string(decision), "policy": named(policy), "overridden": .array(overridden), "actions": .array([]),
-                               "reason": .string(mode == "watch" ? "Watch only: recorded, not enforced." : "Decided by \(policy)."), "elapsed_ms": 3.8])
+                               "reason": .string(mode == "watch" ? "Watch only: recorded, not enforced." : "Decided by \(policy)."), "elapsed_ms": 3.8,
+                               "repo": repo.isEmpty ? .null : .string(repo), "unchecked": .array(unchecked)])
         case ("GET", "audit", 2):
             var list = audit
             if let term = query(q, "q")?.lowercased(), !term.isEmpty {

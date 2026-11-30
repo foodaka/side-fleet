@@ -396,6 +396,10 @@ async fn list_and_next_wake(pool: &PgPool, org: Uuid, viewer: Uuid) -> sqlx::Res
         .into_iter()
         .filter(|i| i.owner.is_none_or(|o| o == viewer))
         .filter(|i| {
+            // A held command waits on you until someone answers it, even while you look at it.
+            if i.reason == Reason::ApprovalNeeded {
+                return true;
+            }
             let a = Attention { reason: i.reason, since: i.since, detail: None };
             attention::unseen(&a, seen.get(&i.id).copied().max(cleared))
         })

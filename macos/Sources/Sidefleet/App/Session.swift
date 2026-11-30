@@ -124,6 +124,9 @@ final class Stores {
     private func inboxChanged(_ items: [InboxItem]) {
         lookedAtThread()
         updateBadge()
+        // Something started or stopped waiting (an approval asked for or decided): the sidebar's
+        // "Waiting on you" and the Approvals badge follow now, not on the next poll.
+        Task { await fleet.refresh() }
         post(planner.inboxChanged(items, visible: visibleThreadID))
     }
 

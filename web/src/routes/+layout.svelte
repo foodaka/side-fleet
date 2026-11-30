@@ -39,6 +39,12 @@
 
 	let { children }: LayoutProps = $props();
 	onMount(() => fleet.start());
+	// The inbox stream says the moment an approval is asked for or decided: the Approvals badge,
+	// the task list and its "Waiting on you" follow at once rather than on their next poll.
+	onMount(() => inbox.onChange(() => {
+		void control.refresh();
+		void fleet.refresh();
+	}));
 	// Pending approvals show on the sidebar and the collapsed rail.
 	onMount(() => control.use());
 	$effect(() => {

@@ -32,6 +32,13 @@ public final class ThreadStore {
     public var root: Run? { turns.first?.run }
     public var latest: Run? { turns.last?.run }
     public var live: Bool { latest?.status.isLive ?? false }
+    /// Tool calls waiting for someone's OK right now: the header says "Waiting for approval".
+    public var held: Int {
+        guard live else { return 0 }
+        return turns.reduce(0) { n, t in
+            n + t.items.filter { if case .approval(let a) = $0 { return a.status == "pending" } else { return false } }.count
+        }
+    }
     /// The message being worked on: the running one, else the latest (messages can wait behind it).
     public var current: Run? { turns.last { $0.run.status == .running }?.run ?? latest }
     public var branch: String? { turns.first { $0.branch != nil }?.branch }

@@ -181,6 +181,8 @@ export class Thread {
 	live = $derived(!!this.latest && (this.latest.status === 'queued' || this.latest.status === 'running'));
 	/** The message being worked on: the running one, else the latest (messages can wait behind it). */
 	current = $derived(this.runs.findLast((r) => r.status === 'running') ?? this.latest);
+	/** How many tool calls wait for someone's OK right now (on the running message). */
+	held = $derived(this.live ? this.turns.reduce((n, t) => n + t.items.filter((i) => i.kind === 'approval' && i.status === 'pending').length, 0) : 0);
 	branch = $derived(this.turns.find((t) => t.branch)?.branch ?? null);
 	machine = $derived(this.turns.findLast((t) => t.machine)?.machine ?? null);
 	hasSession = $derived(this.runs.some((r) => !!r.session_id));

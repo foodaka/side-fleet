@@ -107,6 +107,21 @@ final class StoreTests: XCTestCase {
         } catch {}
     }
 
+    /// A thread with a command waiting for someone's OK says so in its header, until it's answered.
+    func testAHeldCommandShowsAsWaitingForApproval() async throws {
+        let api = API(backend: DemoBackend(speed: 50))
+        let thread = ThreadStore(api: api, liveInterval: .milliseconds(1), retryAfter: .milliseconds(50))
+        await thread.load("demo-rate")
+        await eventually("the hold arrives") { thread.held == 1 }
+        let pending = thread.turns.flatMap(\.items).compactMap { if case .approval(let a) = $0, a.status == "pending" { a } else { nil } }.first
+        let item = try XCTUnwrap(pending)
+        try await thread.decide(item, approve: true)
+        await eventually("answered") { thread.held == 0 }
+        let finished = ThreadStore(api: api, liveInterval: .milliseconds(1), retryAfter: .milliseconds(50))
+        await finished.load("demo-checkout")
+        XCTAssertEqual(finished.held, 0, "nothing held in a finished task")
+    }
+
     func testFleetLoadsAndDerives() async {
         let (_, fleet, _, _) = world()
         await fleet.refresh()

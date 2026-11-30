@@ -305,7 +305,12 @@
 					{#if latest.start_at && scheduled(latest, fleet.now)}
 						<StatusPill status="queued" label="Scheduled" extra={startTime(latest.start_at, fleet.now)} />
 					{:else}
-						<StatusPill status={latest.status} extra={latest.status === 'running' ? duration(latest.started_at, null, fleet.now) : ''} />
+						{#if thread?.held}
+							<!-- A command waits for someone's OK: say so, not "Running". -->
+							<StatusPill status="queued" label="Waiting for approval" extra={thread.held > 1 ? `${thread.held} commands` : ''} />
+						{:else}
+							<StatusPill status={latest.status} extra={latest.status === 'running' ? duration(latest.started_at, null, fleet.now) : ''} />
+						{/if}
 					{/if}
 					{#if fleet.multi && root.created_by}
 						<span class="inline-flex items-center gap-1.5" title={theirs ? `Started by @${ownerLogin ?? 'a teammate'}; it runs on their machine` : 'Your task'}>

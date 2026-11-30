@@ -31,6 +31,11 @@ class Inbox {
 	byId = $derived(new Map(this.items.flatMap((i) => [[i.id, i] as const, [i.run_id, i] as const])));
 
 	#abort: AbortController | null = null;
+	#listeners: (() => void)[] = [];
+	/** Called whenever the inbox changes. */
+	onChange(f: () => void) {
+		this.#listeners.push(f);
+	}
 	#key = '';
 	#wired = false;
 
@@ -80,6 +85,9 @@ class Inbox {
 						try {
 							this.items = (JSON.parse(data) as { items: InboxItem[] }).items;
 							this.loaded = true;
+							// Something started or stopped waiting (an approval asked for or decided, a
+							// task finished): bring everything else that says so up to date now.
+							for (const f of this.#listeners) f();
 						} catch {
 							/* ignore a malformed frame */
 						}

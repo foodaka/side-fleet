@@ -663,3 +663,38 @@ async fn sign_in_links_work_once_and_expire() {
     assert!(stored.iter().all(|h| h.len() == 64));
     env.teardown().await;
 }
+
+/// While a command is held, everything that says "waiting on you" says so, and stops once
+/// it's answered: the inbox, the task in the list, and the pending count.
+#[tokio::test]
+async fn a_held_command_shows_as_waiting_until_it_is_answered() {
+    let env = TestEnv::start().await;
+    let api = Api::in_mode(&env, "balanced").await;
+    api.ok(Method::GET, "/v1/inbox", None).await;
+    let run = api.running("w").await;
+    let (_, v) = api.check("w", run, "Bash", json!({"command": "psql --version"})).await;
+    assert_eq!(v["decision"], "require_approval");
+    let approval = v["approval"]["id"].as_str().unwrap().to_string();
+
+    let inbox = api.ok(Method::GET, "/v1/inbox", None).await;
+    assert_eq!(inbox["items"][0]["reason"], "approval_needed", "{inbox}");
+    // Looking at the task (which marks it seen) doesn't hide a command that still waits.
+    api.ok(Method::POST, &format!("/v1/inbox/{run}/dismiss"), None).await;
+    let inbox = api.ok(Method::GET, "/v1/inbox", None).await;
+    assert_eq!(inbox["items"].as_array().unwrap().len(), 1, "still waiting on you: {inbox}");
+    let runs = api.ok(Method::GET, "/v1/runs", None).await;
+    let task = runs.as_array().unwrap().iter().find(|r| r["id"] == run.to_string()).unwrap();
+    assert_eq!(task["pending_approvals"], 1);
+    assert_eq!(api.ok(Method::GET, "/v1/control/mode", None).await["pending_approvals"], 1);
+    assert_eq!(api.ok(Method::GET, "/v1/approvals?status=pending", None).await["counts"]["pending"], 1);
+
+    api.ok(Method::POST, &format!("/v1/approvals/{approval}/approve"), None).await;
+    let inbox = api.ok(Method::GET, "/v1/inbox", None).await;
+    assert!(inbox["items"].as_array().unwrap().iter().all(|i| i["reason"] != "approval_needed"), "{inbox}");
+    let runs = api.ok(Method::GET, "/v1/runs", None).await;
+    let task = runs.as_array().unwrap().iter().find(|r| r["id"] == run.to_string()).unwrap();
+    assert_eq!(task["pending_approvals"], 0);
+    assert_eq!(api.ok(Method::GET, "/v1/control/mode", None).await["pending_approvals"], 0);
+    assert_eq!(api.ok(Method::GET, "/v1/approvals?status=pending", None).await["counts"]["pending"], 0);
+    env.teardown().await;
+}

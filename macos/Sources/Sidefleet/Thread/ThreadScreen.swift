@@ -208,6 +208,9 @@ private struct ThreadContent: View {
         FlowRow(spacing: 12) {
             if let start = latest.startAt, latest.isScheduled(now: fleet.now) {
                 StatusPill(status: .queued, label: "Scheduled", extra: Format.startTime(start, now: fleet.now))
+            } else if thread.held > 0 {
+                // A command waits for someone's OK: say so, not "Running".
+                StatusPill(status: .queued, label: "Waiting for approval", extra: thread.held > 1 ? "\(thread.held) commands" : "")
             } else if latest.status == .running {
                 LiveText { now in
                     StatusPill(status: .running, extra: Format.duration(start: latest.startedAt, now: now))

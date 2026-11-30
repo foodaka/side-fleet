@@ -1899,6 +1899,10 @@ async fn check_policy(
     for ev in checked.events {
         state.events.publish(ev);
     }
+    // A held command waits on someone: chat apps hear it as they do for "Ask me".
+    if let Ok(a) = serde_json::from_value::<Approval>(checked.body["approval"].clone()) {
+        crate::chat_updates::approval_requested(&state, org, &a);
+    }
     Ok(Json(checked.body))
 }
 

@@ -379,6 +379,12 @@ struct DemoControl {
         case ("GET", "activity", 2):
             var list = events
             if let a = query(q, "agent") { list = list.filter { $0["agent"]?["id"]?.string == a } }
+            if let o = query(q, "owner") {
+                list = list.filter { e in
+                    let owner = e["owner"]
+                    return o == "unassigned" ? (owner?.isNull ?? true) : owner?["id"]?.string == o || (owner?["id"]?.isNull ?? false && owner?["login"]?.string == o)
+                }
+            }
             if let t = query(q, "type") { list = list.filter { $0["type"]?.string == t } }
             if let team = query(q, "team"), !team.isEmpty { list = list.filter { $0["team"]?.string?.lowercased() == team.lowercased() } }
             var counts: [String: JSONValue] = [:]

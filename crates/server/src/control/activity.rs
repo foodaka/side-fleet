@@ -114,7 +114,8 @@ fn row_to_event(r: &PgRow) -> Event {
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct Filter {
     pub agent: Option<Uuid>,
-    pub owner: Option<Uuid>,
+    /// A member's id, the name of an owner without an account, or `unassigned`.
+    pub owner: Option<String>,
     pub team: Option<String>,
     #[serde(rename = "type")]
     pub kind: Option<String>,
@@ -128,7 +129,10 @@ pub struct Filter {
 const FROM: &str = "FROM agent_events e LEFT JOIN agents a ON a.id = e.agent_id LEFT JOIN users u ON u.id = a.owner_id";
 const WHERE: &str = "e.org_id = $1
    AND ($2::uuid IS NULL OR e.agent_id = $2)
-   AND ($3::uuid IS NULL OR a.owner_id = $3)
+   AND ($3::text IS NULL
+        OR ($3 = 'unassigned' AND a.owner_id IS NULL AND a.owner_name IS NULL)
+        OR a.owner_id::text = $3
+        OR (a.owner_id IS NULL AND a.owner_name = $3))
    AND ($4::text IS NULL OR lower(a.team) = lower($4))
    AND ($5::text IS NULL OR e.type = $5)
    AND ($6::timestamptz IS NULL OR e.at >= $6)
@@ -152,7 +156,7 @@ pub async fn list(pool: &PgPool, org: Uuid, f: &Filter) -> sqlx::Result<(Vec<Eve
     ))
     .bind(org)
     .bind(f.agent)
-    .bind(f.owner)
+    .bind(&f.owner)
     .bind(nonempty(&f.team))
     .bind(nonempty(&f.kind))
     .bind(f.since)
@@ -165,7 +169,7 @@ pub async fn list(pool: &PgPool, org: Uuid, f: &Filter) -> sqlx::Result<(Vec<Eve
     let counts = sqlx::query(&format!("SELECT e.outcome, count(*) AS n {FROM} WHERE {WHERE} GROUP BY e.outcome"))
         .bind(org)
         .bind(f.agent)
-        .bind(f.owner)
+        .bind(&f.owner)
         .bind(nonempty(&f.team))
         .bind(nonempty(&f.kind))
         .bind(f.since)

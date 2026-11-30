@@ -6,6 +6,7 @@ struct ActivityScreen: View {
     @Environment(Stores.self) private var stores
     @State private var outcome = "all"
     @State private var agent = ""
+    @State private var owner = ""
     @State private var type = ""
     @State private var range = "today"
 
@@ -23,7 +24,7 @@ struct ActivityScreen: View {
             }
             table
         }
-        .task(id: "\(stores.fleet.org?.id ?? "")|\(outcome)|\(agent)|\(type)|\(range)") {
+        .task(id: "\(stores.fleet.org?.id ?? "")|\(outcome)|\(agent)|\(owner)|\(type)|\(range)") {
             control.activityFilter = filter
             while !Task.isCancelled {
                 await control.loadActivity()
@@ -36,7 +37,8 @@ struct ActivityScreen: View {
     private var filter: ActivityFilter {
         let days: Double = range == "30d" ? 30 : range == "7d" ? 7 : 0
         let since = days == 0 ? Calendar.current.startOfDay(for: Date()) : Date().addingTimeInterval(-days * 86_400)
-        return ActivityFilter(agent: agent.isEmpty ? nil : agent, type: type.isEmpty ? nil : type, outcome: outcome == "all" ? nil : outcome, since: since)
+        return ActivityFilter(agent: agent.isEmpty ? nil : agent, owner: owner.isEmpty ? nil : owner, type: type.isEmpty ? nil : type,
+                              outcome: outcome == "all" ? nil : outcome, since: since)
     }
 
     private var filters: some View {
@@ -45,6 +47,13 @@ struct ActivityScreen: View {
                 Picker("Agent", selection: $agent) {
                     Text("All agents").tag("")
                     ForEach(control.agents ?? []) { a in Text(a.name).tag(a.id) }
+                }
+            }
+            labelled("Owner") {
+                Picker("Owner", selection: $owner) {
+                    Text("Anyone").tag("")
+                    ForEach(control.activityOwners, id: \.id) { o in Text(o.name).tag(o.id) }
+                    Text("Unassigned").tag("unassigned")
                 }
             }
             labelled("Event type") {
@@ -88,7 +97,7 @@ struct ActivityScreen: View {
     @ViewBuilder private var table: some View {
         if let page = control.activity {
             if page.events.isEmpty {
-                CPEmpty(symbol: "waveform.path.ecg", title: outcome == "all" && agent.isEmpty && type.isEmpty ? "Nothing here yet" : "Nothing matches these filters",
+                CPEmpty(symbol: "waveform.path.ecg", title: outcome == "all" && agent.isEmpty && owner.isEmpty && type.isEmpty ? "Nothing here yet" : "Nothing matches these filters",
                         detail: "Every command your agents run shows up here with what the policies decided. Run a task to see it.")
             } else {
                 ActivityRows(events: page.events).card(cornerRadius: 12)

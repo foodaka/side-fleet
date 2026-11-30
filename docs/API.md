@@ -318,7 +318,7 @@ Sidefleet does not run. `suspension` is `{at, by, reason}` while suspended.
 
 ### Activity
 
-`GET /v1/activity` lists agent events, newest first. Filters: `agent`, `owner` (user id), `team`,
+`GET /v1/activity` lists agent events, newest first. Filters: `agent`, `owner` (a member's user id, the name of an owner without an account, or `unassigned`), `team`,
 `type`, `outcome`, `since`, `until` (RFC 3339), `limit` (default 100, at most 500) and `before`
 (an event id, for the next page). The answer is `{events, counts}`; `counts` is the number of
 events per outcome under the same filters without `outcome`.

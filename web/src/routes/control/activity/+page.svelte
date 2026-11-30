@@ -85,8 +85,13 @@
 		return () => clearInterval(t);
 	});
 
-	// Filtering goes by account: an owner named by hand has none.
-	const owners = $derived([...new Map(agents.filter((a) => a.owner?.id).map((a) => [a.owner!.id!, a.owner!.login])).entries()].sort((a, b) => a[1].localeCompare(b[1])));
+	// The org's owners, from its agents and from the activity shown: a member goes by id, an
+	// owner named by hand (who has no account) by name, as the filter takes them.
+	const owners = $derived(
+		[...new Map([...agents.map((a) => a.owner), ...(events ?? []).map((e) => e.owner)].filter((o) => !!o).map((o) => [o!.id ?? o!.login, o!.login])).entries()].sort((a, b) =>
+			a[1].localeCompare(b[1])
+		)
+	);
 	const teams = $derived([...new Set(agents.map((a) => a.team).filter(Boolean))].sort());
 	const total = $derived(Object.values(counts).reduce((s, n) => s + n, 0));
 	const pills = $derived([
@@ -106,7 +111,7 @@
 	const filtering = $derived(agent !== 'all' || owner !== 'all' || team !== 'all' || type !== 'all' || outcome !== 'all' || range !== 'today');
 	const RANGES: Record<string, string> = { today: 'Today', '7d': 'Last 7 days', '30d': 'Last 30 days' };
 	const agentLabel = $derived(agent === 'all' ? 'All agents' : (agents.find((a) => a.id === agent)?.name ?? 'Agent'));
-	const ownerLabel = $derived(owner === 'all' ? 'Anyone' : (owners.find(([id]) => id === owner)?.[1] ?? 'Owner'));
+	const ownerLabel = $derived(owner === 'all' ? 'Anyone' : owner === 'unassigned' ? 'Unassigned' : (owners.find(([id]) => id === owner)?.[1] ?? 'Owner'));
 </script>
 
 <svelte:head><title>Activity · Sidefleet</title></svelte:head>
@@ -132,6 +137,7 @@
 				<Select.Content>
 					<Select.Item value="all" label="Anyone">Anyone</Select.Item>
 					{#each owners as [id, login] (id)}<Select.Item value={id} label={login}>{login}</Select.Item>{/each}
+					<Select.Item value="unassigned" label="Unassigned">Unassigned</Select.Item>
 				</Select.Content>
 			</Select.Root>
 		</div>

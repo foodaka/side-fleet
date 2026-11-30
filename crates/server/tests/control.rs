@@ -739,6 +739,17 @@ async fn an_unowned_agent_can_be_claimed_or_given_an_owner() {
     let (s, _) = api.dev(Method::PATCH, &format!("/v1/agents/{id}"), Some(json!({"owner_name": "  "}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 
+    // Activity filters by that owner, and by agents nobody owns.
+    let run = api.running("build-02").await;
+    api.check("build-02", run, "Bash", json!({"command": "ls"})).await;
+    let count = |v: &Value| v["events"].as_array().unwrap().len();
+    let riley = api.ok(Method::GET, "/v1/activity?owner=Riley", None).await;
+    assert!(count(&riley) > 0 && riley["events"].as_array().unwrap().iter().all(|e| e["owner"]["login"] == "Riley"), "{riley}");
+    let nobody = api.ok(Method::GET, "/v1/activity?owner=unassigned", None).await;
+    assert!(count(&nobody) > 0, "build-02's agent has no owner: {nobody}");
+    assert!(nobody["events"].as_array().unwrap().iter().all(|e| e["owner"].is_null()), "{nobody}");
+    assert_eq!(count(&api.ok(Method::GET, "/v1/activity?owner=Someone%20else", None).await), 0);
+
     // Both are in the audit log, and the approvals and activity name the owner.
     let audit = api.ok(Method::GET, &format!("/v1/audit?agent={id}&limit=50"), None).await;
     let assigned: Vec<&str> = audit["records"].as_array().unwrap().iter().filter(|r| r["event"] == "agent.owner_assigned").map(|r| r["detail"].as_str().unwrap()).collect();

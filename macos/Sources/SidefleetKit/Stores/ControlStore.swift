@@ -183,6 +183,16 @@ public final class ControlStore {
         }
     }
 
+    /// The Activity page's Owner filter: the org's owners, from its agents and from the activity
+    /// shown, as (what the filter sends, the name). A member goes by id; an owner named by hand,
+    /// who has no account, by name. "Unassigned" is the filter's own `unassigned`.
+    public var activityOwners: [(id: String, name: String)] {
+        let refs = (agents ?? []).compactMap(\.owner) + (activity?.events ?? []).compactMap(\.owner)
+        var seen: [String: String] = [:]
+        for r in refs { seen[r.id.isEmpty ? r.login : r.id] = r.login }
+        return seen.map { (id: $0.key, name: $0.value) }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
     /// Repos "Try an action" can check for: the machines', and those repo rules name.
     public var evaluationRepos: [String] {
         let fromMachines = fleet.workers.flatMap { $0.capabilities.repos.map(\.key) }

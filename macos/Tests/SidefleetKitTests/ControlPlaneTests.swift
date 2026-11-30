@@ -106,6 +106,27 @@ final class ControlPlaneTests: XCTestCase {
     }
 
     @MainActor
+    func testActivityFiltersByOwnerOrNoOwner() async throws {
+        let fleet = FleetStore(api: API(backend: DemoBackend(speed: 50)), toasts: ToastCenter(), defaults: UserDefaults(suiteName: "cp-\(UUID())")!)
+        let store = ControlStore(fleet: fleet)
+        await store.loadAgents()
+        await store.loadActivity()
+        XCTAssertEqual(store.activityOwners.map(\.name), ["ada", "grace", "linus"], "every owner, not just Anyone")
+        store.activityFilter.owner = "u-grace"
+        await store.loadActivity()
+        let grace = try XCTUnwrap(store.activity?.events)
+        XCTAssertFalse(grace.isEmpty)
+        XCTAssertTrue(grace.allSatisfy { $0.owner?.login == "grace" })
+        // Someone named by hand goes by name.
+        await store.assignOwner("ag-mac-codex", to: "Riley")
+        await store.loadAgents()
+        XCTAssertTrue(store.activityOwners.contains { $0.id == "Riley" && $0.name == "Riley" })
+        store.activityFilter.owner = "unassigned"
+        await store.loadActivity()
+        XCTAssertTrue(store.activity?.events.allSatisfy { $0.owner == nil } ?? false)
+    }
+
+    @MainActor
     func testAnOwnerIsAMemberOrANameAndTheChangeIsAudited() async throws {
         let fleet = FleetStore(api: API(backend: DemoBackend(speed: 50)), toasts: ToastCenter(), defaults: UserDefaults(suiteName: "cp-\(UUID())")!)
         await fleet.refresh()

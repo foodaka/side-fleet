@@ -524,7 +524,9 @@ pseudo-terminal and relays it: the link it prints, a code to type on the sign-in
 when the CLI asks for one, the code the sign-in page shows, pasted on the page and typed in by the
 worker. Sidefleet never reads or writes the agent's credential files. The link and the code are
 kept in memory only, shown only to the person who started the sign-in, never logged, and dropped as
-soon as it ends. opencode can't be signed in from the page (its sign-in asks for a provider first).
+soon as it ends. If the agent turns out to be signed in already, the worker says so and runs no
+sign-in: starting one can drop the login an agent has (Codex's does). opencode can't be signed in
+from the page (its sign-in asks for a provider first).
 
 | Method | Path | |
 |---|---|---|

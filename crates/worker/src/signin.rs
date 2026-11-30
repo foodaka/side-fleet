@@ -119,10 +119,11 @@ pub fn strip_ansi(s: &str) -> String {
     re.replace_all(s, "").replace('\r', "\n")
 }
 
-/// The first https link in `text`.
+/// The first https link in `text`, once it is complete: something must follow it, since a
+/// long link can arrive split across two reads of the terminal.
 pub fn find_link(text: &str) -> Option<String> {
     let re = regex::Regex::new(r#"https://[^\s"'<>`]+"#).expect("valid regex");
-    re.find(text).map(|m| m.as_str().trim_end_matches(['.', ',', ')']).to_string())
+    re.find(text).filter(|m| m.end() < text.len()).map(|m| m.as_str().trim_end_matches(['.', ',', ')']).to_string())
 }
 
 /// A one-time code to type on the sign-in page (device sign-in), like `ABCD-12345`.
@@ -147,7 +148,9 @@ pub async fn run(client: ControlClient, job: SignInJob, bin: String, caps: std::
         user_code,
         message,
     };
-    let result = sign_in(&client, &job, &bin).await;
+    // Already signed in (signed in on the machine meanwhile, or a mark that was wrong): say so
+    // and run nothing. Starting a sign-in can drop the login an agent has (Codex's does).
+    let result = if signed_in(job.agent, &bin).await { Ok(()) } else { sign_in(&client, &job, &bin).await };
     let ok = match &result {
         Ok(()) => signed_in(job.agent, &bin).await,
         Err(_) => false,
@@ -167,13 +170,9 @@ pub async fn run(client: ControlClient, job: SignInJob, bin: String, caps: std::
     ok
 }
 
-/// Run the sign-in command in a pseudo-terminal until it exits. Err says what went wrong,
-/// for the person; never the CLI's output, which may hold the code.
-async fn sign_in(client: &ControlClient, job: &SignInJob, bin: &str) -> Result<(), String> {
-    let name = job.agent.display_name();
-    let Some(args) = sign_in_args(job.agent) else {
-        return Err(format!("{name} can't be signed in from the page. Run `{}` on this machine.", job.agent.sign_in_command()));
-    };
+/// Start `agent`'s sign-in in a pseudo-terminal: the process, what it prints, and a way to
+/// type into it.
+fn open_sign_in(agent: Agent, bin: &str, args: &[&str]) -> Result<(tokio::process::Child, mpsc::Receiver<String>, std::fs::File), String> {
     // Wide, so the link isn't wrapped across lines.
     let size = nix::pty::Winsize { ws_row: 50, ws_col: 1000, ws_xpixel: 0, ws_ypixel: 0 };
     let pty = nix::pty::openpty(Some(&size), None).map_err(|e| format!("Could not open a terminal for the sign-in: {e}"))?;
@@ -181,11 +180,10 @@ async fn sign_in(client: &ControlClient, job: &SignInJob, bin: &str) -> Result<(
     let fd = |f: &OwnedFd| f.try_clone().map(Stdio::from).map_err(|e| format!("Could not set up the sign-in: {e}"));
     let mut cmd = crate::detect::agent_command(bin);
     cmd.args(args).stdin(fd(&slave)?).stdout(fd(&slave)?).stderr(fd(&slave)?).process_group(0).kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| format!("Could not start `{}`: {e}", job.agent.sign_in_command()))?;
+    let child = cmd.spawn().map_err(|e| format!("Could not start `{}`: {e}", agent.sign_in_command()))?;
     drop(slave);
-
     // The terminal's output, read on a thread (the file is blocking).
-    let (tx, mut rx) = mpsc::channel::<String>(64);
+    let (tx, rx) = mpsc::channel::<String>(64);
     let mut reader = std::fs::File::from(master.try_clone().map_err(|e| e.to_string())?);
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
@@ -195,16 +193,57 @@ async fn sign_in(client: &ControlClient, job: &SignInJob, bin: &str) -> Result<(
             }
         }
     });
-    let mut writer = std::fs::File::from(master);
+    Ok((child, rx, std::fs::File::from(master)))
+}
+
+/// What the start of a real sign-in shows the relay, for checking against the real CLIs.
+/// Stops it before anything is signed in: it never types a code.
+#[derive(Debug, Default)]
+pub struct Probe {
+    pub link: Option<String>,
+    pub asks_for_code: bool,
+    pub user_code: Option<String>,
+}
+
+pub async fn probe(agent: Agent, bin: &str, wait: Duration) -> Result<Probe, String> {
+    let args = sign_in_args(agent).ok_or("no sign-in from the page for this agent")?;
+    let (mut child, mut rx, _writer) = open_sign_in(agent, bin, args)?;
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut seen = String::new();
+    let mut p = Probe::default();
+    while let Ok(Some(chunk)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+        seen.push_str(&strip_ansi(&chunk));
+        p.link = p.link.or_else(|| find_link(&seen));
+        p.user_code = p.user_code.or_else(|| find_user_code(&seen));
+        p.asks_for_code |= asks_for_code(&seen);
+        if p.link.is_some() && (p.asks_for_code || p.user_code.is_some()) {
+            break;
+        }
+    }
+    let _ = child.kill().await;
+    Ok(p)
+}
+
+/// Run the sign-in command in a pseudo-terminal until it exits. Err says what went wrong,
+/// for the person; never the CLI's output, which may hold the code.
+async fn sign_in(client: &ControlClient, job: &SignInJob, bin: &str) -> Result<(), String> {
+    let name = job.agent.display_name();
+    let Some(args) = sign_in_args(job.agent) else {
+        return Err(format!("{name} can't be signed in from the page. Run `{}` on this machine.", job.agent.sign_in_command()));
+    };
+    let (mut child, mut rx, mut writer) = open_sign_in(job.agent, bin, args)?;
 
     let deadline = tokio::time::Instant::now() + SIGN_IN_LIMIT;
     let mut seen = String::new();
-    let (mut link_sent, mut code_asked) = (false, false);
+    let (mut link_sent, mut code_asked, mut output_done) = (false, false, false);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
-            chunk = rx.recv() => {
-                let Some(chunk) = chunk else { continue };
+            chunk = rx.recv(), if !output_done => {
+                let Some(chunk) = chunk else {
+                    output_done = true;
+                    continue;
+                };
                 seen.push_str(&strip_ansi(&chunk));
                 if seen.len() > 64 * 1024 {
                     seen.drain(..seen.len() - 32 * 1024);
@@ -278,6 +317,9 @@ mod tests {
         let out = "\x1b[1mOpening browser…\x1b[0m\r\nIf it didn't open, visit: \x1b]8;;https://example.com/oauth?x=1\x07https://example.com/oauth?x=1\x1b]8;;\x07\r\nPaste code here if prompted > ";
         let clean = strip_ansi(out);
         assert_eq!(find_link(&clean).as_deref(), Some("https://example.com/oauth?x=1"));
+        // A link still arriving isn't taken yet.
+        assert_eq!(find_link("visit: https://example.com/oauth?client=abc"), None);
+        assert_eq!(find_link("visit: https://example.com/oauth?client=abc\n").as_deref(), Some("https://example.com/oauth?client=abc"));
         assert!(asks_for_code(&clean));
         assert_eq!(find_user_code("Enter this one-time code: WXYZ-12345 at https://x.example/device"), Some("WXYZ-12345".into()));
         assert!(!asks_for_code("Signing in…"));
@@ -292,5 +334,30 @@ mod tests {
         assert!(caps.is_signed_out(Agent::Claude));
         assert!(clear(&mut caps, Agent::Claude));
         assert!(!clear(&mut caps, Agent::Claude));
+    }
+
+    /// Against the real CLIs on this machine, up to the link and the code prompt, then stopped
+    /// before anything is typed. Claude Code keeps its login meanwhile; Codex's sign-in drops
+    /// the login it has as it starts, so Codex is only looked at where it is signed out.
+    /// Run by hand with `--ignored` where they're installed.
+    #[tokio::test]
+    #[ignore]
+    async fn the_real_sign_ins_print_what_the_relay_reads() {
+        let claude = probe(Agent::Claude, "claude", Duration::from_secs(20)).await.unwrap();
+        let link = claude.link.expect("Claude Code printed a sign-in link");
+        assert!(link.starts_with("https://claude.ai/oauth/authorize?") || link.starts_with("https://console.anthropic.com/"), "{}", link.split('?').next().unwrap());
+        // The whole link: Claude Code prints it twice (plain, and as a terminal hyperlink), and
+        // the relay must not take a piece of it.
+        assert!(link.len() > "https://claude.ai/oauth/authorize?".len() + 20, "{} chars", link.len());
+        assert!(claude.asks_for_code, "Claude Code asks for the code");
+        // Starting Codex's sign-in drops the login it has, so only look where it is signed out
+        // already (as it is whenever the page offers a sign-in).
+        if !signed_in(Agent::Codex, "codex").await {
+            let codex = probe(Agent::Codex, "codex", Duration::from_secs(20)).await.unwrap();
+            let link = codex.link.expect("Codex printed a sign-in link");
+            eprintln!("codex link: {}", link.split('?').next().unwrap());
+            assert!(link.starts_with("https://"), "{}", link.split('?').next().unwrap());
+            assert!(codex.user_code.is_some(), "Codex shows a code to type on the sign-in page");
+        }
     }
 }

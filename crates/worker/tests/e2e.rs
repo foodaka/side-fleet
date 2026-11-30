@@ -1125,6 +1125,11 @@ if [ "$1 $2" = "auth login" ]; then
   echo "Invalid code."; exit 1
 fi
 if [ -f "$M" ]; then exec '{real}' "$@"; fi
+case " $* " in
+  *" --output-format json "*)
+    printf '%s\n' '{{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: OAuth session expired and could not be refreshed"}}'
+    exit 1;;
+esac
 printf '%s\n' '{{"type":"system","subtype":"init","model":"m","session_id":"s","tools":[],"cwd":"/"}}'
 printf '%s\n' '{{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: OAuth session expired and could not be refreshed","session_id":"s"}}'
 exit 1
@@ -1239,6 +1244,38 @@ async fn signing_in_from_the_page_relays_the_link_and_the_code() {
     assert!(done["link"].is_null(), "the link is dropped once it's over");
     assert!(dir.path().join("signed-in").exists());
     wait_for(&http, &env, &format!("/v1/runs/{id}"), "the task to run", |r| r["status"] == "succeeded").await;
+    worker.abort();
+    env.teardown().await;
+}
+
+/// Signed out from the start: the machine says so in the bell before any task runs into it,
+/// and the item can be dismissed.
+#[tokio::test]
+async fn an_agent_signed_out_at_start_up_shows_in_the_bell() {
+    let env = TestEnv::start().await;
+    let http = Client::new();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("demo")).unwrap();
+    git_init(&dir.path().join("demo"));
+    // Look at the inbox once first, so what comes next is new to us.
+    dev_json(&http, &env, reqwest::Method::GET, "/v1/inbox", None).await;
+    let cfg = WorkerConfig {
+        claude_bin: signed_out_claude(dir.path()),
+        check_sign_in: true,
+        approval_exe: None,
+        ..machine(&env, "studio", dir.path(), Duration::from_millis(500))
+    };
+    let worker = tokio::spawn(run_worker(cfg));
+    let inbox = wait_for(&http, &env, "/v1/inbox", "the machine's bell item", |v| v["items"].as_array().is_some_and(|i| !i.is_empty())).await;
+    let item = &inbox["items"][0];
+    assert_eq!(item["kind"], "machine");
+    assert_eq!(item["reason"], "signed_out");
+    assert_eq!(item["title"], "Claude Code on studio is signed out");
+    assert_eq!(item["sign_in"]["worker_id"], "studio");
+    let id = item["id"].as_str().unwrap().to_string();
+    dev_json(&http, &env, reqwest::Method::POST, &format!("/v1/inbox/{id}/dismiss"), None).await;
+    let after = dev_json(&http, &env, reqwest::Method::GET, "/v1/inbox", None).await;
+    assert_eq!(after["items"], json!([]), "dismissed");
     worker.abort();
     env.teardown().await;
 }

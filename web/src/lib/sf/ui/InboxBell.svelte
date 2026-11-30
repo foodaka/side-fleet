@@ -27,10 +27,11 @@
 		denied: 'Notifications are blocked for this site in the browser’s settings.'
 	};
 
-	function openTask(id: string) {
+	function openTask(id: string, kind?: string) {
 		open = false;
 		void inbox.dismiss(id);
-		void goto('#/runs/' + id);
+		// A machine's item opens Machines, where its banner is.
+		void goto(kind === 'machine' ? '#/machines' : '#/runs/' + id);
 	}
 
 	function openMachines() {
@@ -105,7 +106,7 @@
 				</DropdownMenu.Item>
 			{/if}
 			{#each inbox.items as i (i.id)}
-				<DropdownMenu.Item class="flex items-start gap-2.5 px-2 py-2" onclick={() => openTask(i.id)}>
+				<DropdownMenu.Item class="flex items-start gap-2.5 px-2 py-2" onclick={() => openTask(i.id, i.kind)}>
 					<span class="mt-[5px] size-2 shrink-0 rounded-full {reasonTone(i.reason)}" aria-hidden="true"></span>
 					<span class="flex min-w-0 flex-1 flex-col gap-0.5">
 						<span class="truncate text-[13px] text-foreground">{i.title}</span>

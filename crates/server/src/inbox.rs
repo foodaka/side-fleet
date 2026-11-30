@@ -81,6 +81,9 @@ pub struct InboxItem {
     /// Waiting on a signed-out agent: `{worker_id, machine, agent}`, for a Sign in button.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<serde_json::Value>,
+    /// `machine` for an item about a machine rather than a task (its `id` is not a run).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
 }
 
 impl InboxItem {
@@ -254,12 +257,98 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
                 owner: r.get("created_by"),
                 snoozed: r.get::<Option<DateTime<Utc>>, _>("snoozed_until").zip(r.get::<Option<DateTime<Utc>>, _>("snoozed_at")),
                 sign_in,
+                kind: None,
             });
+        }
+    }
+    // A machine's agent that is signed out with no task waiting on it yet.
+    if root.is_none() {
+        for m in machine_items(pool, org).await? {
+            let covered = out.iter().any(|i| i.sign_in.as_ref().is_some_and(|s| s["worker_id"] == m.sign_in.as_ref().unwrap()["worker_id"] && s["agent"] == m.sign_in.as_ref().unwrap()["agent"]));
+            if !covered {
+                out.push(m);
+            }
         }
     }
     // An agent blocked on a tool call comes before everything else, then newest first.
     out.sort_by_key(|i| std::cmp::Reverse((i.reason == Reason::ApprovalNeeded, i.since)));
     Ok(out)
+}
+
+/// The id of the inbox item for `agent` signed out on machine `worker` (stable, so it can be
+/// dismissed and pushed once).
+pub fn machine_item_id(org: Uuid, worker: &str, agent: &str) -> Uuid {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(format!("signed-out:{org}:{worker}:{agent}").as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&d[..16]);
+    uuid::Builder::from_random_bytes(b).into_uuid()
+}
+
+/// Online machines' signed-out agents, as inbox items for their owners (everyone, on a
+/// machine nobody owns).
+async fn machine_items(pool: &PgPool, org: Uuid) -> sqlx::Result<Vec<InboxItem>> {
+    let rows = sqlx::query(
+        "SELECT w.id, w.display_name, w.owner_id, e->>'agent' AS agent, e->>'since' AS since
+           FROM workers w, jsonb_array_elements(COALESCE(w.capabilities->'signed_out', '[]'::jsonb)) e
+          WHERE w.org_id = $1 AND w.last_heartbeat_at > now() - interval '45 seconds'",
+    )
+    .bind(org)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            let agent = sidefleet_core::Agent::parse(r.get::<Option<&str>, _>("agent")?)?;
+            let worker: String = r.get("id");
+            let machine: String = r.get("display_name");
+            let since = r
+                .get::<Option<String>, _>("since")
+                .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                .map(|t| t.with_timezone(&Utc))
+                .unwrap_or_else(Utc::now);
+            let id = machine_item_id(org, &worker, agent.as_str());
+            Some(InboxItem {
+                id,
+                run_id: id,
+                title: format!("{} on {machine} is signed out", agent.display_name()),
+                repo: String::new(),
+                agent: agent.as_str().to_string(),
+                reason: Reason::SignedOut,
+                label: Reason::SignedOut.label(),
+                detail: Some(format!(
+                    "{} on {machine} is signed out. Run `{}` on {machine}, then it picks tasks up again.",
+                    agent.display_name(),
+                    agent.sign_in_command()
+                )),
+                since,
+                owner: r.get("owner_id"),
+                snoozed: None,
+                sign_in: Some(json!({"worker_id": worker, "machine": machine, "agent": agent.as_str()})),
+                kind: Some("machine"),
+            })
+        })
+        .collect())
+}
+
+/// A machine's signed-out agents may have changed: refresh the org's pages, and push a newly
+/// signed-out one to whoever it waits on, once.
+pub async fn machines_changed(state: &AppState, org: Uuid) -> sqlx::Result<()> {
+    state.inbox.signal(org);
+    let Some(vapid) = state.config.vapid.clone() else { return Ok(()) };
+    for m in machine_items(&state.pool, org).await? {
+        if Utc::now() - m.since > chrono::Duration::seconds(PUSH_FRESH_SECS) || !state.inbox.mark_pushed(m.id, (m.reason, m.since)) {
+            continue;
+        }
+        let subs = push::recipients_for(&state.pool, org, m.owner, m.id, m.since).await?;
+        let body = push::payload_to(m.id, &m.title, m.reason, "/#/machines");
+        for sub in subs {
+            if let push::Delivery::Gone = push::send(&state.inbox.inner.http, &vapid, &sub, &body).await {
+                let _ = push::forget_endpoint(&state.pool, &sub.endpoint).await;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Give a viewer new to this org an empty inbox: what waited before they arrived is not theirs.
@@ -286,7 +375,10 @@ async fn list_and_next_wake(pool: &PgPool, org: Uuid, viewer: Uuid) -> sqlx::Res
         return Ok((Vec::new(), next_wake));
     }
     let ids: Vec<Uuid> = all.iter().map(|i| i.id).collect();
-    let seen: HashMap<Uuid, DateTime<Utc>> = sqlx::query("SELECT root_id, seen_at FROM inbox_seen WHERE viewer_id = $1 AND root_id = ANY($2)")
+    let seen: HashMap<Uuid, DateTime<Utc>> = sqlx::query(
+        "SELECT root_id, seen_at FROM inbox_seen WHERE viewer_id = $1 AND root_id = ANY($2)
+         UNION ALL SELECT item_id, seen_at FROM inbox_seen_items WHERE viewer_id = $1 AND item_id = ANY($2)",
+    )
         .bind(viewer)
         .bind(&ids)
         .fetch_all(pool)
@@ -325,7 +417,23 @@ pub async fn dismiss(pool: &PgPool, org: Uuid, viewer: Uuid, id: Uuid) -> sqlx::
     .bind(org)
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|r| r.get("root_id")))
+    if let Some(r) = row {
+        return Ok(Some(r.get("root_id")));
+    }
+    // Not a task: a machine's item.
+    if !machine_items(pool, org).await?.iter().any(|m| m.id == id) {
+        return Ok(None);
+    }
+    sqlx::query(
+        "INSERT INTO inbox_seen_items (viewer_id, org_id, item_id, seen_at) VALUES ($1, $2, $3, now())
+         ON CONFLICT (viewer_id, item_id) DO UPDATE SET seen_at = EXCLUDED.seen_at",
+    )
+    .bind(viewer)
+    .bind(org)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(Some(id))
 }
 
 pub async fn dismiss_all(pool: &PgPool, org: Uuid, viewer: Uuid) -> sqlx::Result<()> {

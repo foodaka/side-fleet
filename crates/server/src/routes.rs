@@ -1477,6 +1477,12 @@ async fn register_worker(
     tracing::info!(worker = %w.id, org = %auth.org, also_in = serves, repos = w.capabilities.repos.len(), "worker registered");
     // Its agents join the inventory of each org it serves.
     crate::control::agents::discover_machine(&state.pool, &auth.orgs, &req.id, &req.capabilities).await?;
+    // An agent signed out from the start: the bell says so before any task runs into it.
+    if !req.capabilities.signed_out.is_empty() {
+        for org in &auth.orgs {
+            crate::inbox::machines_changed(&state, *org).await?;
+        }
+    }
     for org in &auth.orgs {
         for ev in db::reconcile_worker_runs(&state.pool, *org, &req.id, &req.active_runs).await? {
             tracing::warn!(run_id = %ev.run_id, worker = %req.id, "run lost by worker restart; marked finished");
@@ -1491,7 +1497,18 @@ async fn heartbeat(
     Extension(auth): Extension<WorkerAuth>,
     Json(req): Json<HeartbeatRequest>,
 ) -> Result<Json<HeartbeatResponse>, ApiError> {
+    // Whether its signed-out agents change with this beat (a recheck found one signed in).
+    let before = db::signed_out_agents(&state.pool, auth.org, &req.id).await?;
     if db::heartbeat(&state.pool, auth.org, &req.id, &auth.token_hash, &req.capabilities).await? {
+        let mut now: Vec<String> = req.capabilities.signed_out.iter().map(|s| s.agent.as_str().to_string()).collect();
+        let mut was = before;
+        now.sort();
+        was.sort();
+        if now != was {
+            for org in &auth.orgs {
+                crate::inbox::machines_changed(&state, *org).await?;
+            }
+        }
         // Its owner's other orgs see it too (and pick it up in an org they've just joined).
         db::sync_worker(&state.pool, auth.org, &auth.orgs, &req.id, &auth.token_hash, false).await?;
         for org in &auth.orgs {

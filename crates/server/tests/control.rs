@@ -893,3 +893,36 @@ async fn with_a_short_approval_timeout_a_held_call_expires_everywhere() {
     assert_eq!(api.ok(Method::GET, "/v1/inbox", None).await["items"], json!([]));
     env.teardown().await;
 }
+
+#[tokio::test]
+async fn a_task_waiting_for_a_full_machine_says_which_task_holds_the_slot() {
+    let env = TestEnv::start().await;
+    let api = Api::in_mode(&env, "balanced").await;
+    let held_run = api.running("w").await;
+    let (_, held) = api.check("w", held_run, "Bash", json!({"command": "psql --version"})).await;
+    assert_eq!(held["decision"], "require_approval");
+    // The machine has one slot, and that task holds it while it waits for approval.
+    let (s, nothing) = api.worker(Method::POST, "/v1/worker/claim", Some(json!({"worker_id": "w", "repos": ["acme/api"], "busy_repos": [], "agents": ["claude"], "slots": {"parallel": 1, "active": 1}}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{nothing}");
+    let next = api.ok(Method::POST, "/v1/runs", Some(json!({"task": "List the files", "model": "claude-sonnet-5-5", "repo": "acme/api"}))).await;
+    let runs = api.ok(Method::GET, "/v1/runs", None).await;
+    let queued = runs.as_array().unwrap().iter().find(|r| r["id"] == next["id"]).unwrap();
+    let b = &queued["blocked"];
+    assert_eq!(b["reason"], "busy", "{queued}");
+    assert_eq!((b["machine"].as_str(), b["busy"].as_i64(), b["slots"].as_i64()), (Some("w"), Some(1), Some(1)));
+    assert_eq!(b["holders"][0]["task_id"], held_run.to_string());
+    assert_eq!(b["holders"][0]["title"], "Split invoice lines");
+    assert_eq!(b["holders"][0]["waiting_on_you"], true);
+    // The held one itself isn't blocked: it's running.
+    let mine = runs.as_array().unwrap().iter().find(|r| r["id"] == held_run.to_string()).unwrap();
+    assert!(mine["blocked"].is_null());
+
+    // A free slot: the task can start, and says nothing more.
+    api.ok(Method::POST, &format!("/v1/approvals/{}/approve", held["approval"]["id"].as_str().unwrap()), None).await;
+    let (s, _) = api.worker(Method::POST, "/v1/worker/claim", Some(json!({"worker_id": "w", "repos": ["acme/api"], "busy_repos": [], "agents": ["claude"], "slots": {"parallel": 2, "active": 1}}))).await;
+    assert_eq!(s, StatusCode::OK, "it takes the queued task");
+    let runs = api.ok(Method::GET, "/v1/runs", None).await;
+    let started = runs.as_array().unwrap().iter().find(|r| r["id"] == next["id"]).unwrap();
+    assert!(started["blocked"].is_null(), "{started}");
+    env.teardown().await;
+}

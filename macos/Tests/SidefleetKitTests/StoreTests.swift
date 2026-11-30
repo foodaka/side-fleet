@@ -472,6 +472,30 @@ final class StoreTests: XCTestCase {
         inbox.disconnect()
     }
 
+    func testAQueuedTaskSaysWhichTaskHoldsTheSlot() throws {
+        func summary(_ blocked: JSONValue) throws -> RunSummary {
+            try JSONDecoder().decode(RunSummary.self, from: JSONEncoder().encode([
+                "id": "t2", "task": "List the files", "repo": "github.com/qa/demo-app", "status": "queued", "agent": "claude", "model": "",
+                "created_at": "2026-11-30T12:00:00Z", "thread_status": "queued", "blocked": blocked,
+            ] as JSONValue))
+        }
+        let s = try summary(["reason": "busy", "machine": "studio", "worker_id": "studio", "busy": 1, "slots": 1, "machines": 1,
+                             "holders": [["task_id": "t1", "title": "Check the database version", "waiting_on_you": true]]])
+        XCTAssertNil(s.blocked, "busy isn't a suspension")
+        let b = try XCTUnwrap(s.busy)
+        XCTAssertEqual(b.short, "Waiting for a free slot on studio")
+        XCTAssertEqual(b.note, "Waiting for a free slot on studio: 1 of 1 busy (a task waiting for your approval).")
+        XCTAssertEqual(b.holders.first?.taskID, "t1")
+        var two = b
+        two.slots = 2
+        two.busy = 2
+        two.holders.append(.init(taskID: "t3", title: "Update the docs", waitingOnYou: false))
+        XCTAssertEqual(two.note, "Waiting for a free slot on studio: 2 of 2 busy (1 running task and 1 waiting for your approval).")
+        let suspended = try summary(["reason": "agent_suspended", "agent": "codex", "machine": "studio", "worker_id": "studio", "agent_id": "ag-1"])
+        XCTAssertNil(suspended.busy)
+        XCTAssertEqual(suspended.blocked?.agent, .codex)
+    }
+
     func testAnExpiredApprovalReadsAsSuch() throws {
         let item = try JSONDecoder().decode(InboxItem.self, from: JSONEncoder().encode([
             "id": "t1", "title": "Check the database version", "reason": "approval_expired", "label": "Approval expired: it went on without it",

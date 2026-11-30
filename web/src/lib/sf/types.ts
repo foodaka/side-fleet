@@ -133,8 +133,21 @@ export interface RunSummary extends Run {
 	latest_effort: string | null;
 	/** The last machine to take a message of the thread. */
 	latest_worker_id: string | null;
-	/** Why a queued thread can't start: every machine that could run it has the agent suspended. */
-	blocked?: SuspendedBlock | null;
+	/** Why a queued thread can't start now: its agent is suspended, or the machines that could run it are full. */
+	blocked?: SuspendedBlock | BusyBlock | null;
+}
+
+/** Every machine that could run a queued task has all its task slots taken. */
+export interface BusyBlock {
+	reason: 'busy';
+	machine: string;
+	worker_id: string;
+	busy: number;
+	slots: number;
+	/** How many machines could run it (all full); `machine` is the first. */
+	machines: number;
+	/** The tasks taking that machine's slots, those waiting for your approval first. */
+	holders: { task_id: string; title: string; waiting_on_you: boolean }[];
 }
 
 export interface SuspendedBlock {

@@ -49,3 +49,28 @@ struct SuspendedRow: View {
         .padding(.vertical, 4)
     }
 }
+
+/// In a task's thread: it waits because every slot on the machine that would run it is taken.
+/// Which tasks hold them, and a link to one that waits for your approval.
+struct BusyRow: View {
+    var block: BusyBlock
+    @Environment(Stores.self) private var stores
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "hourglass").font(.system(size: 12))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(block.note + " It starts when a slot frees up.").fixedSize(horizontal: false, vertical: true)
+                ForEach(block.holders.filter(\.waitingOnYou)) { h in
+                    HStack(spacing: 4) {
+                        Button("Answer “\(h.title)”") { stores.open(h.taskID) }.buttonStyle(LinkButtonStyle())
+                        Text("to free its slot.")
+                    }
+                }
+            }
+        }
+        .font(SF.font(12))
+        .foregroundStyle(SF.muted)
+        .padding(.bottom, 6)
+    }
+}

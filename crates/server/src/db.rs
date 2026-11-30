@@ -1199,36 +1199,77 @@ pub async fn get_run(pool: &PgPool, org: Uuid, id: Uuid) -> sqlx::Result<Option<
     Ok(row.as_ref().map(row_to_run))
 }
 
-/// Why a queued thread waits when the reason is a suspension: every online machine that could
-/// run its waiting message has that agent suspended. None when one could take it (it waits
-/// its turn), or when no machine could at all (the page already says so).
-pub async fn suspended_block(pool: &PgPool, root: Uuid) -> sqlx::Result<Option<Value>> {
+/// Why a queued thread waits, when a machine could run it but won't now: every online machine
+/// that could run its waiting message has that agent suspended (`agent_suspended`), or has all
+/// its task slots taken (`busy`, with the tasks holding them). None when one could take it now
+/// (it waits its turn), or when no machine could at all (the page already says so).
+pub async fn queue_block(pool: &PgPool, root: Uuid) -> sqlx::Result<Option<Value>> {
     let rows = sqlx::query(&format!(
-        "SELECT w.id AS worker_id, w.display_name, a.id AS agent_id, a.name AS agent_name, a.suspended_at, a.suspended_by, a.suspend_reason, r.agent
+        "SELECT w.id AS worker_id, w.display_name, w.slots_parallel, w.slots_active,
+                a.id AS agent_id, a.name AS agent_name, a.suspended_at, a.suspended_by, a.suspend_reason, r.agent
            FROM runs r
            JOIN workers w ON {CAN_RUN}
            LEFT JOIN agents a ON a.org_id = w.org_id AND a.worker_id = w.id AND a.kind = r.agent AND a.source = 'discovered'
-          WHERE r.id = (SELECT q.id FROM runs q WHERE (q.id = $1 OR q.parent_id = $1) AND q.status = 'queued' ORDER BY q.created_at LIMIT 1)
+          WHERE r.id = (SELECT q.id FROM runs q WHERE (q.id = $1 OR q.parent_id = $1) AND q.status = 'queued' AND (q.start_at IS NULL OR q.start_at <= now())
+                         ORDER BY q.created_at LIMIT 1)
           ORDER BY w.id"
     ))
     .bind(root)
     .fetch_all(pool)
     .await?;
-    if rows.is_empty() || rows.iter().any(|r| r.get::<Option<DateTime<Utc>>, _>("suspended_at").is_none()) {
+    if rows.is_empty() {
         return Ok(None);
     }
-    let r = &rows[0];
-    let agent = Agent::parse(r.get::<&str, _>("agent")).unwrap_or(Agent::Claude);
+    let suspended = |r: &sqlx::postgres::PgRow| r.get::<Option<DateTime<Utc>>, _>("suspended_at").is_some();
+    if rows.iter().all(suspended) {
+        let r = &rows[0];
+        let agent = Agent::parse(r.get::<&str, _>("agent")).unwrap_or(Agent::Claude);
+        return Ok(Some(json!({
+            "reason": "agent_suspended",
+            "agent_id": r.get::<Option<Uuid>, _>("agent_id"),
+            "agent": agent.as_str(),
+            "agent_name": r.get::<Option<String>, _>("agent_name"),
+            "machine": r.get::<String, _>("display_name"),
+            "worker_id": r.get::<String, _>("worker_id"),
+            "by": r.get::<Option<String>, _>("suspended_by"),
+            "why": r.get::<Option<String>, _>("suspend_reason"),
+            "at": r.get::<Option<DateTime<Utc>>, _>("suspended_at"),
+        })));
+    }
+    // Every machine that could take it is full (one that doesn't report its slots never is).
+    let full = |r: &&sqlx::postgres::PgRow| {
+        let (p, a) = (r.get::<Option<i32>, _>("slots_parallel"), r.get::<Option<i32>, _>("slots_active"));
+        matches!((p, a), (Some(p), Some(a)) if p > 0 && a >= p)
+    };
+    let open: Vec<_> = rows.iter().filter(|r| !suspended(r)).collect();
+    if !open.iter().all(full) {
+        return Ok(None);
+    }
+    let r = open[0];
+    let worker: String = r.get("worker_id");
+    let holders = sqlx::query(
+        "SELECT COALESCE(l.parent_id, l.id) AS task_id, COALESCE(root.task, l.task) AS title,
+                EXISTS (SELECT 1 FROM approvals p WHERE p.run_id = l.id AND p.status = 'pending' AND p.expires_at > now()) AS waiting_on_you
+           FROM runs l LEFT JOIN runs root ON root.id = l.parent_id
+          WHERE l.worker_id = $1 AND l.status = 'running' AND l.org_id = (SELECT org_id FROM runs WHERE id = $2)
+          ORDER BY waiting_on_you DESC, l.started_at",
+    )
+    .bind(&worker)
+    .bind(root)
+    .fetch_all(pool)
+    .await?;
     Ok(Some(json!({
-        "reason": "agent_suspended",
-        "agent_id": r.get::<Option<Uuid>, _>("agent_id"),
-        "agent": agent.as_str(),
-        "agent_name": r.get::<Option<String>, _>("agent_name"),
+        "reason": "busy",
         "machine": r.get::<String, _>("display_name"),
-        "worker_id": r.get::<String, _>("worker_id"),
-        "by": r.get::<Option<String>, _>("suspended_by"),
-        "why": r.get::<Option<String>, _>("suspend_reason"),
-        "at": r.get::<Option<DateTime<Utc>>, _>("suspended_at"),
+        "worker_id": worker,
+        "busy": r.get::<Option<i32>, _>("slots_active"),
+        "slots": r.get::<Option<i32>, _>("slots_parallel"),
+        "machines": open.len(),
+        "holders": holders.iter().map(|h| json!({
+            "task_id": h.get::<Uuid, _>("task_id"),
+            "title": h.get::<String, _>("title").lines().next().unwrap_or_default().chars().take(120).collect::<String>(),
+            "waiting_on_you": h.get::<bool, _>("waiting_on_you"),
+        })).collect::<Vec<_>>(),
     })))
 }
 
@@ -1284,7 +1325,7 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
         .collect();
     // A queued thread only a suspended agent could run says so.
     for s in out.iter_mut().filter(|s| s.thread_status == RunStatus::Queued) {
-        s.blocked = suspended_block(pool, s.run.id).await?;
+        s.blocked = queue_block(pool, s.run.id).await?;
     }
     Ok(out)
 }

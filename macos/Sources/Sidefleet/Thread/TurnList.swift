@@ -267,6 +267,8 @@ private struct TurnRows: View {
             .font(SF.font(12))
             .foregroundStyle(SF.muted)
             .padding(.bottom, 8)
+        } else if !waiting, turn.activity == "queued", turn.machine == nil, let busy = stores.fleet.runs.first(where: { $0.id == thread.root?.id })?.busy {
+            BusyRow(block: busy)
         } else if !waiting, turn.activity == "queued", turn.machine == nil, let block = stores.fleet.runs.first(where: { $0.id == thread.root?.id })?.blocked {
             SuspendedRow(block: block)
         } else if !waiting, run.kind == .agent, (turn.activity == "queued" && turn.machine == nil) || (turn.machine != nil && (relocated || switched)) {

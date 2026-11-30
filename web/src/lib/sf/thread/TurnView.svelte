@@ -22,7 +22,8 @@
 	import ChangesCard from '../diff/ChangesCard.svelte';
 	import ForkDialog from './ForkDialog.svelte';
 	import type { Turn } from '../thread.svelte';
-	import type { SuspendedBlock } from '../types';
+	import type { BusyBlock, SuspendedBlock } from '../types';
+	import BusyNotice from '../ui/BusyNotice.svelte';
 
 	let {
 		turn,
@@ -46,7 +47,7 @@
 		/** A message queued behind one that is still running. */
 		waiting?: boolean;
 		/** Why the thread's queued message can't start: its agent is suspended. */
-		blocked?: SuspendedBlock | null;
+		blocked?: SuspendedBlock | BusyBlock | null;
 		onsendnow?: () => void;
 		oncancel?: () => void;
 		/** Start a task scheduled for later now; absent when it isn't yours. */
@@ -190,7 +191,9 @@
 					<button type="button" class="rounded-full px-2 py-1 whitespace-nowrap hover:bg-accent hover:text-foreground" onclick={oncancel}>Cancel</button>
 				{/if}
 			</p>
-		{:else if blocked && !waiting && turn.activity === 'queued' && !turn.machine}
+		{:else if blocked?.reason === 'busy' && !waiting && turn.activity === 'queued' && !turn.machine}
+			<BusyNotice block={blocked} />
+		{:else if blocked?.reason === 'agent_suspended' && !waiting && turn.activity === 'queued' && !turn.machine}
 			<SuspendedNotice agent={blocked.agent} machine={blocked.machine} agent_id={blocked.agent_id} name={blocked.agent_name} by={blocked.by} why={blocked.why} at={blocked.at} />
 		{:else if !waiting && !isRestore && !isPr && !isIntegrate && !isHandoff && ((turn.activity === 'queued' && !turn.machine) || (turn.machine && (relocated || switched)))}
 			<Collapsible.Root class="group/setup">

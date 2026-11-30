@@ -301,6 +301,8 @@ public struct RunSummary: Sendable, Hashable, Decodable, Identifiable {
     public var latestWorkerID: String?
     /// Why a queued thread can't start: every machine that could run it has the agent suspended.
     public var blocked: SuspendedBlock?
+    /// Why a queued thread can't start now: every machine that could run it has its slots taken.
+    public var busy: BusyBlock?
 
     public var id: String { run.id }
 
@@ -320,11 +322,85 @@ public struct RunSummary: Sendable, Hashable, Decodable, Identifiable {
         latestModel = f.opt("latest_model") ?? run.model
         latestEffort = f.opt("latest_effort") ?? run.effort
         latestWorkerID = f.opt("latest_worker_id") ?? run.workerID
-        blocked = f.opt("blocked")
+        let block = f.opt("blocked", JSONValue.self)
+        blocked = block?["reason"]?.string == "agent_suspended" ? f.opt("blocked") : nil
+        busy = block?["reason"]?.string == "busy" ? f.opt("blocked") : nil
     }
 
     public var isLive: Bool { threadStatus.isLive }
     public func isSnoozed(now: Date) -> Bool { (run.snoozedUntil ?? .distantPast) > now }
+}
+
+/// Every slot on the machine that would run a queued task is taken: by which tasks. The web
+/// app's busy.ts says the same.
+public struct BusyBlock: Sendable, Hashable, Decodable {
+    public struct Holder: Sendable, Hashable, Decodable, Identifiable {
+        public var taskID: String
+        public var title: String
+        public var waitingOnYou: Bool
+        public var id: String { taskID }
+
+        public init(taskID: String, title: String, waitingOnYou: Bool) {
+            self.taskID = taskID
+            self.title = title
+            self.waitingOnYou = waitingOnYou
+        }
+
+        public init(from decoder: Decoder) throws {
+            let f = try Fields(decoder)
+            taskID = f.str("task_id")
+            title = f.str("title")
+            waitingOnYou = f.bool("waiting_on_you")
+        }
+    }
+
+    public var machine: String
+    public var workerID: String
+    public var busy: Int
+    public var slots: Int
+    /// How many machines could run it (all full); `machine` is the first.
+    public var machines: Int
+    public var holders: [Holder]
+
+    public init(machine: String, workerID: String, busy: Int, slots: Int, machines: Int = 1, holders: [Holder]) {
+        self.machine = machine
+        self.workerID = workerID
+        self.busy = busy
+        self.slots = slots
+        self.machines = machines
+        self.holders = holders
+    }
+
+    public init(from decoder: Decoder) throws {
+        let f = try Fields(decoder)
+        machine = f.str("machine")
+        workerID = f.str("worker_id")
+        busy = f.int("busy")
+        slots = f.int("slots")
+        machines = max(1, f.int("machines"))
+        holders = f.opt("holders") ?? []
+    }
+
+    /// The sidebar row.
+    public var short: String { "Waiting for a free slot on \(machine)" }
+
+    /// "a task waiting for your approval", "2 running tasks", "1 running task and 1 waiting for your approval".
+    public var holdersText: String {
+        let waiting = holders.filter(\.waitingOnYou).count
+        let running = holders.count - waiting
+        var parts: [String] = []
+        if running > 0 { parts.append(running == 1 ? "1 running task" : "\(running) running tasks") }
+        if waiting > 0 { parts.append(waiting == 1 && running == 0 ? "a task waiting for your approval" : "\(waiting) waiting for your approval") }
+        return parts.joined(separator: " and ")
+    }
+
+    /// "Waiting for a free slot on <machine>: 1 of 1 busy (a task waiting for your approval)."
+    public var note: String {
+        let others = machines - 1
+        let place = others > 0 ? "\(machine) and the other \(others == 1 ? "machine" : "\(others) machines") that could run it" : machine
+        let held = holdersText
+        return "Waiting for a free slot on \(place): \(busy) of \(slots) busy\(held.isEmpty ? "" : " (\(held))")."
+    }
 }
 
 /// A queued task's agent is suspended on the machine that would run it: who did it and why.

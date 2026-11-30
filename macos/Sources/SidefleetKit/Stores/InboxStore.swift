@@ -58,7 +58,7 @@ public final class InboxStore {
     public nonisolated static func tone(_ reason: String) -> Tone {
         switch reason {
         case "finished": .ok
-        case "usage_limit": .queue
+        case "usage_limit", "signed_out", "approval_expired": .queue
         case "approval_needed": .run
         default: .err
         }

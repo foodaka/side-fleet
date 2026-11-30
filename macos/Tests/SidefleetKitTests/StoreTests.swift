@@ -472,6 +472,16 @@ final class StoreTests: XCTestCase {
         inbox.disconnect()
     }
 
+    func testAnExpiredApprovalReadsAsSuch() throws {
+        let item = try JSONDecoder().decode(InboxItem.self, from: JSONEncoder().encode([
+            "id": "t1", "title": "Check the database version", "reason": "approval_expired", "label": "Approval expired: it went on without it",
+            "detail": "Bash: psql --version", "since": "2026-11-30T12:00:00Z",
+        ] as JSONValue))
+        XCTAssertFalse(item.isHeld, "nothing waits any more: viewing it clears it")
+        XCTAssertEqual(InboxStore.tone(item.reason), .queue)
+        XCTAssertEqual(InboxStore.tone("signed_out"), .queue, "as on the web")
+    }
+
     func testNotificationsOnlyForWhatsNew() async throws {
         func item(_ id: String, since: String) throws -> InboxItem {
             try JSONDecoder().decode(InboxItem.self, from: JSONEncoder().encode(["id": .string(id), "title": "Line one\nline two", "label": "Failed", "since": .string(since), "reason": "failed"] as JSONValue))

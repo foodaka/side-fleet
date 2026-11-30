@@ -1780,8 +1780,9 @@ async fn request_approval(
     Extension(auth): Extension<WorkerAuth>,
     Path(id): Path<Uuid>,
     Query(q): Query<WorkerQuery>,
-    Json(req): Json<ApprovalRequest>,
+    Json(mut req): Json<ApprovalRequest>,
 ) -> Result<(StatusCode, Json<Approval>), ApiError> {
+    req.timeout_secs = Some(state.config.approval_wait(req.timeout_secs));
     if req.tool_name.trim().is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "tool_name must not be empty".into()));
     }
@@ -1894,6 +1895,8 @@ async fn check_policy(
     }
     let agent_id = crate::control::agents::ensure_discovered(&state.pool, org, &q.worker_id, run.agent, &run.model).await?;
     let agent = crate::control::agents::get(&state.pool, org, agent_id).await?.ok_or_else(not_found)?;
+    let mut req = req;
+    req.timeout_secs = Some(state.config.approval_wait(req.timeout_secs));
     let checked = crate::control::gateway::check(&state.pool, org, &agent, Some((&run, q.worker_id.as_str())), &req)
         .await?
         .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "tool_name must not be empty".into()))?;

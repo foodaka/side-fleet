@@ -206,6 +206,7 @@ export function reasonTone(reason: string): string {
 			return 'bg-ok';
 		case 'usage_limit':
 		case 'signed_out':
+		case 'approval_expired':
 			return 'bg-queue';
 		case 'approval_needed':
 			return 'bg-run';

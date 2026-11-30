@@ -190,6 +190,33 @@ pub async fn pending_approvals(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap
         .collect())
 }
 
+/// Approvals of a task's latest run that ran out with nobody answering, per task: when the
+/// latest one did, and what for. Only the latest approval counts (a newer answered or waiting
+/// one replaces it); one past its deadline still marked pending counts too.
+async fn expired_approvals(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap<Uuid, (DateTime<Utc>, String)>> {
+    let rows = sqlx::query(
+        "SELECT * FROM (
+             SELECT DISTINCT ON (r.id) coalesce(r.parent_id, r.id) AS root_id, a.status, a.expires_at, a.tool_name, a.input
+               FROM approvals a JOIN runs r ON r.id = a.run_id
+              WHERE a.org_id = $1 AND r.org_id = $1 AND r.status = 'running' AND a.created_at > now() - make_interval(days => $2)
+              ORDER BY r.id, a.created_at DESC) latest
+          WHERE latest.status = 'expired' OR (latest.status = 'pending' AND latest.expires_at <= now())",
+    )
+    .bind(org)
+    .bind(WINDOW_DAYS)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let tool: String = r.get("tool_name");
+            let summary = summarize_tool_input(&tool, &r.get::<serde_json::Value, _>("input"));
+            let what = if summary.is_empty() { tool } else { format!("{tool}: {summary}") };
+            (r.get("root_id"), (r.get("expires_at"), what))
+        })
+        .collect())
+}
+
 /// Every task of `org` (or just `root`) that waits on someone: those waiting for
 /// an approval first, then newest first.
 async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<Vec<InboxItem>> {
@@ -222,6 +249,7 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
     .fetch_all(pool)
     .await?;
     let mut approvals = pending_approvals(pool, org).await?;
+    let mut expired = expired_approvals(pool, org).await?;
     let mut out = Vec::new();
     for r in rows {
         let root_id: Uuid = r.get("root_id");
@@ -237,6 +265,7 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
                 .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
                 .map(|t| t.with_timezone(&Utc)),
             approval: approvals.remove(&root_id),
+            expired: expired.remove(&root_id),
             signed_out: r
                 .get::<Option<String>, _>("so_machine")
                 .and_then(|m| sidefleet_core::Agent::parse(r.get::<&str, _>("agent")).map(|a| (a, m))),

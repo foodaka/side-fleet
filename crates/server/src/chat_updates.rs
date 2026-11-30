@@ -360,10 +360,11 @@ fn signed_out_text(task: &Value, agent: sidefleet_core::Agent, machine: &str) ->
 fn approval_text(task: &Value, a: &Approval) -> String {
     let input = command_part(a);
     let mins = (a.expires_at - a.created_at).num_minutes().max(1);
+    let plural = if mins == 1 { "" } else { "s" };
     format!(
         "Sidefleet update: the task \"{}\" in {} is waiting for the user's OK to use {}{input}. Ask the user whether to allow it. \
          If they say yes, use Sidefleet's approve tool; if no, deny (with their reason). Task id: {}, approval_id: {}. \
-         It waits about {mins} minutes, then goes on without it.{}",
+         It waits about {mins} minute{plural}, then goes on without it.{}",
         title(task),
         repo(task),
         a.tool_name,

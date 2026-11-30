@@ -564,7 +564,8 @@ async fn require_agent_key(State(state): State<AppState>, mut req: Request, next
     }
 }
 
-async fn gateway_evaluate(State(state): State<AppState>, Extension(agent): Extension<AgentRow>, Json(req): Json<gateway::CheckRequest>) -> ApiResult<Json<Value>> {
+async fn gateway_evaluate(State(state): State<AppState>, Extension(agent): Extension<AgentRow>, Json(mut req): Json<gateway::CheckRequest>) -> ApiResult<Json<Value>> {
+    req.timeout_secs = Some(state.config.approval_wait(req.timeout_secs));
     let checked = gateway::check(&state.pool, agent.org_id, &agent, None, &req).await?.ok_or_else(|| bad("send {tool, action} or {tool_name, input}"))?;
     Ok(Json(checked.body))
 }

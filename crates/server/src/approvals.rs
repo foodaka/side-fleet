@@ -350,10 +350,15 @@ async fn lock_approval(tx: &mut Transaction<'_, Postgres>, org: Uuid, run_id: Uu
     Ok(row.as_ref().map(row_to_approval))
 }
 
+/// "1 minute", "15 minutes", "30 seconds": how long an approval waited.
+fn wait_text(secs: i64) -> String {
+    let secs = secs.max(1);
+    let (n, unit) = if secs >= 60 { ((secs as f64 / 60.0).round() as i64, "minute") } else { (secs, "second") };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
 fn expired_message(a: &Approval) -> String {
-    let mins = (a.expires_at - a.created_at).num_seconds().max(1) as f64 / 60.0;
-    let wait = if mins >= 1.0 { format!("{} minutes", mins.round()) } else { format!("{} seconds", (mins * 60.0).round()) };
-    format!("Nobody approved this tool call on the Sidefleet page within {wait}, so it was denied.")
+    format!("Nobody approved this tool call on the Sidefleet page within {}, so it was denied.", wait_text((a.expires_at - a.created_at).num_seconds()))
 }
 
 const CANCELLED_MESSAGE: &str = "The run ended before anyone decided.";
@@ -696,8 +701,7 @@ pub async fn poll_detached(pool: &PgPool, org: Uuid, agent: Option<Uuid>, id: Uu
 fn row_to_approval_detached_msg(r: &PgRow) -> String {
     let created: DateTime<Utc> = r.get("created_at");
     let expires: DateTime<Utc> = r.get("expires_at");
-    let mins = ((expires - created).num_seconds().max(1) as f64 / 60.0).round().max(1.0);
-    format!("Nobody approved this action within {mins} minutes, so it was denied.")
+    format!("Nobody approved this action within {}, so it was denied.", wait_text((expires - created).num_seconds()))
 }
 
 /// Decide any approval of the org: one with a run goes through [`decide`]; one without
@@ -771,4 +775,17 @@ pub async fn cancel_for_agent(pool: &PgPool, org: Uuid, agent: Uuid, message: &s
         n += 1;
     }
     Ok((n, events))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_read_in_singular_and_plural() {
+        assert_eq!(wait_text(1), "1 second");
+        assert_eq!(wait_text(30), "30 seconds");
+        assert_eq!(wait_text(60), "1 minute");
+        assert_eq!(wait_text(900), "15 minutes");
+    }
 }

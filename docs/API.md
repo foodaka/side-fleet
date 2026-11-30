@@ -203,7 +203,9 @@ go into a path.
 `finished` (succeeded; waiting for a reply), `failed`, `usage_limit` (failed on the machine's
 usage limit, or queued again until another machine takes it; `detail` says when it resets),
 `machine_lost` (failed because its machine stopped responding, or moved and waiting for another
-machine) or `approval_needed` (reserved for tool approvals). Running, queued replies, stopped
+machine), `approval_needed` (a tool call waits for approval; listed until it's answered, seen or
+not) or `approval_expired` (still running, but its latest held call ran out with nobody answering
+it, so it was denied; `detail` says which). Running, queued replies, stopped
 tasks, finished restores, archived tasks and snoozed ones (until their time, unless they started
 waiting after they were snoozed) are not listed; the stream sends the list again when a snooze ends. `since` is when it started waiting; it
 stays listed until the caller opens or dismisses it after that, or replies. "Seen" is kept per
@@ -244,9 +246,18 @@ call that `acceptEdits` would refuse, instead of refusing it:
    `{"behavior": "deny", "message": …}`. The original input never leaves the machine.
 
 An approval changes once, from `pending` to one of: `approved`, `denied`, `expired` (nobody
-decided within `timeout_secs`, 15 minutes by default, at most 24 hours; a late approve answers
+decided within `timeout_secs`, 15 minutes by default, at most 24 hours (and at most
+`SIDEFLEET_APPROVAL_TIMEOUT` seconds when the control plane sets it, see below); a late approve answers
 `410`), or `cancelled` (the run finished, was stopped or was lost first). Anything that goes wrong
 on the way, such as the control plane being unreachable, denies the tool call.
+
+**How long approvals wait.** `SIDEFLEET_APPROVAL_TIMEOUT` (seconds) on `sidefleet serve` (and
+`sidefleet up`) caps every approval's wait, whatever the asker's `timeout_secs`: Ask me,
+policy holds and custom agents alike. Unset, it's the asker's, 15 minutes by default. The
+built-in worker reads the same variable. Set it low (`SIDEFLEET_APPROVAL_TIMEOUT=60`) to see an
+approval expire in a test or QA run: the call is denied, the agent gets
+`Nobody approved this… so it was denied`, the thread shows "Denied: nobody answered in time", the
+Approvals page lists it as `expired`, and the task's inbox item says `approval_expired`.
 
 ## Control plane: agents, policies, approvals, audit
 

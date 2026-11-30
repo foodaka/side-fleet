@@ -25,6 +25,8 @@ pub enum Reason {
     /// The agent's sign-in on the machine expired: the task went back in the queue and waits
     /// for it (or another machine) to be signed in.
     SignedOut,
+    /// Nobody answered a held tool call in time: it was denied and the agent went on without it.
+    ApprovalExpired,
 }
 
 impl Reason {
@@ -37,6 +39,7 @@ impl Reason {
             Reason::MachineLost => "Its machine dropped",
             Reason::ApprovalNeeded => "Needs your approval",
             Reason::SignedOut => "Waiting: its agent is signed out",
+            Reason::ApprovalExpired => "Approval expired: it went on without it",
         }
     }
 }
@@ -57,6 +60,8 @@ pub struct ThreadFacts {
     pub usage_limit_until: Option<DateTime<Utc>>,
     /// A tool approval waiting on the developer: since when, and what for.
     pub approval: Option<(DateTime<Utc>, String)>,
+    /// The latest run's latest approval ran out unanswered: when, and what for.
+    pub expired: Option<(DateTime<Utc>, String)>,
     /// Queued because the agent's sign-in expired: the agent and the machine's name.
     pub signed_out: Option<(sidefleet_core::Agent, String)>,
 }
@@ -83,8 +88,8 @@ pub fn compute(f: &ThreadFacts) -> Option<Attention> {
     }
     let limit = f.usage_limit_until.map(|u| format!("resets {}", u.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
     match f.status {
-        // Working, or a reply waiting its turn: nothing to do.
-        RunStatus::Running => None,
+        // Still working, but a call it held ran out with nobody to answer it.
+        RunStatus::Running => f.expired.as_ref().map(|(since, what)| Attention { reason: Reason::ApprovalExpired, since: *since, detail: Some(what.clone()).filter(|s| !s.is_empty()) }),
         RunStatus::Queued if f.usage_limit_until.is_some() => at(Reason::UsageLimit, limit),
         RunStatus::Queued if f.moved => at(Reason::MachineLost, Some("moved; waiting for another machine".into())),
         RunStatus::Queued if f.status_reason.as_deref() == Some("signed out") => {
@@ -130,6 +135,7 @@ mod tests {
             status_at: Utc::now(),
             usage_limit_until: None,
             approval: None,
+            expired: None,
             signed_out: None,
         }
     }
@@ -262,5 +268,20 @@ mod tests {
         // Picked up again: nothing to do.
         f.status = RunStatus::Running;
         assert_eq!(compute(&f), None);
+    }
+
+    #[test]
+    fn a_held_call_that_ran_out_needs_a_look_until_the_task_finishes() {
+        let mut f = facts(RunStatus::Running);
+        let at = Utc::now() - Duration::seconds(5);
+        f.expired = Some((at, "Bash: psql --version".into()));
+        let a = compute(&f).unwrap();
+        assert_eq!((a.reason, a.since, a.detail.as_deref()), (Reason::ApprovalExpired, at, Some("Bash: psql --version")));
+        // A new question waits on you first; a finished task is news of its own.
+        f.approval = Some((Utc::now(), "Bash: make".into()));
+        assert_eq!(reason(&f), Some(Reason::ApprovalNeeded));
+        f.approval = None;
+        f.status = RunStatus::Succeeded;
+        assert_eq!(reason(&f), Some(Reason::Finished));
     }
 }

@@ -63,6 +63,7 @@ impl TestEnv {
             telegram: None,
             vapid: None,
             private_webhooks: true,
+            approval_timeout: None,
         };
         tweak(&mut config);
         let state = AppState::new(pool.clone(), config);

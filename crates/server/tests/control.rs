@@ -835,3 +835,52 @@ async fn try_an_action_gives_what_the_gateway_gives_a_real_task() {
     assert_eq!(unchecked[0]["applies_to"], "acme/api");
     env.teardown().await;
 }
+
+#[tokio::test]
+async fn with_a_short_approval_timeout_a_held_call_expires_everywhere() {
+    // SIDEFLEET_APPROVAL_TIMEOUT=1: every approval waits at most a second, whatever the worker asks.
+    let env = TestEnv::start_with(|c| c.approval_timeout = Some(1)).await;
+    let api = Api::new(&env);
+    let v = api.ok(Method::PUT, "/v1/control/mode", Some(json!({"mode": "balanced"}))).await;
+    assert_eq!(v["mode"], "balanced");
+    let run = api.running("w").await;
+    let (_, held) = api.check("w", run, "Bash", json!({"command": "psql --version"})).await;
+    assert_eq!(held["decision"], "require_approval");
+    let a = &held["approval"];
+    let id = a["id"].as_str().unwrap().to_string();
+    let wait = chrono::DateTime::parse_from_rfc3339(a["expires_at"].as_str().unwrap()).unwrap() - chrono::DateTime::parse_from_rfc3339(a["created_at"].as_str().unwrap()).unwrap();
+    assert_eq!(wait.num_seconds(), 1, "capped from the worker's 600 s: {a}");
+    let inbox = api.ok(Method::GET, "/v1/inbox", None).await;
+    assert_eq!(inbox["items"][0]["reason"], "approval_needed");
+
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    // The Inbox says it ran out (until you've looked)...
+    let inbox = api.ok(Method::GET, "/v1/inbox", None).await;
+    assert_eq!(inbox["items"].as_array().unwrap().len(), 1, "{inbox}");
+    assert_eq!(inbox["items"][0]["reason"], "approval_expired");
+    assert_eq!(inbox["items"][0]["label"], "Approval expired: it went on without it");
+    assert_eq!(inbox["items"][0]["detail"], "Bash: psql --version");
+    // ...the Approvals page lists it as expired...
+    let resolved = api.ok(Method::GET, "/v1/approvals?status=resolved", None).await;
+    let r = resolved["approvals"].as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).unwrap_or_else(|| panic!("{resolved}")).clone();
+    assert_eq!(r["status"], "expired");
+    assert_eq!(api.ok(Method::GET, "/v1/approvals?status=pending", None).await["counts"]["pending"], 0);
+    // ...the thread gets the expiry...
+    let decided = run_events(&env, run, "approval_decided").await;
+    assert_eq!(decided.len(), 1, "{decided:?}");
+    assert_eq!((decided[0]["id"].as_str(), decided[0]["status"].as_str()), (Some(id.as_str()), Some("expired")));
+    // ...and so does the agent, with a message to go on without it.
+    let (s, polled) = api.worker(Method::GET, &format!("/v1/worker/runs/{run}/approvals/{id}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(polled["status"], "expired");
+    assert!(polled["message"].as_str().unwrap().contains("Nobody approved"), "{polled}");
+    // A late answer doesn't go through, and the audit log has it.
+    let (s, _) = api.dev(Method::POST, &format!("/v1/approvals/{id}/approve"), None).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let audit = api.ok(Method::GET, "/v1/audit?limit=100", None).await;
+    assert!(audit["records"].as_array().unwrap().iter().any(|r| r["event"] == "approval.expired"), "{audit}");
+    // Looked at: out of the Inbox.
+    api.ok(Method::POST, &format!("/v1/inbox/{run}/dismiss"), None).await;
+    assert_eq!(api.ok(Method::GET, "/v1/inbox", None).await["items"], json!([]));
+    env.teardown().await;
+}

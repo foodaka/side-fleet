@@ -66,6 +66,9 @@ pub struct Config {
     /// control plane on the same network as Hermes). Off when hosted, unless
     /// `SIDEFLEET_PRIVATE_WEBHOOKS=1`.
     pub private_webhooks: bool,
+    /// The longest any approval waits for a decision, in seconds (`SIDEFLEET_APPROVAL_TIMEOUT`).
+    /// None: what the asker says, 15 minutes by default. Shorter for tests and QA runs.
+    pub approval_timeout: Option<u64>,
 }
 
 /// A GitHub OAuth app. The URLs are configurable so tests can stand in for GitHub.
@@ -153,7 +156,17 @@ impl Config {
             Some(v) => matches!(v, "1" | "true" | "yes"),
             None => github.is_none(),
         };
-        Ok(Self { dev_key, worker_tokens, build, host_worker, github, public_url, telegram, vapid, private_webhooks })
+        let approval_timeout = match env_nonempty("SIDEFLEET_APPROVAL_TIMEOUT") {
+            Some(v) => Some(v.parse::<u64>().ok().filter(|s| *s >= 1).ok_or_else(|| anyhow::anyhow!("SIDEFLEET_APPROVAL_TIMEOUT must be a number of seconds"))?),
+            None => None,
+        };
+        Ok(Self { dev_key, worker_tokens, build, host_worker, github, public_url, telegram, vapid, private_webhooks, approval_timeout })
+    }
+
+    /// How long an approval that asked for `asked` seconds (None: the default) waits here.
+    pub fn approval_wait(&self, asked: Option<u64>) -> u64 {
+        let t = asked.unwrap_or(sidefleet_core::DEFAULT_APPROVAL_TIMEOUT_SECS).clamp(1, sidefleet_core::MAX_APPROVAL_TIMEOUT_SECS);
+        self.approval_timeout.map_or(t, |cap| t.min(cap))
     }
 
     /// Hosted (multi-tenant) mode: people sign in and have their own orgs.

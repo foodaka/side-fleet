@@ -307,11 +307,12 @@ async fn a_tool_call_waiting_for_approval_puts_its_task_first_until_answered() {
     api.decide(&a, &third, "approve").await;
     assert_eq!(ids(&api.inbox().await), [later.as_str(), done.as_str()]);
 
-    // Past its deadline it no longer counts, even before the worker reads it and it turns expired.
+    // Past its deadline it no longer waits on you, even before the worker reads it and it turns
+    // expired: the task says the call ran out instead, until you look.
     m.ask(&a, "Bash", json!({"command": "make"}), Some(1)).await;
     assert_eq!(api.inbox().await[0].1, "approval_needed");
     tokio::time::sleep(Duration::from_millis(1300)).await;
-    assert_eq!(ids(&api.inbox().await), [later.as_str(), done.as_str()]);
+    assert_eq!(api.inbox().await, vec![(a.clone(), "approval_expired".into()), (later.clone(), "finished".into()), (done.clone(), "finished".into())]);
     let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM approvals WHERE status = 'pending'").fetch_one(&env.pool).await.unwrap();
     assert_eq!(pending, 1, "still pending in the table");
 

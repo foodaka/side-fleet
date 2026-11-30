@@ -517,7 +517,7 @@ pub async fn touch(state: &AppState, org: Uuid, root: Uuid) -> sqlx::Result<()> 
         if !state.inbox.mark_pushed(root, key) {
             return;
         }
-        let subs = match push::recipients(&state.pool, org, root, item.since).await {
+        let subs = match push::recipients(&state.pool, org, root, item.since, item.reason == Reason::ApprovalNeeded).await {
             Ok(s) => s,
             Err(e) => return tracing::warn!(error = %e, "push recipients failed"),
         };

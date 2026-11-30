@@ -126,7 +126,9 @@ Its tools, each listed only for tokens whose scope allows it:
 
 A connection can have Sidefleet tell its app how tasks go, so the assistant brings it up in the
 chat: when a task finishes (`task.finished`), fails (`task.failed`), waits for approval
-(`task.needs_approval`, with the `approval`) or gets a pull request (`task.pull_request`).
+(`task.needs_approval`, with the `approval`), has that approval answered by someone else
+(`task.approval_decided`, so the assistant stops asking; not sent to the connection that answered
+it) or gets a pull request (`task.pull_request`).
 Updates cover the threads the connection started or sent a message to, or every thread of the org
 with `all_tasks`; a stopped run, or one with a follow-up queued behind it, sends none. Each is
 `{event_type, text, task}`: `text` is written for the assistant (what happened, the agent's last

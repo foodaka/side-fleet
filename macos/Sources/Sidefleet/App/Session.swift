@@ -141,7 +141,8 @@ final class Stores {
     private func lookedAtThread() {
         guard let id = visibleThreadID else { return }
         if let r = fleet.runs.first(where: { $0.id == id }) { seen.mark(r) }
-        if inbox.item(for: id) != nil { Task { await inbox.dismiss(id) } }
+        // One holding a command for approval stays in the inbox until someone answers it.
+        if let item = inbox.item(for: id), !item.isHeld { Task { await inbox.dismiss(id) } }
     }
 
     private func updateBadge() {

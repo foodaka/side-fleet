@@ -100,10 +100,11 @@ class Inbox {
 		}
 	}
 
-	/** Seen: out of your inbox until it needs you again. Any run id of the task works. */
+	/** Seen: out of your inbox until it needs you again. Any run id of the task works. A task
+	 *  holding a command for approval stays until someone answers it, as the control plane keeps it. */
 	async dismiss(id: string) {
 		const item = this.byId.get(id);
-		if (item) this.items = this.items.filter((i) => i !== item);
+		if (item && !held(item)) this.items = this.items.filter((i) => i !== item);
 		try {
 			await api(`/v1/inbox/${item?.id ?? id}/dismiss`, { method: 'POST' });
 		} catch {
@@ -112,7 +113,7 @@ class Inbox {
 	}
 
 	async clearAll() {
-		this.items = [];
+		this.items = this.items.filter(held);
 		try {
 			await api('/v1/inbox/dismiss-all', { method: 'POST' });
 		} catch {
@@ -192,6 +193,9 @@ class Inbox {
 		this.push = 'off';
 	}
 }
+
+/** Waits for a command to be approved: in the inbox until it's answered, seen or not. */
+export const held = (i: InboxItem) => i.reason === 'approval_needed';
 
 export const inbox = new Inbox();
 

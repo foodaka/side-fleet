@@ -193,7 +193,10 @@ async fn always_allow(State(state): State<AppState>, Extension(caller): Extensio
     )
     .await?;
     match crate::approvals::decide_any(&state.pool, caller.org_id(), id, true, &actor.name, None).await? {
-        DecideOutcome::Decided(_, ev) => state.events.publish(ev),
+        DecideOutcome::Decided(a, ev) => {
+            state.events.publish(ev);
+            crate::chat_updates::approval_decided(&state, caller.org_id(), &a, caller.token);
+        }
         DecideOutcome::DecidedDetached => {}
         DecideOutcome::Expired(_, ev) | DecideOutcome::RunEnded(_, ev) => ev.into_iter().for_each(|e| state.events.publish(e)),
         _ => {}
@@ -467,8 +470,9 @@ async fn decide(State(state): State<AppState>, Extension(caller): Extension<Call
     let req: DecideBody = if body.iter().all(u8::is_ascii_whitespace) { DecideBody::default() } else { serde_json::from_slice(&body).map_err(|e| bad(format!("invalid body: {e}")))? };
     let by = Actor::caller(&caller).name;
     let err = match crate::approvals::decide_any(&state.pool, caller.org_id(), id, approve, &by, req.message.as_deref()).await? {
-        DecideOutcome::Decided(_, ev) => {
+        DecideOutcome::Decided(a, ev) => {
             state.events.publish(ev);
+            crate::chat_updates::approval_decided(&state, caller.org_id(), &a, caller.token);
             None
         }
         DecideOutcome::DecidedDetached => None,

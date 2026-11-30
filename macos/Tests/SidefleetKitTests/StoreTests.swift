@@ -438,15 +438,37 @@ final class StoreTests: XCTestCase {
         let inbox = InboxStore(api: api)
         inbox.connect()
         await eventually("it loads") { inbox.loaded }
-        XCTAssertEqual(inbox.items.map(\.id), ["demo-checkout", "demo-stripe", "demo-signin"])
+        // Tasks holding a command for approval come first.
+        XCTAssertEqual(Set(inbox.items.prefix(2).map(\.id)), ["demo-rate", "demo-ledger"])
+        XCTAssertTrue(inbox.items.prefix(2).allSatisfy(\.isHeld))
+        XCTAssertEqual(inbox.items.filter { !$0.isHeld }.map(\.id), ["demo-checkout", "demo-stripe", "demo-signin"])
         XCTAssertEqual(inbox.item(for: "demo-stripe")?.reason, "failed")
         XCTAssertEqual(inbox.item(for: "demo-signin")?.reason, "signed_out")
         XCTAssertEqual(inbox.item(for: "demo-signin")?.signIn?.machine, "Hetzner VPS")
         await inbox.dismiss("demo-checkout")
-        XCTAssertEqual(inbox.items.map(\.id), ["demo-stripe", "demo-signin"])
+        XCTAssertEqual(inbox.items.filter { !$0.isHeld }.map(\.id), ["demo-stripe", "demo-signin"])
+        await inbox.dismiss("demo-rate")
+        XCTAssertNotNil(inbox.item(for: "demo-rate"), "a held command waits until someone answers it")
         await inbox.clearAll()
         // A frame from before can still be on its way; the stream settles on the truth.
-        await eventually("it empties") { inbox.items.isEmpty }
+        await eventually("only the held ones are left") { inbox.items.map(\.id).sorted() == ["demo-ledger", "demo-rate"] }
+        inbox.disconnect()
+    }
+
+    func testAHeldCommandIsInTheInboxUntilItIsAnswered() async throws {
+        let api = API(backend: DemoBackend(speed: 50))
+        let inbox = InboxStore(api: api)
+        inbox.connect()
+        await eventually("it loads") { inbox.loaded }
+        let before = inbox.items.count
+        XCTAssertEqual(inbox.item(for: "demo-rate")?.reason, "approval_needed")
+        let thread = ThreadStore(api: api, liveInterval: .milliseconds(1), retryAfter: .milliseconds(50))
+        await thread.load("demo-rate")
+        await eventually("the hold arrives") { thread.held == 1 }
+        let pending = thread.turns.flatMap(\.items).compactMap { if case .approval(let a) = $0, a.status == "pending" { a } else { nil } }.first
+        try await thread.decide(try XCTUnwrap(pending), approve: true)
+        await eventually("answered: out of the inbox") { inbox.item(for: "demo-rate") == nil }
+        XCTAssertEqual(inbox.items.count, before - 1)
         inbox.disconnect()
     }
 

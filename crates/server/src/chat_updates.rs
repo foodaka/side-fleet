@@ -95,6 +95,24 @@ pub fn approval_requested(state: &AppState, org: Uuid, approval: &Approval) {
     });
 }
 
+/// Someone approved or denied a held command: the chat apps that heard it was waiting stop
+/// asking. Not the one that decided it (`decided_by`, the API token it was decided with).
+pub fn approval_decided(state: &AppState, org: Uuid, approval: &Approval, decided_by: Option<Uuid>) {
+    let (state, approval) = (state.clone(), approval.clone());
+    tokio::spawn(async move {
+        let Ok(Some(task)) = crate::summary::thread(&state.pool, org, approval.run_id, &base(&state)).await else { return };
+        let Some(root) = task["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else { return };
+        let Ok(targets) = tenancy::chat_update_targets(&state.pool, org, root).await else { return };
+        let targets: Vec<_> = targets.into_iter().filter(|t| Some(t.token) != decided_by).collect();
+        if targets.is_empty() {
+            return;
+        }
+        let text = decided_text(&task, &approval);
+        let payload = json!({ "event_type": "task.approval_decided", "text": text, "task": task, "approval": approval });
+        deliver_all(&state, &targets, &payload).await;
+    });
+}
+
 /// Send a test update to one connection, once, and say how it went.
 pub async fn send_test(state: &AppState, target: &UpdateTarget) -> Result<(), String> {
     let payload = json!({
@@ -340,11 +358,7 @@ fn signed_out_text(task: &Value, agent: sidefleet_core::Agent, machine: &str) ->
 }
 
 fn approval_text(task: &Value, a: &Approval) -> String {
-    let input = ["command", "file_path", "url", "pattern", "path"]
-        .iter()
-        .find_map(|k| a.input[*k].as_str())
-        .map(|v| format!(": `{}`", v.lines().next().unwrap_or("").chars().take(300).collect::<String>()))
-        .unwrap_or_default();
+    let input = command_part(a);
     let mins = (a.expires_at - a.created_at).num_minutes().max(1);
     format!(
         "Sidefleet update: the task \"{}\" in {} is waiting for the user's OK to use {}{input}. Ask the user whether to allow it. \
@@ -357,6 +371,31 @@ fn approval_text(task: &Value, a: &Approval) -> String {
         a.id,
         link(task)
     )
+}
+
+fn decided_text(task: &Value, a: &Approval) -> String {
+    let verdict = if a.status == sidefleet_core::ApprovalStatus::Approved { "approved" } else { "denied" };
+    let by = a.decided_by.as_deref().map(|b| format!(" by {b}")).unwrap_or_default();
+    format!(
+        "Sidefleet update: the request in the task \"{}\" in {} to use {}{} was {verdict}{by}, so there's no need to ask the user about it any more. \
+         Task id: {}, approval_id: {}.{}",
+        title(task),
+        repo(task),
+        a.tool_name,
+        command_part(a),
+        task["id"].as_str().unwrap_or(""),
+        a.id,
+        link(task)
+    )
+}
+
+/// `: \`pnpm test\`` for the command (or file, URL...) a tool call is about.
+fn command_part(a: &Approval) -> String {
+    ["command", "file_path", "url", "pattern", "path"]
+        .iter()
+        .find_map(|k| a.input[*k].as_str())
+        .map(|v| format!(": `{}`", v.lines().next().unwrap_or("").chars().take(300).collect::<String>()))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

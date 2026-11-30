@@ -801,6 +801,8 @@ public struct Enrollment: Sendable, Hashable, Decodable, Identifiable {
 
 /// Why a task waits on you (crates/server/src/attention.rs).
 public struct InboxItem: Sendable, Hashable, Decodable, Identifiable {
+    /// Waits for a command to be approved: in the inbox until it's answered, seen or not.
+    public var isHeld: Bool { reason == "approval_needed" }
     public var id: String
     public var runID: String
     public var title: String

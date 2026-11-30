@@ -134,12 +134,14 @@ pub async fn delete(pool: &PgPool, viewer: Uuid, endpoint: &str) -> sqlx::Result
 
 /// Browsers of everyone who can see `root` (in `org`) and has not looked at it
 /// since `since`: org members, and the developer key's viewer in the default org.
-pub async fn recipients(pool: &PgPool, org: Uuid, root: Uuid, since: chrono::DateTime<chrono::Utc>) -> sqlx::Result<Vec<Subscription>> {
+/// `held`: the task waits for a command to be approved. That stays in the inbox until someone
+/// answers it, whatever was seen or cleared, so it is pushed the same way.
+pub async fn recipients(pool: &PgPool, org: Uuid, root: Uuid, since: chrono::DateTime<chrono::Utc>, held: bool) -> sqlx::Result<Vec<Subscription>> {
     let rows = sqlx::query(
         "SELECT p.endpoint, p.p256dh, p.auth FROM push_subscriptions p
          WHERE (p.viewer_id IN (SELECT user_id FROM org_members WHERE org_id = $1) OR (p.viewer_id = $4 AND $1 = $5))
-           AND NOT EXISTS (SELECT 1 FROM inbox_seen s WHERE s.viewer_id = p.viewer_id AND s.root_id = $2 AND s.seen_at >= $3)
-           AND NOT EXISTS (SELECT 1 FROM inbox_cleared c WHERE c.viewer_id = p.viewer_id AND c.org_id = $1 AND c.cleared_at >= $3)
+           AND ($6 OR NOT EXISTS (SELECT 1 FROM inbox_seen s WHERE s.viewer_id = p.viewer_id AND s.root_id = $2 AND s.seen_at >= $3))
+           AND ($6 OR NOT EXISTS (SELECT 1 FROM inbox_cleared c WHERE c.viewer_id = p.viewer_id AND c.org_id = $1 AND c.cleared_at >= $3))
            -- A task waits on whoever started it, not on the whole team.
            AND COALESCE((SELECT r.created_by FROM runs r WHERE r.id = $2), p.viewer_id) = p.viewer_id",
     )
@@ -148,6 +150,7 @@ pub async fn recipients(pool: &PgPool, org: Uuid, root: Uuid, since: chrono::Dat
     .bind(since)
     .bind(Uuid::nil())
     .bind(DEFAULT_ORG)
+    .bind(held)
     .fetch_all(pool)
     .await?;
     Ok(rows

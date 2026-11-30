@@ -649,8 +649,21 @@ private actor DemoWorld {
     }
 
     private func inboxFrame() -> SSEFrame {
-        let data = (try? JSONEncoder().encode(JSONValue.object(["items": .array(inbox)]))).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let data = (try? JSONEncoder().encode(JSONValue.object(["items": .array(inboxItems())]))).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         return SSEFrame(event: "inbox", data: data)
+    }
+
+    /// As the control plane lists it: a task holding a command for approval comes first and stays
+    /// until the command is answered, whatever was dismissed; then the rest.
+    private func inboxItems() -> [JSONValue] {
+        let held: [JSONValue] = threads.compactMap { t in
+            guard let rootID = t.first, let root = runs[rootID], t.contains(where: { runs[$0]?.waitingOnApproval == true }) else { return nil }
+            let at = t.compactMap { runs[$0]?.events.last { $0.kind == "approval_requested" }?.at }.max() ?? Date()
+            return ["id": .string(rootID), "run_id": .string(t.last ?? rootID), "title": root.json["task"] ?? "", "repo": root.json["repo"] ?? "",
+                    "agent": root.json["agent"] ?? "claude", "reason": "approval_needed", "label": "Needs your approval", "since": .string(Timestamp.format(at))]
+        }
+        let ids = Set(held.compactMap { $0["id"]?.string })
+        return held + inbox.filter { !ids.contains($0["id"]?.string ?? "") }
     }
 
     private func broadcastInbox() {
@@ -677,8 +690,10 @@ private actor DemoWorld {
         if kind == "agent_init", let s = payload["session_id"] { runs[id]!.json["session_id"] = s }
         if kind == "result", let s = payload["session_id"] { runs[id]!.json["session_id"] = s }
         if kind == "approval_requested" { runs[id]!.waitingOnApproval = true }
+        if kind == "approval_decided" { runs[id]!.waitingOnApproval = false }
         let f = frame(id, seq, kind, payload, now)
         subscribers[id]?.values.forEach { $0.yield(f) }
+        if kind == "approval_requested" || kind == "approval_decided" { broadcastInbox() }
         if kind == "status", let s = payload["status"]?.string, !["running", "queued"].contains(s) { finishRun(id, status: s, now: now) }
     }
 

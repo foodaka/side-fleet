@@ -23,7 +23,7 @@
 	import FeedbackDialog from '#lib/sf/ui/FeedbackDialog.svelte';
 	import AgentSignIn from '#lib/sf/ui/AgentSignIn.svelte';
 	import InboxBell from '#lib/sf/ui/InboxBell.svelte';
-	import { inbox } from '#lib/sf/inbox.svelte';
+	import { held, inbox } from '#lib/sf/inbox.svelte';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
 	import { seen } from '#lib/sf/seen.svelte';
@@ -104,9 +104,11 @@
 		else untrack(() => inbox.disconnect());
 	});
 	// Looking at a task that waits on you counts as seeing it (not while the tab is in the background).
+	// One holding a command for approval stays in the inbox until someone answers it.
 	$effect(() => {
 		const id = /^\/runs\/([^/?#]+)/.exec(path)?.[1];
-		if (id && inbox.visible && inbox.byId.has(id)) untrack(() => void inbox.dismiss(id));
+		const item = id ? inbox.byId.get(id) : undefined;
+		if (id && item && !held(item) && inbox.visible) untrack(() => void inbox.dismiss(id));
 	});
 
 	// Desktop: the sidebar can be tucked away to a slim rail; the choice sticks.

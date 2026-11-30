@@ -1228,6 +1228,7 @@ async fn decide_tool(
         DecideOutcome::Decided(a, ev) => {
             state.events.publish(ev);
             tracing::info!(run_id = %id, approval = %approval, tool = %a.tool_name, approved = approve, "tool call decided");
+            crate::chat_updates::approval_decided(&state, caller.org_id(), &a, caller.token);
             return Ok(Json(a));
         }
         DecideOutcome::NotFound => return Err(ApiError(StatusCode::NOT_FOUND, "approval not found".into())),

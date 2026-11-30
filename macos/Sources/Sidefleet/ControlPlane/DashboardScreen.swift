@@ -107,7 +107,7 @@ struct ControlDashboardScreen: View {
                 .frame(height: 10)
                 .clipShape(Capsule())
                 VStack(spacing: 6) {
-                    legend(SF.ink, "Governed", "\(s.governed.formatted()) actions · \(share(s.governed))%")
+                    legend(SF.ink, "Governed", "\(Format.plural(s.governed, "action")) · \(share(s.governed))%")
                     legend(SF.queue, "Observed, no matching policy", "\(s.noPolicy.formatted()) · \(share(s.noPolicy))%")
                     legend(SF.err, "Unattributed (agent has no owner)", "\(s.unattributed.formatted()) · \(share(s.unattributed))%")
                 }

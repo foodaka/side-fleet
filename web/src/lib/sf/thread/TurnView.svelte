@@ -11,7 +11,7 @@
 	import GitMerge from '@lucide/svelte/icons/git-merge';
 	import AlarmClock from '@lucide/svelte/icons/alarm-clock';
 	import { fleet } from '../state.svelte';
-	import { agentModel, agentName, clock, durationMs, effortName, permName, repoLabel, scheduled, startTime, until } from '../format';
+	import { agentModel, agentName, clock, durationMs, effortName, permName, repoLabel, scheduled, startTime, until, plural } from '../format';
 	import ToolGroup from './ToolGroup.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
 	import PolicyNote from './PolicyNote.svelte';
@@ -271,7 +271,7 @@
 				{#if !turn.result.ok}<span class="text-err-ink">{agentName(run.agent)} reported an error{turn.result.subtype && turn.result.subtype !== 'error' ? ` (${turn.result.subtype})` : ''}</span>{/if}
 				{#if turn.result.durationMs != null}<span>{durationMs(turn.result.durationMs)}</span>{/if}
 				{#if turn.result.turns != null}<span>{turn.result.turns} turn{turn.result.turns === 1 ? '' : 's'}</span>{/if}
-				{#if turn.result.cost != null}<span>${turn.result.cost.toFixed(2)}</span>{:else if turn.result.tokens}<span>{turn.result.tokens.toLocaleString()} tokens</span>{/if}
+				{#if turn.result.cost != null}<span>${turn.result.cost.toFixed(2)}</span>{:else if turn.result.tokens}<span>{plural(turn.result.tokens, 'token')}</span>{/if}
 			</p>
 		{/if}
 

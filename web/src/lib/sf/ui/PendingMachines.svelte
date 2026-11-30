@@ -2,6 +2,7 @@
 	// Machines that ran `sidefleet connect` without a token and wait to be let in.
 	// Self-hosted, they are listed here directly. Hosted, a request belongs to no
 	// org until someone enters the code its terminal shows (or opens its link).
+	import { plural } from '../format';
 	import { onMount } from 'svelte';
 	import { Button } from '#lib/components/ui/button';
 	import { Input } from '#lib/components/ui/input';
@@ -112,7 +113,7 @@
 								{#if claude.signed_in}<CircleCheck class="size-3.5 text-ok" />{:else}<TriangleAlert class="size-3.5" />{/if}Claude Code {claude.version}
 							</span>
 						{/if}
-						<span class="tnum">{e.capabilities.repo_count ?? 0} repos</span>
+						<span class="tnum">{plural(e.capabilities.repo_count ?? 0, 'repo')}</span>
 						<span class="tnum">expires in {minutesLeft(e)} min</span>
 					</p>
 				</div>

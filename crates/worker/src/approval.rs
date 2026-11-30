@@ -200,7 +200,7 @@ async fn wait_for(client: &ControlClient, run_id: Uuid, id: Uuid, timeout: Durat
             Err(e) => tracing::debug!(error = %format!("{e:#}"), "approval poll failed"),
         }
         if tokio::time::Instant::now() >= deadline {
-            return Err(Decision::Deny(format!("Nobody approved this tool call within {} minutes, so it was denied.", timeout.as_secs().div_ceil(60))));
+            return Err(Decision::Deny(format!("Nobody approved this tool call within {}, so it was denied.", sidefleet_core::plural(timeout.as_secs().div_ceil(60), "minute"))));
         }
     }
 }

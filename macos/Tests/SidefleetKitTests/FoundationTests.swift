@@ -458,3 +458,14 @@ final class SVGPathTests: XCTestCase {
         XCTAssertEqual(SVGPath.parse(BrandPaths.strands[0].path).first, .move(6, 16))
     }
 }
+
+final class PluralTests: XCTestCase {
+    func testCountsReadInSingularAndPlural() {
+        XCTAssertEqual(Format.plural(1, "repo"), "1 repo")
+        XCTAssertEqual(Format.plural(0, "repo"), "0 repos")
+        XCTAssertEqual(Format.plural(2, "heartbeat"), "2 heartbeats")
+        XCTAssertEqual(Format.plural(1, "task slot"), "1 task slot")
+        XCTAssertEqual(Format.noun(1, "heartbeat"), "heartbeat")
+        XCTAssertEqual(Format.plural(3, "policy", "policies"), "3 policies")
+    }
+}

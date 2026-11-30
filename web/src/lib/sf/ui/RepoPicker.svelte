@@ -5,7 +5,7 @@
 	import Search from '@lucide/svelte/icons/search';
 	import FolderPlus from '@lucide/svelte/icons/folder-plus';
 	import { fleet } from '../state.svelte';
-	import { repoKey, repoLabel } from '../format';
+	import { repoKey, repoLabel, plural } from '../format';
 	import { toast } from 'svelte-sonner';
 	import { untrack } from 'svelte';
 
@@ -108,7 +108,7 @@
 				<input
 					bind:this={search}
 					class="h-10 w-full rounded-lg border border-input bg-background pr-3 pl-9 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-					placeholder="Search {fleet.allRepos.size} repos"
+					placeholder="Search {plural(fleet.allRepos.size, 'repo')}"
 					bind:value={q}
 					oninput={() => (act = 0)}
 					onkeydown={onkey}

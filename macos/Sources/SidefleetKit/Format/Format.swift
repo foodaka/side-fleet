@@ -33,6 +33,16 @@ public struct WorkspaceInfo: Sendable, Hashable, Identifiable {
 }
 
 public enum Format {
+    /// "1 repo", "2 repos", "0 repos": a count with its noun (`many` when it isn't just an added s).
+    public static func plural(_ n: Int, _ one: String, _ many: String? = nil) -> String {
+        "\(n.formatted()) \(noun(n, one, many))"
+    }
+
+    /// The noun alone, for when the number is styled apart: "repo" for 1, else "repos".
+    public static func noun(_ n: Int, _ one: String, _ many: String? = nil) -> String {
+        n == 1 ? one : (many ?? one + "s")
+    }
+
     public static let agents: [AgentInfo] = [
         AgentInfo(id: .claude, name: "Claude Code", hint: "Anthropic's agent, with the machine's Claude sign-in"),
         AgentInfo(id: .codex, name: "Codex", hint: "OpenAI's agent, with the machine's ChatGPT sign-in"),

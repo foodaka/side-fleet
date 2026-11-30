@@ -263,7 +263,7 @@ fn over_limit(caller_plan: &str, what: String) -> ApiError {
 async fn check_run_limit(state: &AppState, caller: &Caller) -> Result<(), ApiError> {
     if let Some(l) = caller.org.limits {
         if db::count_active_runs(&state.pool, caller.org_id()).await? >= l.parallel_runs {
-            return Err(over_limit(&caller.org.plan, format!("{} runs can be queued or running at once", l.parallel_runs)));
+            return Err(over_limit(&caller.org.plan, format!("{} can be queued or running at once", sidefleet_core::plural(l.parallel_runs as u64, "run"))));
         }
     }
     Ok(())
@@ -1467,7 +1467,7 @@ async fn register_worker(
         if !db::worker_exists(&state.pool, auth.org, &req.id).await? && db::count_workers(&state.pool, auth.org).await? >= l.machines {
             return Err(ApiError(
                 StatusCode::PAYMENT_REQUIRED,
-                format!("this org's plan allows {} machines; remove one on the Machines page or upgrade", l.machines),
+                format!("this org's plan allows {}; remove one on the Machines page or upgrade", sidefleet_core::plural(l.machines as u64, "machine")),
             ));
         }
     }
@@ -2270,7 +2270,7 @@ async fn lookup_enrollment(State(state): State<AppState>, Extension(caller): Ext
 async fn approve_enrollment(State(state): State<AppState>, Extension(caller): Extension<Caller>, Path(id): Path<Uuid>, Json(req): Json<CodeReq>) -> Result<Json<serde_json::Value>, ApiError> {
     if let Some(l) = caller.org.limits {
         if db::count_workers(&state.pool, caller.org_id()).await? >= l.machines {
-            return Err(over_limit(&caller.org.plan, format!("{} machines are allowed", l.machines)));
+            return Err(over_limit(&caller.org.plan, format!("{} allowed", match l.machines { 1 => "1 machine is".to_string(), n => format!("{n} machines are") })));
         }
     }
     decide(&state, &caller, id, req.code.as_deref(), true).await

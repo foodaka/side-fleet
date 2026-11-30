@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { plural } from '#lib/sf/format';
 	import * as Dialog from '#lib/components/ui/dialog';
 	import { Button } from '#lib/components/ui/button';
 	import Plus from '@lucide/svelte/icons/plus';
@@ -34,14 +35,14 @@
 		<div>
 			<h1 class="text-[22px] font-semibold tracking-tight">Machines</h1>
 			<p class="mt-1 text-[13px] text-muted-foreground">
-				{`${fleet.online.length} of ${fleet.workers.length} online, ${busy} of ${slotsTotal} task slots busy.` + (outdated ? ` ${outdated} ${outdated === 1 ? 'runs' : 'run'} an older build than this control plane.` : '')}
+				{`${fleet.online.length} of ${fleet.workers.length} online, ${busy} of ${plural(slotsTotal, 'task slot')} busy.` + (outdated ? ` ${outdated} ${outdated === 1 ? 'runs' : 'run'} an older build than this control plane.` : '')}
 			</p>
 			{#if fleet.multi}
 				<p class="mt-0.5 text-xs text-muted-foreground">Each machine runs only its owner's tasks, in every org its owner belongs to. Teammates' machines show here so you can see what the team is running.</p>
 			{/if}
 			{#if limits && fleet.org}
 				<p class="mt-0.5 text-xs text-muted-foreground">
-					{fleet.org.name} is on the {fleet.org.plan} plan: {fleet.workers.filter((w) => !w.guest).length} of {limits.machines} machines, up to {limits.parallel_runs} tasks queued or running at once.
+					{fleet.org.name} is on the {fleet.org.plan} plan: {fleet.workers.filter((w) => !w.guest).length} of {plural(limits.machines, 'machine')}, up to {plural(limits.parallel_runs, 'task')} queued or running at once.
 				</p>
 			{/if}
 		</div>

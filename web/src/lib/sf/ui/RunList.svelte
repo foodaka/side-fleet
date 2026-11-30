@@ -6,7 +6,7 @@
 	import { seen } from '../seen.svelte';
 	import { inbox, reasonTone } from '../inbox.svelte';
 	import { busyText } from '../busy';
-	import { agentModel, agentName, ago, dayGroup, duration, modelName, repoKey, repoLabel, scheduled, startTime } from '../format';
+	import { agentModel, agentName, ago, dayGroup, duration, modelName, repoKey, repoLabel, scheduled, startTime, plural } from '../format';
 	import type { RunSummary } from '../types';
 	import StatusDot from './StatusDot.svelte';
 	import PrIcon from './PrIcon.svelte';
@@ -348,7 +348,7 @@
 		{@render heading(matches.length ? `${matches.length} match${matches.length === 1 ? '' : 'es'}` : 'No matches')}
 		{#each matches as r (r.id)}{@render row(r, false)}{/each}
 		{#if !matches.length}
-			<p class="px-2.5 py-2 text-xs text-muted-foreground">Nothing in the latest {fleet.runs.length} tasks mentions “{query.trim()}”.</p>
+			<p class="px-2.5 py-2 text-xs text-muted-foreground">Nothing in the latest {plural(fleet.runs.length, 'task')} mentions “{query.trim()}”.</p>
 		{/if}
 	{:else}
 		<div class="mt-2 flex items-center gap-1 pr-1 pl-2.5">
@@ -415,7 +415,7 @@
 			{/each}
 		{/if}
 		{#if fleet.runs.length >= 100}
-			<p class="px-2.5 pt-4 text-[11px] text-faint">Showing the latest {fleet.runs.length} tasks{filtering ? ' in the team' : ''}.</p>
+			<p class="px-2.5 pt-4 text-[11px] text-faint">Showing the latest {plural(fleet.runs.length, 'task')}{filtering ? ' in the team' : ''}.</p>
 		{/if}
 	{/if}
 	{#if fleet.loaded && !q && snoozed.length}

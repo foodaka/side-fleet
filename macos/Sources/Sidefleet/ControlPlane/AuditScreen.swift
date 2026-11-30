@@ -50,7 +50,7 @@ struct AuditScreen: View {
                 } else {
                     CPChip(label: Labelled("Chain broken at record #\(v.brokenAt ?? 0)", .err))
                 }
-                (Text("\(v.records.formatted()) records").foregroundColor(SF.ink).fontWeight(.medium)
+                (Text(Format.plural(v.records, "record")).foregroundColor(SF.ink).fontWeight(.medium)
                     + Text(" · each one carries the hash of the record before it, so an edit or deletion breaks the chain. Last verified at \(CPTime.clock(v.verifiedAt))."))
                     .font(SF.font(12.5))
                     .foregroundStyle(SF.muted)

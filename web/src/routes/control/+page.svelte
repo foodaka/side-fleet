@@ -3,7 +3,7 @@
 	import { onMount } from 'svelte';
 	import { Button } from '#lib/components/ui/button';
 	import { fleet } from '#lib/sf/state.svelte';
-	import { rel } from '#lib/sf/format';
+	import { rel, noun } from '#lib/sf/format';
 	import {
 		listActivity,
 		listAgents,
@@ -135,7 +135,7 @@
 					<div style="flex: {g.unattributed}" class="bg-err"></div>
 				</div>
 				<div class="flex flex-col gap-1.5 text-[12.5px]">
-					<div class="flex justify-between gap-2"><span><span class="mr-1.5 inline-block size-2.5 rounded-xs bg-foreground align-[-1px]"></span>Governed</span><span class="tnum text-muted-foreground">{n(g.governed)} actions · {pct(g.governed, g.total)}%</span></div>
+					<div class="flex justify-between gap-2"><span><span class="mr-1.5 inline-block size-2.5 rounded-xs bg-foreground align-[-1px]"></span>Governed</span><span class="tnum text-muted-foreground">{n(g.governed)} {noun(g.governed, 'action')} · {pct(g.governed, g.total)}%</span></div>
 					<div class="flex justify-between gap-2"><span><span class="mr-1.5 inline-block size-2.5 rounded-xs bg-queue align-[-1px]"></span>Observed, no matching policy</span><span class="tnum text-muted-foreground">{n(g.no_policy)} · {pct(g.no_policy, g.total)}%</span></div>
 					<div class="flex justify-between gap-2"><span><span class="mr-1.5 inline-block size-2.5 rounded-xs bg-err align-[-1px]"></span>Unattributed (agent has no owner)</span><span class="tnum text-muted-foreground">{n(g.unattributed)} · {pct(g.unattributed, g.total)}%</span></div>
 				</div>

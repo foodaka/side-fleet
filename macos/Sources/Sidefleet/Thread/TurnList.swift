@@ -315,7 +315,7 @@ private struct TurnRows: View {
                 if let cost = result.cost {
                     Text(String(format: "$%.4f", cost))
                 } else if let tokens = result.tokens {
-                    Text("\(tokens.formatted()) tokens")
+                    Text(Format.plural(tokens, "token"))
                 }
             }
             .font(SF.font(12))
@@ -671,7 +671,7 @@ struct ForkSheet: View {
         for w in m.choices {
             let hint = w.id == m.filesOn ? "Starts with the files as they were after this message"
                 : m.filesOn != nil ? "Starts from \(Format.repoLabel(m.run.repo)) as it is there, without this thread's files"
-                : w.capabilities.slots.map { "\($0.active) of \($0.parallel) slots busy" } ?? "Has the repo"
+                : w.capabilities.slots.map { "\($0.active) of \(Format.plural($0.parallel, "slot")) busy" } ?? "Has the repo"
             out.append(PickerOption(id: w.id, title: w.displayName + (w.online ? "" : " (offline)"), hint: hint))
         }
         return out

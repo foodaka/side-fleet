@@ -183,7 +183,7 @@ private struct NewTaskForm: View {
                          icon: AnyView(ProjectIconView(repo: r, icon: stores.fleet.projects.icon(r), size: 14)))
         }
         options.append(PickerOption(id: "__new__", title: "New project…"))
-        options.append(PickerOption(id: "__pick__", title: model.repos.isEmpty ? "Choose from \(online.count) repos…" : "Add or remove repos…"))
+        options.append(PickerOption(id: "__pick__", title: model.repos.isEmpty ? "Choose from \(Format.plural(online.count, "repo"))…" : "Add or remove repos…"))
         return PickerPill(
             options: options, selected: model.repo, width: 300, accessibility: "Repo: \(Format.repoLabel(model.repo))",
             onPick: { id in

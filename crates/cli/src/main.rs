@@ -646,7 +646,7 @@ async fn serve(opts: ServeOpts) -> Result<()> {
     } else if !repos.is_dir() {
         if !quiet { println!("  Built-in worker: off, {} does not exist. Pass --repos <folder with your git checkouts>.", repos.display()); }
     } else {
-        if !quiet { println!("  Built-in worker: on ({} found). Up to {parallel} tasks at a time, each in its own git worktree under {}.", agents.join(", "), worktrees_dir().display()); }
+        if !quiet { println!("  Built-in worker: on ({} found). Up to {} at a time, each in its own git worktree under {}.", agents.join(", "), sidefleet_core::plural(parallel as u64, "task"), worktrees_dir().display()); }
         let id = default_worker_id();
         let cfg = WorkerConfig {
             control_url: format!("http://127.0.0.1:{port}"),
@@ -824,16 +824,16 @@ async fn connect(control: String, token: Option<String>, repos: String, name: Op
     }
     match &caps.agents.codex {
         Some(c) if c.signed_in == Some(false) => println!("  Codex {}: NOT signed in. Run `codex login` once; Codex tasks will fail until then.", c.version),
-        Some(c) => println!("  Codex {}: signed in, {} models", c.version, c.models.len()),
+        Some(c) => println!("  Codex {}: signed in, {}", c.version, sidefleet_core::plural(c.models.len() as u64, "model")),
         None => println!("  Codex: not found"),
     }
     match &caps.agents.opencode {
         Some(o) if o.models_total == 0 => println!("  opencode {}: no providers set up. Run `opencode auth login` (e.g. OpenRouter) so it has models.", o.version),
-        Some(o) => println!("  opencode {}: {} models", o.version, o.models_total),
+        Some(o) => println!("  opencode {}: {}", o.version, sidefleet_core::plural(o.models_total as u64, "model")),
         None => println!("  opencode: not found"),
     }
     if let Some(o) = &caps.agents.ollama {
-        println!("  Ollama {} ({} models; add it as an opencode provider to run tasks with them)", o.version, o.models.len());
+        println!("  Ollama {} ({}; add it as an opencode provider to run tasks with them)", o.version, sidefleet_core::plural(o.models.len() as u64, "model"));
     }
     if caps.agents.runnable().is_empty() {
         println!("  No coding agent found. Install Claude Code, Codex or opencode and sign in, then run connect again; until then this machine takes no tasks.");

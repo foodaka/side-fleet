@@ -153,7 +153,7 @@ struct SidebarView: View {
             SectionHeading(matches.isEmpty ? "No matches" : "\(matches.count) match\(matches.count == 1 ? "" : "es")")
             ForEach(matches) { RunRow(run: $0, byProject: byProject, onPick: { picking = $0 }) }
             if matches.isEmpty {
-                Text("Nothing in the latest \(fleet.runs.count) tasks mentions “\(query.trimmingCharacters(in: .whitespaces))”.")
+                Text("Nothing in the latest \(Format.plural(fleet.runs.count, "task")) mentions “\(query.trimmingCharacters(in: .whitespaces))”.")
                     .font(SF.font(12))
                     .foregroundStyle(SF.muted)
                     .padding(.horizontal, 10)
@@ -195,7 +195,7 @@ struct SidebarView: View {
                 }
             }
             if fleet.runs.count >= 100 {
-                Text("Showing the latest \(fleet.runs.count) tasks\(filtering ? " in the team" : "").")
+                Text("Showing the latest \(Format.plural(fleet.runs.count, "task"))\(filtering ? " in the team" : "").")
                     .font(SF.font(11))
                     .foregroundStyle(SF.faint)
                     .padding(.horizontal, 10)

@@ -8,7 +8,7 @@
 	import GitFork from '@lucide/svelte/icons/git-fork';
 	import { api } from '../api';
 	import { fleet } from '../state.svelte';
-	import { PERMISSIONS, permsFor, agentName, defaultModel, hasAgent, machineModels, modelValid, permHint, repoKey, repoLabel } from '../format';
+	import { PERMISSIONS, permsFor, agentName, defaultModel, hasAgent, machineModels, modelValid, permHint, repoKey, repoLabel, plural } from '../format';
 	import { prefs } from '../prefs.svelte';
 	import type { AgentId, Run } from '../types';
 	import AgentModelPicker from '../ui/AgentModelPicker.svelte';
@@ -118,7 +118,7 @@
 							<Select.Item value={w.id === filesOn ? DEFAULT : w.id} label={w.display_name}>
 								<span class="flex flex-col">
 									<span>{w.display_name}{#if !w.online}<span class="ml-1.5 text-xs text-muted-foreground">offline</span>{/if}</span>
-									<span class="text-xs text-muted-foreground">{w.id === filesOn ? 'Starts with the files as they were after this message' : canSend ? `Gets the files from ${filesMachine?.display_name ?? filesOn} first` : filesOn ? `Starts from ${repoLabel(run.repo)} as it is there, without this thread's files` : `${w.capabilities.slots ? `${w.capabilities.slots.active} of ${w.capabilities.slots.parallel} slots busy` : 'Has the repo'}`}</span>
+									<span class="text-xs text-muted-foreground">{w.id === filesOn ? 'Starts with the files as they were after this message' : canSend ? `Gets the files from ${filesMachine?.display_name ?? filesOn} first` : filesOn ? `Starts from ${repoLabel(run.repo)} as it is there, without this thread's files` : `${w.capabilities.slots ? `${w.capabilities.slots.active} of ${plural(w.capabilities.slots.parallel, 'slot')} busy` : 'Has the repo'}`}</span>
 								</span>
 							</Select.Item>
 						{/each}

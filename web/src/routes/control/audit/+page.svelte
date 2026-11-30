@@ -1,5 +1,6 @@
 <script lang="ts">
 	// The append-only record of governance changes, its chain check, and an export.
+	import { plural } from '#lib/sf/format';
 	import { onMount, untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { Button } from '#lib/components/ui/button';
@@ -122,7 +123,7 @@
 			<Chip tone="err" dot={false}><ShieldAlert class="size-3.5" />Chain broken at record {check.broken_at}</Chip>
 		{/if}
 		<span class="flex-[1_1_300px] text-[13px] text-muted-foreground">
-			<span class="tnum font-medium text-foreground">{(check?.records ?? total).toLocaleString()} records</span>
+			<span class="tnum font-medium text-foreground">{plural(check?.records ?? total, 'record')}</span>
 			· each one carries the hash of the record before it, so an edit or deletion breaks the chain.{#if verifiedAt}{' '}Last verified at {verifiedAt}.{/if}
 			<button type="button" class="ml-1 inline-flex items-center gap-1 align-[-1px] hover:text-foreground disabled:opacity-50" onclick={verify} disabled={checking} aria-label="Verify again"><RotateCw class="size-3 {checking ? 'animate-spin' : ''}" /></button>
 		</span>

@@ -5,7 +5,7 @@
 	import { onMount } from 'svelte';
 	import { fleet } from '../state.svelte';
 	import { telemetry, type FleetEvent } from '../telemetry.svelte';
-	import { rel } from '../format';
+	import { rel, noun } from '../format';
 	import type { Worker } from '../types';
 
 	let { hover = $bindable(null) }: { hover?: string | null } = $props();
@@ -219,7 +219,7 @@
 
 <div bind:this={box} class="relative h-[clamp(220px,26vw,290px)] overflow-hidden rounded-2xl border bg-card" aria-label="Fleet map: the control plane in the centre and each connected machine around it">
 	<canvas bind:this={canvas} class="absolute inset-0 size-full" onmousemove={pick} onmouseleave={() => (hover = null)} onclick={open}></canvas>
-	<p class="pointer-events-none absolute top-3 right-4 text-xs text-muted-foreground"><span class="tnum font-medium text-foreground">{beats}</span> heartbeats while you watched</p>
+	<p class="pointer-events-none absolute top-3 right-4 text-xs text-muted-foreground"><span class="tnum font-medium text-foreground">{beats}</span> {noun(beats, 'heartbeat')} while you watched</p>
 	<div class="pointer-events-none absolute bottom-3 left-4 flex gap-4 text-xs text-muted-foreground" aria-hidden="true">
 		<span class="inline-flex items-center gap-1.5"><span class="size-2 rounded-full bg-ok"></span>Heartbeat</span>
 		<span class="inline-flex items-center gap-1.5"><span class="size-2 rounded-full bg-run"></span>Task</span>

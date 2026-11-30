@@ -15,3 +15,19 @@ pub use agent::{auth_failure, result_usage_limit, Agent, AgentStream, AGENTS, CL
 pub use models::*;
 pub use redact::{find_credential, redact, redact_tool_input, summarize_tool_input};
 pub use stream::{map_stream_line, usage_limit_in, ClaudeStream, MappedLine, LIVE_TEXT, LIVE_TEXT_MAX_BYTES, TOOL_RESULT_MAX_BYTES};
+
+/// "1 machine", "3 machines", "0 machines": a count with its noun, for messages people read.
+pub fn plural(n: impl Into<u64>, one: &str) -> String {
+    let n = n.into();
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod plural_tests {
+    #[test]
+    fn counts_read_in_singular_and_plural() {
+        assert_eq!(super::plural(1u32, "machine"), "1 machine");
+        assert_eq!(super::plural(0u32, "model"), "0 models");
+        assert_eq!(super::plural(3u32, "run"), "3 runs");
+    }
+}

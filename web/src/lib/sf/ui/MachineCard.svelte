@@ -7,7 +7,7 @@
 	import { toast } from 'svelte-sonner';
 	import { api } from '../api';
 	import { fleet } from '../state.svelte';
-	import { fileSize, parseBuild, pct, rel, repoKey, uptime } from '../format';
+	import { fileSize, parseBuild, pct, rel, repoKey, uptime, plural } from '../format';
 	import Gauge from './Gauge.svelte';
 	import { telemetry } from '../telemetry.svelte';
 	import { duration } from '../format';
@@ -182,7 +182,7 @@
 					{#if out}<TriangleAlert class="size-3.5" />{:else if c.agents.codex.signed_in}<CircleCheck class="size-3.5 text-ok" />{/if}
 					Codex <span class="tnum text-muted-foreground">{c.agents.codex.version}</span>
 				</Tooltip.Trigger>
-				<Tooltip.Content>{out ? 'Not signed in: run `codex login` on this machine once' : c.agents.codex.signed_in ? `Signed in; ${c.agents.codex.models?.length ?? 0} models` : 'Sign-in not checked (older Sidefleet)'}</Tooltip.Content>
+				<Tooltip.Content>{out ? 'Not signed in: run `codex login` on this machine once' : c.agents.codex.signed_in ? `Signed in; ${plural(c.agents.codex.models?.length ?? 0, 'model')}` : 'Sign-in not checked (older Sidefleet)'}</Tooltip.Content>
 			</Tooltip.Root>
 		{/if}
 		{#if c.agents.opencode}
@@ -190,12 +190,12 @@
 			<Tooltip.Root>
 				<Tooltip.Trigger class="inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-xs {none ? 'border-err/40 text-err-ink' : ''}">
 					{#if none}<TriangleAlert class="size-3.5" />{:else}<CircleCheck class="size-3.5 text-ok" />{/if}
-					opencode <span class="tnum text-muted-foreground">{none ? c.agents.opencode.version : `${c.agents.opencode.models_total} models`}</span>
+					opencode <span class="tnum text-muted-foreground">{none ? c.agents.opencode.version : plural(c.agents.opencode.models_total ?? 0, 'model')}</span>
 				</Tooltip.Trigger>
 				<Tooltip.Content>{none ? 'No provider set up: run `opencode auth login` on this machine (e.g. OpenRouter)' : `Version ${c.agents.opencode.version}`}</Tooltip.Content>
 			</Tooltip.Root>
 		{/if}
-		{#if c.agents.ollama}<span class="inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-xs">Ollama <span class="tnum text-muted-foreground">{c.agents.ollama.models.length} models</span></span>{/if}
+		{#if c.agents.ollama}<span class="inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-xs">Ollama <span class="tnum text-muted-foreground">{plural(c.agents.ollama.models.length, 'model')}</span></span>{/if}
 		{#if !c.agents.claude && !c.agents.codex && !c.agents.opencode}<span class="inline-flex h-6 items-center rounded-md border border-dashed px-2 text-xs text-muted-foreground">No coding agent found</span>{/if}
 		{#each limits as l (l.name)}
 			<Tooltip.Root>
@@ -206,7 +206,7 @@
 			</Tooltip.Root>
 		{/each}
 		<button type="button" onclick={() => (fleet.pickerOpen = true)} class="inline-flex h-6 items-center rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
-			<span class="tnum">{repos} repos{fleet.added?.size ? `, ${chosen} chosen` : ''}</span>
+			<span class="tnum">{plural(repos, 'repo')}{fleet.added?.size ? `, ${chosen} chosen` : ''}</span>
 		</button>
 	</div>
 

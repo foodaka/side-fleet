@@ -157,7 +157,7 @@ private struct RoomRow: View {
             .onHover { hovering = $0 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(room.name), \(room.taskCount) tasks")
+        .accessibilityLabel("\(room.name), \(Format.plural(room.taskCount, "task"))")
     }
 }
 

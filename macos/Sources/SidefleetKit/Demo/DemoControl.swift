@@ -317,6 +317,9 @@ struct DemoControl {
                     agents[i]["owner"] = ["id": .null, "login": .string(n)]
                 }
                 if body?["owner_id"] != nil || body?["owner_name"] != nil {
+                    if body?["description"] == nil, let d = agents[i]["description"]?.string {
+                        agents[i]["description"] = .string(d.replacingOccurrences(of: " Nobody has claimed it yet.", with: ""))
+                    }
                     let login = agents[i]["owner"]?["login"]?.string ?? ""
                     record("ada", "agent.owner_assigned", agent: id, target: name, detail: "owner \(login)", what: "The agent got a new owner.", now: now)
                 }

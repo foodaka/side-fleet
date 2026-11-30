@@ -468,7 +468,11 @@ pub async fn update(pool: &PgPool, org: Uuid, current: &AgentRow, input: &AgentI
     let team = cut(&input.team, 80);
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "UPDATE agents SET name = COALESCE($3, name), description = COALESCE($4, description), team = COALESCE($5, team),
+        // A discovered agent's description says nobody has claimed it: not once someone has.
+        "UPDATE agents SET name = COALESCE($3, name),
+                description = COALESCE($4, CASE WHEN $8::uuid IS NOT NULL OR $12::text IS NOT NULL
+                                                THEN replace(description, ' Nobody has claimed it yet.', '') ELSE description END),
+                team = COALESCE($5, team),
                 environment = COALESCE($6, environment), risk = COALESCE($7, risk),
                 owner_id = CASE WHEN $12::text IS NOT NULL THEN NULL ELSE COALESCE($8, owner_id) END,
                 owner_name = CASE WHEN $8::uuid IS NOT NULL THEN NULL ELSE COALESCE($12, owner_name) END,

@@ -728,6 +728,7 @@ async fn an_unowned_agent_can_be_claimed_or_given_an_owner() {
     let v = api.ok(Method::POST, &format!("/v1/agents/{id}/claim"), Some(json!({"name": "Dana"}))).await;
     assert_eq!(v["owner"]["login"], "Dana");
     assert!(v["owner"]["id"].is_null(), "named by hand, no account");
+    assert_eq!(v["description"], "Discovered from build-01.", "it has been claimed now");
     assert_eq!(unowned(&api.ok(Method::GET, "/v1/control/summary", None).await), before - 1);
     let (s, _) = api.dev(Method::POST, &format!("/v1/agents/{id}/claim"), Some(json!({"name": "Sam"}))).await;
     assert_eq!(s, StatusCode::CONFLICT, "Dana owns it now");

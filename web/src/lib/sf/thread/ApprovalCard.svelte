@@ -4,14 +4,12 @@
 	// (and for a policy, "always allow" in this repo or for this agent). Once decided it folds
 	// to one line, so the thread keeps a record of who allowed what.
 	import { untrack } from 'svelte';
-	import { toast } from 'svelte-sonner';
 	import ShieldQuestion from '@lucide/svelte/icons/shield-question';
+	import Clock from '@lucide/svelte/icons/clock';
 	import Check from '@lucide/svelte/icons/check';
 	import X from '@lucide/svelte/icons/x';
-	import Clock from '@lucide/svelte/icons/clock';
-	import { Button } from '#lib/components/ui/button';
 	import { fleet } from '../state.svelte';
-	import { alwaysAllow } from '../control';
+	import ApprovalChoices from '../ui/ApprovalChoices.svelte';
 	import { claimExplainer, EXPLAINER } from './explainer';
 	import { agentName } from '../format';
 	import type { AgentId } from '../types';
@@ -55,35 +53,6 @@
 	// Decided once, when the card first shows: the explainer stays with the card that claimed it.
 	const explain = untrack(() => item.holdKind === 'policy' && item.status === 'pending' && claimExplainer(item.key));
 
-	let busy = $state<'approve' | 'deny' | 'repo' | 'agent' | null>(null);
-	/** Approve once and add a narrow rule so the same call isn't asked about again. */
-	async function always(scope: 'repo' | 'agent') {
-		if (!ondecide || busy) return;
-		busy = scope;
-		try {
-			const r = await alwaysAllow(item.id, scope);
-			item.status = r.approval.status;
-			item.decidedBy = r.approval.decided_by;
-			toast.success(scope === 'repo' ? 'Allowed, and from now on in this repo' : 'Allowed, and from now on for this agent', {
-				description: `Added the rule “${r.policy.name}”. It's in the audit log, and you can remove it under Control plane, Policies.`
-			});
-			void fleet.refresh();
-		} catch (e) {
-			toast.error('Could not allow it', { description: (e as Error).message });
-		}
-		busy = null;
-	}
-	async function decide(approve: boolean) {
-		if (!ondecide || busy) return;
-		busy = approve ? 'approve' : 'deny';
-		try {
-			await ondecide(item, approve);
-		} catch (e) {
-			toast.error(approve ? 'Could not approve' : 'Could not deny', { description: (e as Error).message });
-		}
-		busy = null;
-	}
-
 	const outcome = $derived(
 		item.status === 'approved' ? `Approved${item.decidedBy ? ` by ${item.decidedBy}` : ''}`
 		: item.status === 'denied' ? `Denied${item.decidedBy ? ` by ${item.decidedBy}` : ''}`
@@ -113,26 +82,16 @@
 		<div class="mt-3 flex flex-wrap items-center gap-2">
 			{#if !ondecide}
 				<span class="text-[12.5px] text-muted-foreground">Only the task's owner can answer: it runs on their machine.</span>
-			{:else if held}
-			<Button size="sm" class="h-9 rounded-full px-4 max-sm:flex-1" disabled={!!busy} onclick={() => decide(true)}>
-				<Check class="size-4" />{busy === 'approve' ? 'Approving…' : 'Approve once'}
-			</Button>
-			<Button size="sm" variant="outline" class="h-9 rounded-full px-3.5 max-sm:flex-1" disabled={!!busy} onclick={() => always('repo')}>
-				{busy === 'repo' ? 'Allowing…' : 'Always allow in this repo'}
-			</Button>
-			<Button size="sm" variant="outline" class="h-9 rounded-full px-3.5 max-sm:flex-1" disabled={!!busy} onclick={() => always('agent')}>
-				{busy === 'agent' ? 'Allowing…' : 'Always allow for this agent'}
-			</Button>
-			<Button size="sm" variant="ghost" class="h-9 rounded-full px-3.5 text-err-ink max-sm:flex-1" disabled={!!busy} onclick={() => decide(false)}>
-				<X class="size-4" />{busy === 'deny' ? 'Denying…' : 'Deny'}
-			</Button>
 			{:else}
-			<Button size="sm" class="h-9 min-w-24 rounded-full px-4 max-sm:flex-1" disabled={!!busy || !ondecide} onclick={() => decide(true)}>
-				<Check class="size-4" />{busy === 'approve' ? 'Approving…' : 'Approve'}
-			</Button>
-			<Button size="sm" variant="outline" class="h-9 min-w-24 rounded-full px-4 max-sm:flex-1" disabled={!!busy || !ondecide} onclick={() => decide(false)}>
-				<X class="size-4" />{busy === 'deny' ? 'Denying…' : 'Deny'}
-			</Button>
+				<ApprovalChoices
+					id={item.id}
+					{held}
+					decide={(approve) => ondecide!(item, approve)}
+					onallowed={(status, by) => {
+						item.status = status as Approval['status'];
+						item.decidedBy = by;
+					}}
+				/>
 			{/if}
 			<span class="tnum ml-auto inline-flex items-center gap-1 text-[11.5px] text-muted-foreground max-sm:w-full max-sm:justify-center" title="Denied automatically when the time runs out">
 				<Clock class="size-3" />{leftText}

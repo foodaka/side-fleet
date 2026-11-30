@@ -136,6 +136,8 @@ export interface ControlApproval {
 	owner: { id?: string; login: string } | null;
 	runtime: string;
 	run_id: string | null;
+	/** The task (thread) it belongs to. */
+	task_id?: string | null;
 	title: string;
 	tool: string;
 	tool_name: string;
@@ -145,6 +147,8 @@ export interface ControlApproval {
 	policy: PolicyRef | null;
 	message: string | null;
 	decided_by: string | null;
+	/** How it ended, in a sentence ("Approved once", "Denied: …"); null while pending. */
+	how?: string | null;
 	created_at: string;
 	expires_at: string;
 	decided_at: string | null;

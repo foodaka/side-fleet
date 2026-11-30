@@ -287,8 +287,7 @@ struct ApprovalCard: View {
     /// A policy's hold only: approve and stop asking about this exact action.
     var onAlways: ((ApprovalItem, AlwaysScope) async throws -> Void)?
     @Environment(Stores.self) private var stores
-    @State private var busy: Bool?
-    @State private var alwaysBusy: AlwaysScope?
+    @State private var choosing: ApprovalChoice?
     /// The one-line explainer shows until the first hold is answered.
     @AppStorage("sf.policyHoldExplained") private var explained = false
 
@@ -336,26 +335,9 @@ struct ApprovalCard: View {
             if let note = item.note { Text(note).font(SF.font(12.5)).foregroundStyle(SF.muted) }
             HStack(spacing: 8) {
                 if onDecide != nil {
-                    Button { decide(true) } label: {
-                        Label(busy == true ? "Approving…" : item.isPolicyHold ? "Approve once" : "Approve", systemImage: "checkmark").frame(minWidth: 72)
-                    }
-                    .buttonStyle(PrimaryButtonStyle(height: 34))
-                    .disabled(busy != nil)
-                    if item.isPolicyHold, onAlways != nil {
-                        ForEach([AlwaysScope.repo, .agent], id: \.self) { scope in
-                            Button { always(scope) } label: {
-                                Text(alwaysBusy == scope ? "Allowing…" : scope.title)
-                            }
-                            .buttonStyle(SecondaryButtonStyle(height: 34))
-                            .disabled(busy != nil || alwaysBusy != nil)
-                            .help("Approve now and stop asking about exactly this command \(scope == .repo ? "in this repo" : "for this agent")")
-                        }
-                    }
-                    Button { decide(false) } label: {
-                        Label(busy == false ? "Denying…" : "Deny", systemImage: "xmark").frame(minWidth: 72)
-                    }
-                    .buttonStyle(SecondaryButtonStyle(height: 34))
-                    .disabled(busy != nil || alwaysBusy != nil)
+                    // The same choices as the Approvals page.
+                    ApprovalChoiceButtons(choices: ApprovalChoice.choices(held: item.isPolicyHold, repo: onAlways != nil, agent: onAlways != nil),
+                                          held: item.isPolicyHold, busy: choosing, choose: choose)
                 } else {
                     Text("Only the task's owner can answer: it runs on their machine.").font(SF.font(12.5)).foregroundStyle(SF.muted)
                 }
@@ -399,31 +381,25 @@ struct ApprovalCard: View {
         .padding(.vertical, 4)
     }
 
-    private func decide(_ approve: Bool) {
-        guard let onDecide, busy == nil else { return }
-        busy = approve
+    private func choose(_ c: ApprovalChoice) {
+        guard choosing == nil else { return }
+        choosing = c
         Task {
             do {
-                try await onDecide(item, approve)
+                switch c {
+                case .approve: try await onDecide?(item, true)
+                case .deny: try await onDecide?(item, false)
+                case .always(let scope): try await onAlways?(item, scope)
+                }
                 if item.isPolicyHold { explained = true }
             } catch {
-                stores.toasts.error(approve ? "Could not approve" : "Could not deny", error)
+                switch c {
+                case .always: stores.toasts.error("Could not allow it", error)
+                case .approve: stores.toasts.error("Could not approve", error)
+                case .deny: stores.toasts.error("Could not deny", error)
+                }
             }
-            busy = nil
-        }
-    }
-
-    private func always(_ scope: AlwaysScope) {
-        guard let onAlways, alwaysBusy == nil else { return }
-        alwaysBusy = scope
-        Task {
-            do {
-                try await onAlways(item, scope)
-                explained = true
-            } catch {
-                stores.toasts.error("Could not allow it", error)
-            }
-            alwaysBusy = nil
+            choosing = nil
         }
     }
 }

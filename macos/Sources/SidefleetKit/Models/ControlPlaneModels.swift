@@ -404,11 +404,15 @@ public struct ControlApproval: Sendable, Hashable, Decodable, Identifiable {
     public var owner: String?
     public var runtime: String
     public var runID: String?
+    /// The task (thread) it belongs to, for a link to it.
+    public var taskID: String?
     public var title: String
     public var tool: String
     public var toolName: String
     public var command: String
     public var digest: String?
+    /// How it ended, in a sentence ("Approved once", "Denied: …"); nil while pending.
+    public var how: String?
     public var task: String
     public var repo: String
     public var branch: String
@@ -429,6 +433,8 @@ public struct ControlApproval: Sendable, Hashable, Decodable, Identifiable {
         owner = f.opt("owner", JSONValue.self)?["login"]?.string
         runtime = f.str("runtime")
         runID = f.opt("run_id")
+        taskID = f.opt("task_id")
+        how = f.opt("how")
         title = f.str("title")
         tool = f.str("tool")
         toolName = f.str("tool_name")
@@ -448,6 +454,8 @@ public struct ControlApproval: Sendable, Hashable, Decodable, Identifiable {
     }
 
     public var isPending: Bool { status == "pending" }
+    /// The choices its card offers, the same as the task's thread.
+    public var choices: [ApprovalChoice] { ApprovalChoice.choices(held: kind == "policy", repo: !repo.isEmpty, agent: agent != nil) }
     public var statusLabel: Labelled { ControlLabels.approvalStatus(status) }
     /// Where it runs, under the agent's name; nil when it would only say the name again
     /// (a discovered agent is named after its runtime and machine).

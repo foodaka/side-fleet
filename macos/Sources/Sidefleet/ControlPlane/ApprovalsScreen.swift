@@ -47,7 +47,7 @@ struct ApprovalsScreen: View {
                         Text("Agent").frame(width: 170, alignment: .leading)
                         Text("Requested action").frame(maxWidth: .infinity, alignment: .leading)
                         Text("Decision").frame(width: 110, alignment: .leading)
-                        Text("Decided by").frame(width: 170, alignment: .leading)
+                        Text("Decided by").frame(width: 190, alignment: .leading)
                     }
                     .font(SF.font(11.5, .medium))
                     .foregroundStyle(SF.muted)
@@ -55,19 +55,28 @@ struct ApprovalsScreen: View {
                     .padding(.vertical, 9)
                     ForEach(page.approvals) { a in
                         Divider()
-                        HStack(spacing: 14) {
-                            Text(a.agent?.name ?? "Unknown agent").font(SF.font(13, .medium)).lineLimit(1).frame(width: 170, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(a.title).font(SF.font(13)).lineLimit(1)
-                                Text(a.shortDigest.isEmpty ? a.command : a.shortDigest).font(SF.mono(11.5)).foregroundStyle(SF.muted).lineLimit(1)
+                        HStack(alignment: .top, spacing: 14) {
+                            // The agent's name in full: it wraps rather than being cut off.
+                            Text(a.agent?.name ?? "Unknown agent").font(SF.font(13, .medium)).fixedSize(horizontal: false, vertical: true)
+                                .frame(width: 170, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(a.title).font(SF.font(13))
+                                Text(a.command).font(SF.mono(12)).foregroundStyle(SF.ink.opacity(0.85)).lineLimit(3).textSelection(.enabled).help(a.command)
+                                HStack(spacing: 8) {
+                                    if !a.shortDigest.isEmpty { Text(a.shortDigest).font(SF.mono(11.5)).foregroundStyle(SF.muted) }
+                                    if let task = a.taskID {
+                                        Button("Open the task") { stores.open(task) }.buttonStyle(LinkButtonStyle()).font(SF.font(11.5))
+                                    }
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             CPChip(label: a.statusLabel).frame(width: 110, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(a.decidedBy ?? (a.status == "expired" ? "Nobody (the wait ran out)" : "Sidefleet")).font(SF.font(13)).lineLimit(1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(a.decidedBy ?? (a.status == "expired" ? "Nobody (the wait ran out)" : "Sidefleet")).font(SF.font(13)).fixedSize(horizontal: false, vertical: true)
+                                if let how = a.how { Text(how).font(SF.font(11.5)).foregroundStyle(SF.ink.opacity(0.8)).fixedSize(horizontal: false, vertical: true) }
                                 Text(CPTime.clock(a.decidedAt)).font(SF.font(11.5)).foregroundStyle(SF.muted)
                             }
-                            .frame(width: 170, alignment: .leading)
+                            .frame(width: 190, alignment: .leading)
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -85,7 +94,7 @@ struct ApprovalsScreen: View {
 private struct PendingApprovalCard: View {
     var approval: ControlApproval
     @Environment(Stores.self) private var stores
-    @State private var busy = false
+    @State private var choosing: ApprovalChoice?
 
     var body: some View {
         let a = approval
@@ -136,7 +145,7 @@ private struct PendingApprovalCard: View {
                     .foregroundStyle(SF.muted)
                 }
                 HStack(alignment: .top, spacing: 14) {
-                    fact("Task", a.task.isEmpty ? "None" : a.task, nil)
+                    fact("Task", a.task.isEmpty ? "None" : a.task, nil, link: a.taskID)
                     fact("Repository · branch", a.repo.isEmpty ? "No repository" : a.repoLabel, a.branch.isEmpty ? nil : a.branch, mono: true, full: a.repo)
                     fact("Tool", a.tool, a.toolName == a.tool ? nil : a.toolName, mono: true)
                     if let p = a.policy {
@@ -151,31 +160,25 @@ private struct PendingApprovalCard: View {
             HStack(spacing: 8) {
                 Text(a.canDecide ? "You can decide this." : "Only org owners and the agent's owner can decide this.")
                     .font(SF.font(12)).foregroundStyle(SF.muted)
+                if let task = a.taskID {
+                    Button("Open the task") { stores.open(task) }.buttonStyle(LinkButtonStyle()).font(SF.font(12))
+                }
                 Spacer()
-                Button {
-                    act { await stores.control.decide(a, approve: false) }
-                } label: {
-                    Label("Deny", systemImage: "xmark")
-                }
-                .buttonStyle(SecondaryButtonStyle())
-                if a.kind == "policy" {
-                    if !a.repo.isEmpty {
-                        Button(AlwaysScope.repo.title) { act { await stores.control.alwaysAllow(a, scope: .repo) } }
-                            .buttonStyle(SecondaryButtonStyle())
-                    }
-                    if a.agent != nil {
-                        Button(AlwaysScope.agent.title) { act { await stores.control.alwaysAllow(a, scope: .agent) } }
-                            .buttonStyle(SecondaryButtonStyle())
+                if a.canDecide {
+                    // The same choices as the task's thread.
+                    ApprovalChoiceButtons(choices: a.choices, held: a.kind == "policy", busy: choosing, height: 30) { c in
+                        choosing = c
+                        Task {
+                            switch c {
+                            case .approve: await stores.control.decide(a, approve: true)
+                            case .deny: await stores.control.decide(a, approve: false)
+                            case .always(let scope): await stores.control.alwaysAllow(a, scope: scope)
+                            }
+                            choosing = nil
+                        }
                     }
                 }
-                Button {
-                    act { await stores.control.decide(a, approve: true) }
-                } label: {
-                    Label("Approve once", systemImage: "checkmark")
-                }
-                .buttonStyle(PrimaryButtonStyle())
             }
-            .disabled(!a.canDecide || busy)
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
             .background(SF.fill.opacity(0.6))
@@ -184,20 +187,20 @@ private struct PendingApprovalCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private func act(_ work: @escaping @MainActor () async -> Void) {
-        busy = true
-        Task {
-            await work()
-            busy = false
-        }
-    }
-
-    private func fact(_ label: String, _ value: String, _ note: String?, mono: Bool = false, full: String? = nil) -> some View {
+    private func fact(_ label: String, _ value: String, _ note: String?, mono: Bool = false, full: String? = nil, link: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(SF.font(11.5)).foregroundStyle(SF.muted)
-            Text(value).font(mono ? SF.mono(12.5) : SF.font(13)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                .help(full ?? value)
-                .textSelection(.enabled)
+            if let link {
+                Button { stores.open(link) } label: {
+                    Text(value).font(SF.font(13)).underline().lineLimit(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                }
+                .buttonStyle(.plain)
+                .help("Open the task")
+            } else {
+                Text(value).font(mono ? SF.mono(12.5) : SF.font(13)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    .help(full ?? value)
+                    .textSelection(.enabled)
+            }
             if let note { Text(note).font(SF.font(11.5)).foregroundStyle(SF.muted).lineLimit(2) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

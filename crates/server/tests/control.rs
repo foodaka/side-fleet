@@ -642,6 +642,13 @@ async fn the_thread_explains_holds_and_blocks_and_always_allow_adds_a_narrow_rul
     assert_eq!(s, StatusCode::CONFLICT, "already decided");
     let audit = api.ok(Method::GET, "/v1/audit?event=policy.created", None).await;
     assert!(audit["records"][0]["detail"].as_str().unwrap().contains("in acme/api"));
+    // Approvals says what was decided, how, and which task it belongs to.
+    let resolved = api.ok(Method::GET, "/v1/approvals?status=resolved", None).await;
+    let r = resolved["approvals"].as_array().unwrap().iter().find(|r| r["id"] == approval.as_str()).unwrap().clone();
+    assert_eq!(r["command"], cmd);
+    assert_eq!(r["decided_by"], "developer key");
+    assert_eq!(r["how"], format!("Approved, and allowed from now on by the rule “{}”.", v["policy"]["name"].as_str().unwrap()));
+    assert_eq!(r["task_id"], run.to_string());
     env.teardown().await;
 }
 
@@ -814,7 +821,8 @@ async fn try_an_action_gives_what_the_gateway_gives_a_real_task() {
         assert_eq!(dry["policy"]["id"], real["policy"]["id"], "{command}: same deciding rule");
         assert_eq!(dry["unchecked"], json!([]), "{command}: nothing left out");
         if let Some(id) = real["approval"]["id"].as_str() {
-            api.ok(Method::POST, &format!("/v1/approvals/{id}/reject"), None).await;
+            let r = api.ok(Method::POST, &format!("/v1/approvals/{id}/reject"), None).await;
+            assert_eq!((r["how"].as_str(), r["command"].as_str()), (Some("Denied"), Some(command)), "{r}");
         }
     }
     let (_, real) = api.check("w", run, "Bash", json!({"command": "psql --version"})).await;
@@ -864,6 +872,7 @@ async fn with_a_short_approval_timeout_a_held_call_expires_everywhere() {
     let resolved = api.ok(Method::GET, "/v1/approvals?status=resolved", None).await;
     let r = resolved["approvals"].as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).unwrap_or_else(|| panic!("{resolved}")).clone();
     assert_eq!(r["status"], "expired");
+    assert_eq!(r["how"], "Nobody answered within 1 second, so it was denied");
     assert_eq!(api.ok(Method::GET, "/v1/approvals?status=pending", None).await["counts"]["pending"], 0);
     // ...the thread gets the expiry...
     let decided = run_events(&env, run, "approval_decided").await;

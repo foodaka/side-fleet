@@ -155,6 +155,35 @@ public enum AlwaysScope: String, Sendable, Hashable {
     }
 }
 
+/// What you can do about a held tool call. The task's thread and the Approvals page offer the
+/// same, in this order (as the web app's ApprovalChoices does).
+public enum ApprovalChoice: Hashable, Sendable {
+    case approve, always(AlwaysScope), deny
+
+    /// A call a policy held: Approve once, Always allow in this repo (when it was made in one),
+    /// Always allow for this agent (when there is one), Deny. "Ask me": Approve and Deny.
+    public static func choices(held: Bool, repo: Bool = true, agent: Bool = true) -> [ApprovalChoice] {
+        guard held else { return [.approve, .deny] }
+        return [.approve] + (repo ? [.always(.repo)] : []) + (agent ? [.always(.agent)] : []) + [.deny]
+    }
+
+    public func title(held: Bool) -> String {
+        switch self {
+        case .approve: held ? "Approve once" : "Approve"
+        case .always(let s): s.title
+        case .deny: "Deny"
+        }
+    }
+
+    public var busyTitle: String {
+        switch self {
+        case .approve: "Approving…"
+        case .always: "Allowing…"
+        case .deny: "Denying…"
+        }
+    }
+}
+
 /// `POST /v1/approvals/:id/always`: the approval, approved, and the narrow policy it added.
 public struct AlwaysAllowed: Sendable, Hashable, Decodable {
     public var approval: ApprovalDecision?

@@ -201,6 +201,13 @@ async fn always_allow(State(state): State<AppState>, Extension(caller): Extensio
         DecideOutcome::Expired(_, ev) | DecideOutcome::RunEnded(_, ev) => ev.into_iter().for_each(|e| state.events.publish(e)),
         _ => {}
     }
+    // Approvals lists how it was decided: this way, and by which rule.
+    sqlx::query("UPDATE approvals SET message = $3 WHERE id = $1 AND org_id = $2 AND status = 'approved'")
+        .bind(id)
+        .bind(caller.org_id())
+        .bind(crate::approvals::always_message(&saved.name))
+        .execute(&state.pool)
+        .await?;
     let after = crate::approvals::get_org(&state.pool, caller.org_id(), id).await?;
     Ok(Json(json!({"approval": after, "policy": saved})))
 }

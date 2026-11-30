@@ -350,6 +350,26 @@ async fn lock_approval(tx: &mut Transaction<'_, Postgres>, org: Uuid, run_id: Uu
     Ok(row.as_ref().map(row_to_approval))
 }
 
+/// What an approval approved with "Always allow" says, naming the rule it added.
+pub fn always_message(policy: &str) -> String {
+    format!("Approved, and allowed from now on by the rule “{policy}”.")
+}
+
+/// How an approval ended, in a sentence for the Approvals page.
+fn how_it_ended(status: ApprovalStatus, message: Option<&str>, waited: chrono::Duration) -> Option<String> {
+    let message = message.map(str::trim).filter(|m| !m.is_empty());
+    Some(match status {
+        ApprovalStatus::Pending => return None,
+        ApprovalStatus::Approved => message.filter(|m| m.starts_with("Approved")).unwrap_or("Approved once").to_string(),
+        ApprovalStatus::Denied => match message.filter(|m| *m != DENIED_MESSAGE) {
+            Some(m) => format!("Denied: {m}"),
+            None => "Denied".into(),
+        },
+        ApprovalStatus::Expired => format!("Nobody answered within {}, so it was denied", wait_text(waited.num_seconds())),
+        ApprovalStatus::Cancelled => message.unwrap_or(CANCELLED_MESSAGE).trim_end_matches('.').to_string(),
+    })
+}
+
 /// "1 minute", "15 minutes", "30 seconds": how long an approval waited.
 fn wait_text(secs: i64) -> String {
     let secs = secs.max(1);
@@ -491,6 +511,8 @@ pub struct OrgApproval {
     pub owner: Option<Value>,
     pub runtime: String,
     pub run_id: Option<Uuid>,
+    /// The task (thread) the held call belongs to, for a link to it.
+    pub task_id: Option<Uuid>,
     pub title: String,
     pub tool: String,
     pub tool_name: String,
@@ -500,6 +522,9 @@ pub struct OrgApproval {
     pub policy: Option<Value>,
     pub message: Option<String>,
     pub decided_by: Option<String>,
+    /// How it ended, in a sentence: "Approved once", "Approved, and allowed from now on by …",
+    /// "Denied: …", "Nobody answered within 15 minutes". None while pending.
+    pub how: Option<String>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub decided_at: Option<DateTime<Utc>>,
@@ -524,7 +549,8 @@ impl OrgApproval {
 const ORG_SELECT: &str = "SELECT p.*, a.name AS agent_name, a.kind AS agent_kind, a.host AS agent_host, a.owner_id AS agent_owner,
         COALESCE(u.login, a.owner_name) AS owner_login, pol.scope AS policy_scope, pol.priority AS policy_priority, pol.applies_to AS policy_applies_to,
         pol.category AS policy_category,
-        (SELECT t.created_by FROM runs t WHERE t.id = COALESCE(r.parent_id, r.id)) AS thread_owner
+        (SELECT t.created_by FROM runs t WHERE t.id = COALESCE(r.parent_id, r.id)) AS thread_owner,
+        COALESCE(r.parent_id, r.id) AS task_id
    FROM approvals p
    LEFT JOIN agents a ON a.id = p.agent_id
    LEFT JOIN users u ON u.id = a.owner_id
@@ -568,6 +594,7 @@ fn row_to_org(r: &PgRow) -> OrgApproval {
             _ => String::new(),
         },
         run_id: r.get("run_id"),
+        task_id: r.get("task_id"),
         title,
         tool: r.get::<Option<String>, _>("action").unwrap_or_else(|| tool_name.clone()),
         tool_name,
@@ -578,6 +605,11 @@ fn row_to_org(r: &PgRow) -> OrgApproval {
             json!({"id": id, "name": policy_name, "scope": r.get::<Option<String>, _>("policy_scope"),
                    "applies_to": r.get::<Option<String>, _>("policy_applies_to"), "priority": r.get::<Option<i32>, _>("policy_priority")})
         }),
+        how: how_it_ended(
+            ApprovalStatus::parse(r.get::<&str, _>("status")).unwrap_or(ApprovalStatus::Cancelled),
+            r.get::<Option<String>, _>("message").as_deref(),
+            r.get::<DateTime<Utc>, _>("expires_at") - r.get::<DateTime<Utc>, _>("created_at"),
+        ),
         message: r.get("message"),
         decided_by: r.get("decided_by"),
         created_at: r.get("created_at"),

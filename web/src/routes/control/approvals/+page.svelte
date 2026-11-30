@@ -2,9 +2,6 @@
 	// Actions held at the execution boundary until someone allowed to approve decides.
 	import { onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import { Button } from '#lib/components/ui/button';
-	import Check from '@lucide/svelte/icons/check';
-	import X from '@lucide/svelte/icons/x';
 	import Clock from '@lucide/svelte/icons/clock';
 	import Lock from '@lucide/svelte/icons/lock';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -12,6 +9,7 @@
 	import { rel, repoLabel } from '#lib/sf/format';
 	import { decideApproval, listApprovals, policyScopeLabel, remaining, shortDigest, writeError, APPROVAL_STATUS, type ControlApproval } from '#lib/sf/control';
 	import { control } from '#lib/sf/control.svelte';
+	import ApprovalChoices from '#lib/sf/ui/ApprovalChoices.svelte';
 	import Chip from '#lib/sf/ui/control/Chip.svelte';
 	import PageHead from '#lib/sf/ui/control/PageHead.svelte';
 	import Tabs from '#lib/sf/ui/control/Tabs.svelte';
@@ -21,7 +19,6 @@
 	let counts = $state({ pending: 0, resolved: 0 });
 	let error = $state('');
 	let tab = $state('pending');
-	let busy = $state<string | null>(null);
 
 	async function load() {
 		try {
@@ -41,7 +38,6 @@
 	});
 
 	async function decide(r: ControlApproval, verdict: 'approve' | 'reject') {
-		busy = r.id;
 		try {
 			await decideApproval(r.id, verdict);
 			const who = r.agent?.name ?? 'The agent';
@@ -49,7 +45,6 @@
 		} catch (e) {
 			toast.error(verdict === 'approve' ? 'Could not approve' : 'Could not deny', { description: writeError(e, 'an org owner or the agent’s owner') });
 		}
-		busy = null;
 		await load();
 		void control.refresh();
 	}
@@ -61,7 +56,7 @@
 	const why = (r: ControlApproval) =>
 		r.policy ? { name: r.policy.name, note: policyScopeLabel(r.policy) } : { name: 'Ask me', note: 'The task runs with "Ask me", so tool calls it would refuse come here' };
 	const fmtWhen = (iso: string | null) => (iso ? new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '');
-	const resCols = 'grid grid-cols-[minmax(150px,1fr)_minmax(220px,2fr)_110px_minmax(150px,1fr)] items-center gap-3.5 min-w-[680px]';
+	const resCols = 'grid grid-cols-[minmax(160px,1fr)_minmax(240px,2fr)_110px_minmax(170px,1.2fr)] items-start gap-3.5 min-w-[720px]';
 </script>
 
 <svelte:head><title>Approvals · Sidefleet</title></svelte:head>
@@ -110,7 +105,7 @@
 						</div>
 					{/if}
 					<div class="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-3.5 text-[13px]">
-						<div class="min-w-0"><div class="mb-0.5 text-[11.5px] text-muted-foreground">Task</div><div class="line-clamp-3">{r.context?.task || 'Not reported'}</div></div>
+						<div class="min-w-0"><div class="mb-0.5 text-[11.5px] text-muted-foreground">Task</div>{#if r.task_id}<a class="line-clamp-3 underline-offset-2 hover:underline" href="#/runs/{r.task_id}">{r.context?.task || 'Open the task'}</a>{:else}<div class="line-clamp-3">{r.context?.task || 'Not reported'}</div>{/if}</div>
 						<div class="min-w-0"><div class="mb-0.5 text-[11.5px] text-muted-foreground">Repository · branch</div><div class="font-mono text-[12px] [overflow-wrap:anywhere]" title={r.context?.repo || undefined}>{r.context?.repo ? repoLabel(r.context.repo) : 'no repository'}</div>{#if r.context?.branch}<div class="truncate font-mono text-[12px] text-muted-foreground">{r.context.branch}</div>{/if}</div>
 						<div class="min-w-0"><div class="mb-0.5 text-[11.5px] text-muted-foreground">Tool</div><div class="font-mono text-[12px]">{r.tool || r.tool_name}</div>{#if r.tool_name && r.tool_name !== r.tool}<div class="text-[12px] text-muted-foreground">{r.tool_name}</div>{/if}</div>
 						<div class="min-w-0"><div class="mb-0.5 text-[11.5px] text-muted-foreground">Why it needs approval</div><div>{w.name}</div><div class="text-[12px] text-muted-foreground">{w.note}</div></div>
@@ -120,8 +115,18 @@
 					<span class="mr-auto text-[12px] text-muted-foreground">
 						{#if r.can_decide}You can decide this as {fleet.isOwner ? 'an org owner' : 'the agent’s owner'}.{:else}Only an org owner or the agent’s owner can decide this.{/if}
 					</span>
-					<Button variant="outline" size="sm" class="h-8 bg-card" disabled={!r.can_decide || busy === r.id} onclick={() => decide(r, 'reject')}><X class="size-3.5" />Deny</Button>
-					<Button size="sm" class="h-8" disabled={!r.can_decide || busy === r.id} onclick={() => decide(r, 'approve')}><Check class="size-3.5" />Approve once</Button>
+					{#if r.task_id}<a class="text-[12.5px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" href="#/runs/{r.task_id}">Open the task</a>{/if}
+					{#if r.can_decide}
+						<!-- The same choices as the task's thread. -->
+						<ApprovalChoices
+							id={r.id}
+							held={r.kind === 'policy'}
+							repo={!!r.context?.repo}
+							agent={!!r.agent}
+							decide={(approve) => decide(r, approve ? 'approve' : 'reject')}
+							onallowed={() => void load().then(() => control.refresh())}
+						/>
+					{/if}
 				</div>
 			</article>
 		{/each}
@@ -131,12 +136,21 @@
 			{#each resolved as r (r.id)}
 				{@const s = APPROVAL_STATUS[r.status]}
 				<div class="{resCols} border-t px-4 py-2.5 text-[13px]">
-					{#if r.agent}<a class="truncate font-medium hover:underline" href="#/control/agents/{r.agent.id}">{r.agent.name}</a>{:else}<span class="text-muted-foreground">Unknown agent</span>{/if}
-					<div class="min-w-0"><div class="truncate" title={r.command}>{r.title}</div>{#if r.digest}<div class="font-mono text-[12px] text-muted-foreground">{shortDigest(r.digest)}</div>{/if}</div>
+					<!-- The agent's name in full: it wraps rather than being cut off. -->
+					{#if r.agent}<a class="font-medium [overflow-wrap:anywhere] hover:underline" href="#/control/agents/{r.agent.id}">{r.agent.name}</a>{:else}<span class="text-muted-foreground">Unknown agent</span>{/if}
+					<div class="min-w-0">
+						<div>{r.title}</div>
+						<code class="mt-0.5 block font-mono text-[12px] break-all text-foreground/85" title={r.command}>{r.command}</code>
+						<div class="mt-0.5 flex flex-wrap gap-x-2 text-[12px] text-muted-foreground">
+							{#if r.digest}<span class="font-mono" title={r.digest}>{shortDigest(r.digest)}</span>{/if}
+							{#if r.task_id}<a class="underline-offset-2 hover:text-foreground hover:underline" href="#/runs/{r.task_id}">Open the task</a>{/if}
+						</div>
+					</div>
 					<span><Chip tone={s.tone}>{s.label}</Chip></span>
 					<div class="min-w-0">
-						<div class="truncate">{r.decided_by ?? (r.status === 'expired' ? 'Nobody (the wait ran out)' : r.status === 'cancelled' ? 'Sidefleet' : '–')}</div>
-						<div class="text-[12px] text-muted-foreground" title={r.message ?? undefined}>{fmtWhen(r.decided_at)}</div>
+						<div class="[overflow-wrap:anywhere]">{r.decided_by ?? (r.status === 'expired' ? 'Nobody (the wait ran out)' : r.status === 'cancelled' ? 'Sidefleet' : '–')}</div>
+						{#if r.how}<div class="text-[12px] [overflow-wrap:anywhere] text-foreground/80">{r.how}</div>{/if}
+						<div class="text-[12px] text-muted-foreground">{fmtWhen(r.decided_at)}</div>
 					</div>
 				</div>
 			{/each}

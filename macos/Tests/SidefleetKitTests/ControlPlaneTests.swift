@@ -47,6 +47,14 @@ final class ControlPlaneTests: XCTestCase {
         XCTAssertFalse(PolicyExamples(decision: "require_approval").guidance.contains("main"), "only a rule about pushing talks about main")
     }
 
+    func testTheApprovalsCardOffersWhatTheThreadOffers() {
+        XCTAssertEqual(ApprovalChoice.choices(held: true), [.approve, .always(.repo), .always(.agent), .deny])
+        XCTAssertEqual(ApprovalChoice.choices(held: true).map { $0.title(held: true) }, ["Approve once", "Always allow in this repo", "Always allow for this agent", "Deny"])
+        XCTAssertEqual(ApprovalChoice.choices(held: true, repo: false), [.approve, .always(.agent), .deny], "no repo, no repo rule")
+        XCTAssertEqual(ApprovalChoice.choices(held: false), [.approve, .deny], "Ask me")
+        XCTAssertEqual(ApprovalChoice.approve.title(held: false), "Approve")
+    }
+
     func testLabelsFollowThePages() {
         XCTAssertEqual(ControlLabels.status("waiting"), Labelled("Waiting on approval", .warn))
         XCTAssertEqual(ControlLabels.decision("require_approval"), Labelled("Approval required", .warn))
@@ -226,6 +234,11 @@ final class ControlPlaneTests: XCTestCase {
         await store.decide(held, approve: true)
         XCTAssertEqual(store.pending?.pending, 0)
         XCTAssertEqual(store.resolved?.approvals.first { $0.id == held.id }?.statusLabel.label, "Approved")
+        XCTAssertEqual(held.taskID, "demo-ledger", "the card links to its task")
+        XCTAssertEqual(held.choices.count, 4, "the thread's four choices")
+        let decided = try XCTUnwrap(store.resolved?.approvals.first { $0.id == held.id })
+        XCTAssertEqual(decided.how, "Approved once")
+        XCTAssertTrue(decided.command.contains("ledger_entries"), "the command that was decided")
 
         // Policies: a toggle, a new one, the evaluator.
         await store.loadPolicies()

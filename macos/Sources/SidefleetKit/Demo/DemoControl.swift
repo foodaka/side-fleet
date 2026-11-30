@@ -89,7 +89,7 @@ struct DemoControl {
                   policy: "Production deploys", task: "Upload build 4.18.0"),
         ]
         func approval(_ id: String, agent: Int, status: String, title: String, command: String, tool: String, digest: String, task: String, repo: String,
-                      branch: String, policy: (String, String, Int), minutes: Double, decidedBy: String? = nil) -> [String: JSONValue] {
+                      branch: String, policy: (String, String, Int), minutes: Double, decidedBy: String? = nil, taskID: String? = nil) -> [String: JSONValue] {
             let a = Self.agentsSeed[agent]
             return [
                 "id": .string(id), "kind": "policy", "status": .string(status), "agent": ["id": .string(a.id), "name": .string(a.name)],
@@ -98,15 +98,19 @@ struct DemoControl {
                 "context": ["task": .string(task), "repo": .string(repo), "branch": .string(branch)],
                 "policy": ["id": .string(policy.0), "name": .string(policy.1), "scope": "org", "priority": .number(Double(policy.2))],
                 "message": .null, "decided_by": decidedBy.map { .string($0) } ?? .null, "created_at": ago(minutes),
+                "task_id": taskID.map { .string($0) } ?? .null,
+                "how": status == "approved" ? "Approved once" : status == "denied" ? "Denied" : .null,
                 "expires_at": Self.iso(now.addingTimeInterval((30 - minutes) * 60)), "decided_at": decidedBy == nil ? .null : ago(minutes - 2),
                 "can_decide": .bool(status == "pending"),
             ]
         }
         approvals = [
-            approval("ap-1", agent: 1, status: "pending", title: "Access production database", command: "psql \"$PROD_DB\" -f migrations/0142_split_invoice_lines.sql",
+            // The demo-ledger task's hold, so "Open the task" leads to it.
+            approval("ap-1", agent: 1, status: "pending", title: "Access production database",
+                     command: "psql \"$PROD_DB\" -c \"select count(*) from ledger_entries where batch_id is null\"",
                      tool: "shell.exec", digest: "sha256:7f3a2b91e04c5d8f6a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556c91e",
-                     task: "Split invoice lines into their own table", repo: "github.com/acme/storefront", branch: "sidefleet/a1f3c0de",
-                     policy: ("pol-production-data-access", "Production data access", 10), minutes: 4),
+                     task: "Backfill the ledger batches after the schema change", repo: "github.com/acme/storefront", branch: "sidefleet/3b9d0a12",
+                     policy: ("pol-production-data-access", "Production data access", 10), minutes: 4, taskID: "demo-ledger"),
             approval("ap-2", agent: 3, status: "pending", title: "Access external credentials", command: "secrets.read ZENDESK_API_TOKEN", tool: "secrets.read",
                      digest: "sha256:e402aa31e402aa31e402aa31e402aa31e402aa31e402aa31e402aa31e402aa31", task: "Triage the overnight ticket queue", repo: "",
                      branch: "", policy: ("pol-external-credentials", "External credentials", 15), minutes: 6),
@@ -407,6 +411,8 @@ struct DemoControl {
             approvals[i]["decided_by"] = "ada"
             approvals[i]["decided_at"] = Self.iso(now)
             approvals[i]["can_decide"] = false
+            let rule = "Always allow \(approvals[i]["command"]?.string?.prefix(40) ?? "")"
+            approvals[i]["how"] = .string(seg[3] == "always" ? "Approved, and allowed from now on by the rule “\(rule)”." : approve ? "Approved once" : "Denied")
             let target = approvals[i]["agent"]?["name"]?.string ?? ""
             record("ada", approve ? "approval.approved" : "approval.rejected", agent: approvals[i]["agent"]?["id"]?.string, target: target,
                    detail: approvals[i]["command"]?.string ?? "", what: approve ? "A held call was approved." : "A held call was rejected.", now: now)

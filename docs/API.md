@@ -416,7 +416,7 @@ call needs a new approval.
 
 | Method | Path | |
 |---|---|---|
-| `GET` | `/v1/approvals?status=pending\|resolved` | `{approvals, counts: {pending, resolved}}`, newest first |
+| `GET` | `/v1/approvals?status=pending\|resolved` | `{approvals, counts: {pending, resolved}}`, newest first. Each has the `command`, the `task_id` of the task (thread) it belongs to, and once decided `decided_by` and `how` it ended in a sentence (`Approved once`, `Approved, and allowed from now on by the rule “…”.`, `Denied: <reason>`, `Nobody answered within 15 minutes, so it was denied`) |
 | `POST` | `/v1/approvals/:id/approve` `{message?}` | approve once |
 | `POST` | `/v1/approvals/:id/reject` `{message?}` | reject; the message is what the agent is told |
 | `POST` | `/v1/approvals/:id/always` `{scope: "repo" \| "agent"}` | approve once and stop asking: adds a narrow `allow` policy for exactly this action, either for tasks in this repo or for this agent, one priority number ahead of the policy that held it. `{approval, policy}`; audited as `policy.created` |

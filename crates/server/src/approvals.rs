@@ -22,6 +22,7 @@ use sidefleet_core::{
 use sqlx::{postgres::PgRow, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::control::audit::Actor;
 use crate::db::{append_event_locked, lock_run};
 
 /// Strings in a stored tool input are clipped to this many bytes.
@@ -235,7 +236,9 @@ async fn record_requested(tx: &mut Transaction<'_, Postgres>, org: Uuid, row: &P
 }
 
 /// The activity and audit records of a decided, expired or cancelled approval.
-async fn record_decided(tx: &mut Transaction<'_, Postgres>, row: &PgRow) -> sqlx::Result<()> {
+/// `role`: the decider's role (`admin`, `member`, `api_key`), so the audit names it as every
+/// other record does; None when nobody decided (it expired or was cancelled).
+async fn record_decided(tx: &mut Transaction<'_, Postgres>, row: &PgRow, role: Option<&'static str>) -> sqlx::Result<()> {
     let org: Uuid = row.get("org_id");
     let agent_id: Option<Uuid> = row.get("agent_id");
     let status = ApprovalStatus::parse(row.get::<&str, _>("status")).unwrap_or(ApprovalStatus::Cancelled);
@@ -273,7 +276,7 @@ async fn record_decided(tx: &mut Transaction<'_, Postgres>, row: &PgRow) -> sqlx
     .await?;
     let (agent_label, owner_label, agent_name) = crate::control::agents::labels(tx, org, agent_id).await?;
     let actor = match &by {
-        Some(b) => crate::control::audit::Actor { name: b.clone(), kind: "member" },
+        Some(b) => crate::control::audit::Actor { name: b.clone(), kind: role.unwrap_or("member") },
         None => crate::control::audit::Actor::system(),
     };
     crate::control::audit::append(
@@ -316,12 +319,12 @@ async fn transition(
     current: &Approval,
     to: ApprovalStatus,
     message: Option<&str>,
-    by: Option<&str>,
+    by: Option<&Actor>,
 ) -> sqlx::Result<(Approval, RunEvent)> {
-    let row = set_status(tx, current.id, to, message, by).await?;
+    let row = set_status(tx, current.id, to, message, by.map(|b| b.name.as_str())).await?;
     let a = row_to_approval(&row);
     let ev = append_event_locked(tx, a.run_id, "approval_decided", &decided_payload(&a)).await?;
-    record_decided(tx, &row).await?;
+    record_decided(tx, &row, by.map(|b| b.kind)).await?;
     Ok((a, ev))
 }
 
@@ -380,7 +383,7 @@ pub async fn decide(
     run_id: Uuid,
     id: Uuid,
     approve: bool,
-    by: &str,
+    by: &Actor,
     message: Option<&str>,
 ) -> sqlx::Result<DecideOutcome> {
     let mut tx = pool.begin().await?;
@@ -683,7 +686,7 @@ pub async fn poll_detached(pool: &PgPool, org: Uuid, agent: Option<Uuid>, id: Uu
     if status == Some(ApprovalStatus::Pending) && expires <= Utc::now() {
         let a = row_to_approval_detached_msg(&row);
         let row = set_status(&mut tx, id, ApprovalStatus::Expired, Some(&a), None).await?;
-        record_decided(&mut tx, &row).await?;
+        record_decided(&mut tx, &row, None).await?;
         tx.commit().await?;
         return Ok(Some(row_to_gateway(&row)));
     }
@@ -699,7 +702,7 @@ fn row_to_approval_detached_msg(r: &PgRow) -> String {
 
 /// Decide any approval of the org: one with a run goes through [`decide`]; one without
 /// changes under its own row lock.
-pub async fn decide_any(pool: &PgPool, org: Uuid, id: Uuid, approve: bool, by: &str, message: Option<&str>) -> sqlx::Result<DecideOutcome> {
+pub async fn decide_any(pool: &PgPool, org: Uuid, id: Uuid, approve: bool, by: &Actor, message: Option<&str>) -> sqlx::Result<DecideOutcome> {
     let run_id: Option<Option<Uuid>> = sqlx::query_scalar("SELECT run_id FROM approvals WHERE id = $1 AND org_id = $2").bind(id).bind(org).fetch_optional(pool).await?;
     match run_id {
         None => Ok(DecideOutcome::NotFound),
@@ -723,8 +726,8 @@ pub async fn decide_any(pool: &PgPool, org: Uuid, id: Uuid, approve: bool, by: &
                 _ => None,
             };
             let by = (to != ApprovalStatus::Expired).then_some(by);
-            let row = set_status(&mut tx, id, to, msg.as_deref(), by).await?;
-            record_decided(&mut tx, &row).await?;
+            let row = set_status(&mut tx, id, to, msg.as_deref(), by.map(|b| b.name.as_str())).await?;
+            record_decided(&mut tx, &row, by.map(|b| b.kind)).await?;
             tx.commit().await?;
             Ok(if to == ApprovalStatus::Expired { DecideOutcome::ExpiredDetached } else { DecideOutcome::DecidedDetached })
         }
@@ -761,7 +764,7 @@ pub async fn cancel_for_agent(pool: &PgPool, org: Uuid, agent: Uuid, message: &s
                     continue;
                 }
                 let row = set_status(&mut tx, id, ApprovalStatus::Cancelled, Some(message), None).await?;
-                record_decided(&mut tx, &row).await?;
+                record_decided(&mut tx, &row, None).await?;
             }
         }
         tx.commit().await?;

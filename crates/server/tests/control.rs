@@ -153,6 +153,9 @@ async fn tool_calls_are_decided_at_the_gateway_and_held_ones_wait_for_approval()
     }
     let approved = audit["records"].as_array().unwrap().iter().find(|r| r["event"] == "approval.approved").unwrap();
     assert_eq!(approved["data"]["decided_by"], "developer key");
+    // One actor, one role, whatever the record: the developer key acts as an org owner.
+    let roles: std::collections::BTreeSet<&str> = audit["records"].as_array().unwrap().iter().filter(|r| r["actor"] == "developer key").map(|r| r["actor_kind"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["admin"].into_iter().collect(), "{audit}");
     assert!(approved["data"]["approval"].as_str().unwrap().contains(&digest));
     assert_eq!(api.ok(Method::GET, "/v1/audit/verify", None).await["intact"], true);
 

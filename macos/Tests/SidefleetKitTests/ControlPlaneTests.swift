@@ -103,6 +103,9 @@ final class ControlPlaneTests: XCTestCase {
         XCTAssertEqual(store.verification?.intact, true)
         XCTAssertEqual(store.audit?.records.first?.prevHash, store.audit?.records.dropFirst().first?.hash, "each record carries the one before's hash")
         XCTAssertEqual(store.audit?.records.first?.investigation.count, 8)
+        // An actor has one role across every kind of record.
+        let roles = Dictionary(grouping: store.audit?.records ?? [], by: \.actor).mapValues { Set($0.map(\.actorKind)) }
+        XCTAssertTrue(roles.values.allSatisfy { $0.count == 1 }, "\(roles)")
     }
 
     @MainActor

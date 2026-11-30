@@ -1222,7 +1222,7 @@ async fn decide_tool(
     } else {
         serde_json::from_slice(&body).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("invalid body: {e}")))?
     };
-    let by = caller.user.as_ref().map_or_else(|| "developer key".to_string(), |u| u.login.clone());
+    let by = crate::control::audit::Actor::caller(&caller);
     let outcome = crate::approvals::decide(&state.pool, caller.org_id(), id, approval, approve, &by, req.message.as_deref()).await?;
     let (status, msg) = match outcome {
         DecideOutcome::Decided(a, ev) => {

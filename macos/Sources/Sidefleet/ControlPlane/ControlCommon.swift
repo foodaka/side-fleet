@@ -286,44 +286,56 @@ struct ActivityRows: View {
     var showOwner = true
     @Environment(Stores.self) private var stores
 
+    // The fixed columns leave room for the action at the narrowest window: the policy sits under
+    // the outcome rather than in a column of its own.
+    private enum W {
+        static let time: CGFloat = 58, agent: CGFloat = 150, event: CGFloat = 108, action: CGFloat = 170, outcome: CGFloat = 156
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                Text("Time").frame(width: 64, alignment: .leading)
-                Text(showOwner ? "Agent · owner" : "Agent").frame(width: 170, alignment: .leading)
-                Text("Event").frame(width: 120, alignment: .leading)
-                Text("Tool · action").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Outcome").frame(width: 150, alignment: .leading)
-                Text("Policy").frame(width: 150, alignment: .leading)
+            HStack(spacing: 12) {
+                Text("Time").frame(width: W.time, alignment: .leading)
+                Text(showOwner ? "Agent · owner" : "Agent").frame(width: W.agent, alignment: .leading)
+                Text("Event").frame(width: W.event, alignment: .leading)
+                Text("Tool · action").frame(minWidth: W.action, maxWidth: .infinity, alignment: .leading).layoutPriority(1)
+                Text("Outcome · policy").frame(width: W.outcome, alignment: .leading)
             }
+            .lineLimit(1)
             .font(SF.font(11.5, .medium))
             .foregroundStyle(SF.muted)
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
             ForEach(events) { e in
                 Divider()
-                HStack(spacing: 14) {
-                    Text(CPTime.clock(e.at)).font(SF.mono(11.5)).foregroundStyle(SF.muted).frame(width: 64, alignment: .leading)
+                HStack(alignment: .top, spacing: 12) {
+                    Text(CPTime.clock(e.at)).font(SF.mono(11.5)).foregroundStyle(SF.muted).frame(width: W.time, alignment: .leading)
                     VStack(alignment: .leading, spacing: 1) {
                         if let a = e.agent {
                             Button(a.name) { stores.route = .control(.agent(a.id)) }
                                 .buttonStyle(LinkButtonStyle(color: SF.ink, hoverColor: SF.muted))
                                 .font(SF.font(13, .medium))
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                                .help(a.name)
                         }
                         if showOwner, !e.ownerLabel.isEmpty {
                             Text(e.ownerLabel).font(SF.font(11.5)).foregroundStyle(e.owner == nil ? SF.queueInk : SF.muted).lineLimit(1)
                         }
                     }
-                    .frame(width: 170, alignment: .leading)
-                    Text(e.typeLabel).font(SF.font(12.5)).foregroundStyle(SF.muted).frame(width: 120, alignment: .leading)
-                    HStack(spacing: 6) {
-                        Text(e.tool).font(SF.mono(12)).foregroundStyle(SF.muted)
-                        Text(e.action).font(SF.mono(12)).lineLimit(1).truncationMode(.tail).help(e.action)
+                    .frame(width: W.agent, alignment: .leading)
+                    Text(e.typeLabel).font(SF.font(12.5)).foregroundStyle(SF.muted).frame(width: W.event, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(e.tool).font(SF.mono(11.5)).foregroundStyle(SF.muted).lineLimit(1)
+                        Text(e.action).font(SF.mono(12)).lineLimit(2).truncationMode(.tail).help(e.action)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    CPChip(label: e.outcomeLabel).frame(width: 150, alignment: .leading)
-                    Text(e.policy?.name ?? "None").font(SF.font(12)).foregroundStyle(SF.muted).lineLimit(1).frame(width: 150, alignment: .leading)
+                    .frame(minWidth: W.action, maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        CPChip(label: e.outcomeLabel)
+                        Text(e.policy?.name ?? "No policy").font(SF.font(11.5)).foregroundStyle(SF.muted).lineLimit(1).help(e.policy?.name ?? "")
+                    }
+                    .frame(width: W.outcome, alignment: .leading)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)

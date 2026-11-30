@@ -32,9 +32,17 @@ struct PoliciesScreen: View {
                 CPEmpty(symbol: "checkmark.shield", title: "No policies yet",
                         detail: "Pick Watch only, Balanced or Strict above and Sidefleet adds its default policies, which you can then change.")
             } else {
-                HStack(alignment: .top, spacing: 12) {
-                    list.frame(minWidth: 520)
-                    editor.frame(width: 360)
+                // Side by side when the window has room for both; else the editor under the list,
+                // rather than cut off at the right.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        list.frame(minWidth: 520)
+                        editor.frame(width: 360)
+                    }
+                    VStack(alignment: .leading, spacing: 12) {
+                        list
+                        editor.frame(maxWidth: .infinity)
+                    }
                 }
             }
             TryAction()

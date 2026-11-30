@@ -56,6 +56,8 @@ final class Stores {
     var feedbackOpen = false
     /// The agent whose Suspend sheet is open.
     var suspendAgent: String?
+    /// A machine's signed-out agent being signed in (its sheet is open).
+    var signInTarget: SignInTarget?
     /// Signing out ends the session this belongs to, so the session does it.
     @ObservationIgnored var onSignOut: (@MainActor () -> Void)?
     /// A thread whose screen should open its fork sheet (asked from the sidebar).

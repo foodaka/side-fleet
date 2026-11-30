@@ -291,6 +291,8 @@ private struct TurnRows: View {
             })
         case .policy(let notice):
             PolicyNoticeRow(notice: notice)
+        case .signedOut(let notice):
+            SignedOutRow(notice: notice)
         case .note(let note):
             NoteRow(note: note)
         case .log(_, let lines):

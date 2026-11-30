@@ -178,6 +178,7 @@ private struct MainView: View {
         .sheet(isPresented: $stores.renameOrgOpen) { RenameOrgSheet() }
         .sheet(isPresented: $stores.newOrgOpen) { NewOrgSheet() }
         .sheet(isPresented: $stores.feedbackOpen) { FeedbackSheet() }
+        .sheet(item: $stores.signInTarget) { SignInSheet(target: $0) }
     }
 
     private var title: String {

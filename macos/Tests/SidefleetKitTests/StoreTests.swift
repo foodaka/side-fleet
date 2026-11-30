@@ -127,7 +127,8 @@ final class StoreTests: XCTestCase {
         await fleet.refresh()
         let s = SidebarSections(runs: fleet.runs, userID: nil, teamScope: true, filtering: false, now: Date())
         XCTAssertEqual(s.active.first?.id, "demo-rate", "waiting on you comes first")
-        XCTAssertEqual(s.active.map(\.id), ["demo-rate", "demo-ledger", "demo-guide", "demo-audit"], "then running, then scheduled")
+        // A task back in the queue for a signed-out agent waits with the running ones.
+        XCTAssertEqual(s.active.map(\.id), ["demo-rate", "demo-ledger", "demo-guide", "demo-signin", "demo-audit"], "then running, then scheduled")
         XCTAssertEqual(s.snoozed.map(\.id), ["demo-review"])
         XCTAssertEqual(s.pinned.map(\.id), ["demo-images"], "pinned sits apart, at the top")
         XCTAssertFalse(s.groups.flatMap(\.runs).contains { $0.id == "demo-images" })
@@ -385,10 +386,12 @@ final class StoreTests: XCTestCase {
         let inbox = InboxStore(api: api)
         inbox.connect()
         await eventually("it loads") { inbox.loaded }
-        XCTAssertEqual(inbox.items.map(\.id), ["demo-checkout", "demo-stripe"])
+        XCTAssertEqual(inbox.items.map(\.id), ["demo-checkout", "demo-stripe", "demo-signin"])
         XCTAssertEqual(inbox.item(for: "demo-stripe")?.reason, "failed")
+        XCTAssertEqual(inbox.item(for: "demo-signin")?.reason, "signed_out")
+        XCTAssertEqual(inbox.item(for: "demo-signin")?.signIn?.machine, "Hetzner VPS")
         await inbox.dismiss("demo-checkout")
-        XCTAssertEqual(inbox.items.map(\.id), ["demo-stripe"])
+        XCTAssertEqual(inbox.items.map(\.id), ["demo-stripe", "demo-signin"])
         await inbox.clearAll()
         // A frame from before can still be on its way; the stream settles on the truth.
         await eventually("it empties") { inbox.items.isEmpty }

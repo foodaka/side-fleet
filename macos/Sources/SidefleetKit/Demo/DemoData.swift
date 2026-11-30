@@ -51,6 +51,11 @@ enum DemoData {
                     "can_clean_worktrees": .bool(id != "macbook-pro"),
                     "can_manage_prs": .bool(id != "macbook-pro"),
                     "new_repos_root": id == "macbook-pro" ? .null : .string("/home/dev/code"),
+                    "can_sign_in": .bool(id != "macbook-pro"),
+                    // Claude Code's sign-in on the VPS expired: it takes no Claude Code tasks.
+                    "signed_out": id == "hetzner-vps"
+                        ? [["agent": "claude", "since": iso(now.addingTimeInterval(-6 * 60)), "message": "Failed to authenticate: OAuth session expired and could not be refreshed"]]
+                        : [],
                 ],
             ]
         }
@@ -101,6 +106,10 @@ enum DemoData {
         [
             ["id": "demo-checkout", "run_id": "demo-checkout", "title": "The checkout e2e test is flaky on CI. Find out why and fix it", "repo": "github.com/acme/storefront", "agent": "claude", "reason": "finished", "label": "Finished, waiting for a reply", "since": iso(now.addingTimeInterval(-35 * 60))],
             ["id": "demo-stripe", "run_id": "demo-stripe", "title": "Upgrade Stripe SDK to v18 and fix the breaking changes", "repo": "github.com/acme/storefront", "agent": "claude", "reason": "failed", "label": "Failed", "since": iso(now.addingTimeInterval(-3600))],
+            ["id": "demo-signin", "run_id": "demo-signin", "title": "Rotate the webhook signing secret and update the docs", "repo": "github.com/acme/storefront", "agent": "claude",
+             "reason": "signed_out", "label": "Waiting: its agent is signed out",
+             "detail": "Claude Code on Hetzner VPS is signed out. Run `claude auth login` on Hetzner VPS, then it picks tasks up again.",
+             "sign_in": ["worker_id": "hetzner-vps", "machine": "Hetzner VPS", "agent": "claude"], "since": iso(now.addingTimeInterval(-6 * 60))],
         ]
     }
 
@@ -230,6 +239,17 @@ enum DemoData {
                                         "status": "pending", "expires_at": iso(now.addingTimeInterval(28 * 60))], ago(1.8)),
             ],
             waitingOnApproval: true)])
+
+        // Back in the queue: Claude Code's sign-in on the VPS expired as it started.
+        let signinAt = ago(6.2)
+        out.append([SeedRun(
+            json: run("demo-signin", "Rotate the webhook signing secret and update the docs", status: "queued", created: signinAt, session: nil, extra: ["pinned_worker_id": "hetzner-vps"]),
+            events: [
+                ("status", ["status": "running", "worker_id": "hetzner-vps"], signinAt),
+                ("status", ["status": "queued", "reason": "signed out", "agent": "claude", "worker_id": "hetzner-vps", "machine": "Hetzner VPS",
+                            "message": "Failed to authenticate: OAuth session expired and could not be refreshed", "elsewhere": false,
+                            "note": "Claude Code is signed out on Hetzner VPS, and no other machine can take it. It waits until Claude Code is signed in again."], ago(6)),
+            ])])
 
         // Scheduled for later.
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.date(bySettingHour: 7, minute: 0, second: 0, of: now) ?? now) ?? now

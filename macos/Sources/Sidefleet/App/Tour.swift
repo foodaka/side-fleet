@@ -39,6 +39,8 @@ enum Tour {
                 // The sidebar By project, then the icon picker over it.
                 ("sidebar-projects", .overview),
                 ("machines", .machines),
+                // Signing Claude Code in on a machine, at the step that asks for the code.
+                ("sign-in", .machines),
                 ("overview", .overview),
                 // Watch mode's card: what Balanced would have asked about or stopped.
                 ("overview-insight", .overview),
@@ -62,6 +64,7 @@ enum Tour {
                 if name == "sidebar-projects" { stores.fleet.projects.setView(.project) }
                 if name == "pr-sheet" { stores.prSheetThread = "demo-checkout" }
                 if name == "control-suspend" { stores.suspendAgent = "ag-mac-claude" }
+                if name == "sign-in" { stores.signInTarget = SignInTarget(workerID: "hetzner-vps", machine: "Hetzner VPS", agent: .claude) }
                 if name == "onboarding-safety" { stores.onboardingPreview = .safety }
                 if name == "first-task" { stores.onboardingPreview = .firstTask }
                 if name == "overview-insight" {
@@ -72,6 +75,12 @@ enum Tour {
                 }
                 stores.route = route
                 try? await Task.sleep(for: .seconds(name == "sidebar-projects" ? 3.5 : 2.5))
+                if name == "sign-in" {
+                    captureSheet(folder.appendingPathComponent("\(name)-\(suffix).png"))
+                    stores.signInTarget = nil
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
                 if name == "control-suspend" {
                     captureSheet(folder.appendingPathComponent("\(name)-\(suffix).png"))
                     stores.suspendAgent = nil

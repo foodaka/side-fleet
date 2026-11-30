@@ -36,6 +36,7 @@ struct MachinesScreen: View {
             VStack(alignment: .leading, spacing: 24) {
                 header
                 PendingMachines()
+                ForEach(SignInRules.targets(in: fleet.workers)) { SignedOutBanner(target: $0) }
                 if sorted.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("No machines yet").font(SF.font(15, .medium))

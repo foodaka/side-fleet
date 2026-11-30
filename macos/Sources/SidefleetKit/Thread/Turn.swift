@@ -125,6 +125,21 @@ public struct PolicyNotice: Sendable, Hashable, Identifiable {
     public var advice: String? { guidance ?? reason }
 }
 
+/// The run went back in the queue because its agent's sign-in expired on the machine
+/// (a `status` event with `reason: "signed out"`).
+public struct SignedOutNotice: Sendable, Hashable, Identifiable {
+    public var key: String
+    public var target: SignInTarget
+    /// The agent's own words.
+    public var message: String
+    /// Another machine can take the task now.
+    public var elsewhere: Bool
+    /// What happens to the task, in plain words.
+    public var note: String
+    public var at: Date
+    public var id: String { key }
+}
+
 public enum NoteTone: String, Sendable, Hashable { case muted, err, ok }
 
 public struct Note: Sendable, Hashable, Identifiable {
@@ -141,6 +156,7 @@ public enum TurnItem: Sendable, Hashable, Identifiable {
     case tool(ToolCall)
     case approval(ApprovalItem)
     case policy(PolicyNotice)
+    case signedOut(SignedOutNotice)
     case note(Note)
     case stderr(key: String, text: String, at: Date)
 
@@ -150,6 +166,7 @@ public enum TurnItem: Sendable, Hashable, Identifiable {
         case .tool(let t): t.key
         case .approval(let a): a.key
         case .policy(let p): p.key
+        case .signedOut(let s): s.key
         case .note(let n): n.key
         }
     }
@@ -162,6 +179,7 @@ public enum ItemGroup: Sendable, Hashable, Identifiable {
     case tools(key: String, [ToolCall])
     case approval(ApprovalItem)
     case policy(PolicyNotice)
+    case signedOut(SignedOutNotice)
     case note(Note)
     case log(key: String, [String])
 
@@ -170,6 +188,7 @@ public enum ItemGroup: Sendable, Hashable, Identifiable {
         case .text(let key, _), .tools(let key, _), .log(let key, _): key
         case .approval(let a): a.key
         case .policy(let p): p.key
+        case .signedOut(let s): s.key
         case .note(let n): n.key
         }
     }
@@ -309,6 +328,8 @@ public struct Turn: Sendable, Hashable, Identifiable {
                 out.append(.approval(a))
             case .policy(let p):
                 out.append(.policy(p))
+            case .signedOut(let s):
+                out.append(.signedOut(s))
             case .note(let n):
                 out.append(.note(n))
             case .stderr(let key, let text, _):
@@ -362,6 +383,20 @@ public struct Turn: Sendable, Hashable, Identifiable {
                 activity = "queued"
                 if p["started_early"]?.bool == true { run.startAt = nil }
                 if p["moved_from"]?.string != nil { movedFromMachine = p["lost_worker"]?.string }
+                if p["reason"]?.string == "signed out" {
+                    let agent = p["agent"]?.string.flatMap(AgentID.init(rawValue:)) ?? run.agent
+                    let worker = p["worker_id"]?.string ?? run.workerID ?? ""
+                    let target = SignInTarget(workerID: worker, machine: p["machine"]?.string ?? worker, agent: agent)
+                    let elsewhere = p["elsewhere"]?.bool ?? false
+                    let note = p["note"]?.string ?? (elsewhere
+                        ? "\(Format.agentName(agent)) is signed out on \(target.machine); another machine will take it."
+                        : "\(Format.agentName(agent)) is signed out on \(target.machine). The task waits until it is signed in again.")
+                    items.append(.signedOut(SignedOutNotice(key: key, target: target, message: p["message"]?.string ?? "", elsewhere: elsewhere, note: note, at: ev.at)))
+                    // It no longer runs there.
+                    run.workerID = nil
+                    run.startedAt = nil
+                    machine = nil
+                }
             } else if status == .running {
                 run.startedAt = run.startedAt ?? ev.at
                 run.workerID = p["worker_id"]?.string ?? run.workerID

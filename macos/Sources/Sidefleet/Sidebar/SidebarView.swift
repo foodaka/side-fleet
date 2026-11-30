@@ -879,6 +879,18 @@ struct InboxList: View {
                             row(tone: item.reason.toneColor, title: item.title, detail: item.label + (extra.isEmpty ? "" : " · \(extra)"), repo: Format.repoLabel(item.repo), age: item.since)
                         }
                         .buttonStyle(.plain)
+                        // Waiting on a signed-out agent: sign it in from here.
+                        if let target = item.signIn,
+                           SignInRules.canStart(fleet.workers.first { $0.id == target.workerID }, agent: target.agent, isOrgOwner: fleet.isOwner) {
+                            Button(SignInRules.button(target)) {
+                                onOpen()
+                                stores.signInTarget = target
+                            }
+                            .buttonStyle(SecondaryButtonStyle(height: 26))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 28)
+                            .padding(.bottom, 6)
+                        }
                     }
                     if inbox.items.isEmpty, !fleet.updateNotice {
                         Text(inbox.loaded ? "Nothing is waiting on you." : "Loading…")

@@ -462,6 +462,10 @@ public struct Capabilities: Sendable, Hashable, Decodable {
     public var canManagePRs: Bool
     /// Where this worker makes new projects (its repos folder); nil on builds that can't.
     public var newReposRoot: String?
+    /// Agents installed here whose sign-in expired: the machine takes no tasks for them.
+    public var signedOut: [SignedOutAgent]
+    /// This worker's build signs agents in when the page asks.
+    public var canSignIn: Bool
 
     public init(from decoder: Decoder) throws {
         let f = try Fields(decoder)
@@ -475,6 +479,23 @@ public struct Capabilities: Sendable, Hashable, Decodable {
         canCleanWorktrees = f.bool("can_clean_worktrees")
         canManagePRs = f.bool("can_manage_prs")
         newReposRoot = f.opt("new_repos_root")
+        signedOut = f.opt("signed_out") ?? []
+        canSignIn = f.bool("can_sign_in")
+    }
+}
+
+/// An agent on a machine whose sign-in expired.
+public struct SignedOutAgent: Sendable, Hashable, Decodable {
+    public var agent: AgentID
+    public var since: Date?
+    /// The agent's own words, one line.
+    public var message: String
+
+    public init(from decoder: Decoder) throws {
+        let f = try Fields(decoder)
+        agent = f.opt("agent") ?? .claude
+        since = f.date("since")
+        message = f.str("message")
     }
 }
 
@@ -527,6 +548,10 @@ public struct Worker: Sendable, Hashable, Decodable, Identifiable {
     }
 
     public func hasAgent(_ agent: AgentID) -> Bool { capabilities.agents?[agent] != nil }
+    /// Installed here, but its sign-in expired: it takes no tasks for this agent.
+    public func isSignedOut(_ agent: AgentID) -> Bool { capabilities.signedOut.contains { $0.agent == agent } }
+    /// Installed and signed in: it can take tasks for this agent.
+    public func canRun(_ agent: AgentID) -> Bool { hasAgent(agent) && !isSignedOut(agent) }
     public func hasRepo(_ key: String) -> Bool { capabilities.repos.contains { $0.key == key } }
 }
 
@@ -736,9 +761,12 @@ public struct InboxItem: Sendable, Hashable, Decodable, Identifiable {
     public var label: String
     public var detail: String?
     public var since: Date
+    /// Waiting on an agent whose sign-in expired: where, for a Sign in button.
+    public var signIn: SignInTarget?
 
     public init(from decoder: Decoder) throws {
         let f = try Fields(decoder)
+        signIn = f.opt("sign_in")
         id = try f.req("id")
         runID = f.opt("run_id") ?? id
         title = f.str("title")

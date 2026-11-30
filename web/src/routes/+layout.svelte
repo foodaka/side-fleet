@@ -21,6 +21,7 @@
 	import RepoPicker from '#lib/sf/ui/RepoPicker.svelte';
 	import NewProject from '#lib/sf/ui/NewProject.svelte';
 	import FeedbackDialog from '#lib/sf/ui/FeedbackDialog.svelte';
+	import AgentSignIn from '#lib/sf/ui/AgentSignIn.svelte';
 	import InboxBell from '#lib/sf/ui/InboxBell.svelte';
 	import { inbox } from '#lib/sf/inbox.svelte';
 	import { fleet } from '#lib/sf/state.svelte';
@@ -239,3 +240,4 @@
 <MyMachinesDialog />
 <RenameOrgDialog />
 <FeedbackDialog />
+<AgentSignIn />

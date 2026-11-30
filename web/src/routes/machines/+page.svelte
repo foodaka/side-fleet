@@ -8,6 +8,8 @@
 	import FleetMap from '#lib/sf/ui/FleetMap.svelte';
 	import PendingMachines from '#lib/sf/ui/PendingMachines.svelte';
 	import WorkerTokens from '#lib/sf/ui/WorkerTokens.svelte';
+	import SignedOutNotice from '#lib/sf/ui/SignedOutNotice.svelte';
+	import { signedOutOf } from '#lib/sf/signin.svelte';
 
 	let hover = $state<string | null>(null);
 
@@ -21,6 +23,8 @@
 	const slotsTotal = $derived(fleet.online.reduce((a, w) => a + (w.capabilities.slots?.parallel ?? 0), 0));
 	const outdated = $derived(fleet.workers.filter((w) => w.online && w.outdated && !w.update_requested).length);
 	const limits = $derived(fleet.org?.limits);
+	/** Agents signed out on a machine: a banner each, until signed in again. */
+	const signedOut = $derived(fleet.workers.flatMap((w) => signedOutOf(w).map((s) => ({ w, s }))));
 </script>
 
 <svelte:head><title>Machines · Sidefleet</title></svelte:head>
@@ -49,6 +53,10 @@
 	</header>
 
 	<PendingMachines />
+
+	{#each signedOut as { w, s } (w.id + s.agent)}
+		<SignedOutNotice worker_id={w.id} machine={w.display_name} agent={s.agent} />
+	{/each}
 
 	{#if sorted.length}
 		<FleetMap bind:hover />

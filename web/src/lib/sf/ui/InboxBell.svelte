@@ -5,7 +5,9 @@
 	import Inbox from '@lucide/svelte/icons/inbox';
 	import { fleet } from '../state.svelte';
 	import { inbox, reasonTone } from '../inbox.svelte';
-	import { ago, repoLabel } from '../format';
+	import { ago, agentName, repoLabel } from '../format';
+	import { canSignIn, codeSpans, signInDialog } from '../signin.svelte';
+	import type { InboxItem } from '../types';
 
 	let { side = 'bottom', align = 'start', row = false, class: className = '' }: {
 		side?: 'bottom' | 'right';
@@ -40,6 +42,13 @@
 	function clearAll() {
 		fleet.clearUpdateNotice();
 		void inbox.clearAll();
+	}
+
+	function signIn(i: InboxItem) {
+		const s = i.sign_in;
+		if (!s?.worker_id) return;
+		open = false;
+		signInDialog.open({ worker_id: s.worker_id, machine: s.machine ?? s.worker_id, agent: s.agent });
 	}
 
 	function detail(d?: string) {
@@ -100,13 +109,23 @@
 					<span class="mt-[5px] size-2 shrink-0 rounded-full {reasonTone(i.reason)}" aria-hidden="true"></span>
 					<span class="flex min-w-0 flex-1 flex-col gap-0.5">
 						<span class="truncate text-[13px] text-foreground">{i.title}</span>
-						<span class="truncate text-[11.5px] text-muted-foreground">
-							{i.label}{#if i.detail}&nbsp;· {detail(i.detail)}{/if}
-						</span>
+						{#if i.reason === 'signed_out' && i.detail}
+							<!-- What to run, in full: it's the point. -->
+							<span class="text-[11.5px] leading-snug text-muted-foreground">{#each codeSpans(i.detail) as piece, n (n)}{#if n % 2}<code class="font-mono text-foreground">{piece}</code>{:else}{piece}{/if}{/each}</span>
+						{:else}
+							<span class="truncate text-[11.5px] text-muted-foreground">
+								{i.label}{#if i.detail}&nbsp;· {detail(i.detail)}{/if}
+							</span>
+						{/if}
 						<span class="truncate font-mono text-[10.5px] text-faint">{repoLabel(i.repo)}</span>
 					</span>
 					<span class="tnum shrink-0 text-[11px] text-faint" title="Waiting since {new Date(i.since).toLocaleString()}">{ago(i.since, fleet.now)}</span>
 				</DropdownMenu.Item>
+				{#if i.reason === 'signed_out' && i.sign_in?.worker_id && canSignIn(i.sign_in.worker_id, i.sign_in.agent)}
+					<DropdownMenu.Item class="ml-[18px] px-2 py-1.5 text-[12.5px] font-medium text-foreground" onclick={() => signIn(i)}>
+						Sign in to {agentName(i.sign_in.agent)} on {i.sign_in.machine ?? i.sign_in.worker_id}
+					</DropdownMenu.Item>
+				{/if}
 			{:else}
 				{#if !fleet.updateNotice}
 					<p class="px-3 py-6 text-center text-xs text-muted-foreground">

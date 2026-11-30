@@ -71,6 +71,19 @@ export type Item =
 			guidance: string | null;
 			at: string;
 	  }
+	| {
+			/** The run went back in the queue because its agent's sign-in expired on the machine. */
+			kind: 'signed_out';
+			key: string;
+			agent: AgentId;
+			machine: string;
+			workerId: string | null;
+			/** What happens to the task now, from the control plane. */
+			note: string;
+			/** A machine took the task again since. */
+			resumed: boolean;
+			at: string;
+	  }
 	| { kind: 'note'; key: string; tone: 'muted' | 'err' | 'ok'; text: string; at: string; href?: string }
 	| { kind: 'stderr'; key: string; text: string; at: string };
 
@@ -397,12 +410,23 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 				t.items.push({ kind: 'note', key, at: ev.at, tone: 'muted', text: `${p.lost_worker ?? t.machine ?? 'The machine'} stopped responding. Moving the task to another machine.` });
 				break;
 			}
+			if (p.status === 'queued' && p.reason === 'signed out') {
+				t.activity = 'queued';
+				run.worker_id = null;
+				run.started_at = null;
+				t.items.push({
+					kind: 'signed_out', key, at: ev.at, agent: (p.agent ?? run.agent) as AgentId, machine: p.machine ?? p.worker_id ?? 'its machine',
+					workerId: p.worker_id ?? null, note: p.note ?? '', resumed: false
+				});
+				break;
+			}
 			if (p.status === 'queued') {
 				t.activity = 'queued';
 				if (p.started_early) run.start_at = null;
 				if (p.moved_from) t.movedFrom = p.lost_worker ?? null;
 			}
 			else if (p.status === 'running') {
+				for (const it of t.items) if (it.kind === 'signed_out') it.resumed = true;
 				run.started_at ??= ev.at;
 				run.worker_id = p.worker_id ?? run.worker_id;
 				t.machine = run.worker_id;

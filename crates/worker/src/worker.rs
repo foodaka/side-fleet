@@ -160,6 +160,8 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
     // control plane can fail runs we no longer execute; also keeps in-place runs one per repo.
     let active: ActiveRuns = Arc::new(Mutex::new(HashMap::new()));
     let running: RunningMap = Arc::default();
+    // Wakes a claim held while every agent was signed out, when a recheck finds one signed in.
+    let signed_in_again = Arc::new(tokio::sync::Notify::new());
 
     register_with_backoff(&client, &cfg, &caps, &active).await;
     // What the control plane takes, before the first run posts anything (the heartbeat
@@ -182,6 +184,7 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
         let active_count = active_count.clone();
         let active = active.clone();
         let running = running.clone();
+        let signed_in_again = signed_in_again.clone();
         // A worktree cleanup in progress, and its report until the control plane has it.
         let cleaning = Arc::new(AtomicBool::new(false));
         let cleaned = Arc::new(Mutex::new(None));
@@ -197,7 +200,9 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 if sign_ins_checked.elapsed() >= signin::recheck_every() && !caps.lock().await.signed_out.is_empty() {
                     sign_ins_checked = Instant::now();
                     let bins = (detect_opts.claude_bin.as_str(), detect_opts.codex_bin.as_str(), detect_opts.opencode_bin.as_str());
-                    signin::recheck(&caps, bins).await;
+                    if signin::recheck(&caps, bins).await {
+                        signed_in_again.notify_waiters();
+                    }
                 }
                 // Agents installed after start-up show up without a restart.
                 if agents_checked.elapsed() >= AGENT_RECHECK {
@@ -265,7 +270,7 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                             make_new_repos(client.clone(), cfg2.repos_root.clone(), caps.clone(), resp.new_repos);
                         }
                         if !resp.sign_ins.is_empty() {
-                            start_sign_ins(&client, &cfg2, &caps, resp.sign_ins);
+                            start_sign_ins(&client, &cfg2, &caps, resp.sign_ins, &signed_in_again);
                         }
                         if let Some(request) = resp.worktree_cleanup.filter(|_| !cleaning.swap(true, Ordering::SeqCst)) {
                             let (dir, active, cleaned) = (cfg2.worktrees_dir.clone(), active.clone(), cleaned.clone());
@@ -344,6 +349,24 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
         let agents: Vec<String> = caps.lock().await.claimable().iter().map(|a| a.as_str().to_string()).collect();
         if agents.is_empty() {
             drop(permit);
+            // Every agent here is signed out: hold a claim for no repo anyway, so a sign-in
+            // asked for on the page starts at once, and the claim ends (and tasks resume) as
+            // soon as one is signed in again.
+            let signed_out: Vec<String> = caps.lock().await.signed_out.iter().map(|s| s.agent.as_str().to_string()).collect();
+            if !signed_out.is_empty() {
+                let slots = Slots { parallel: cfg.parallel.max(1), active: active_count.load(Ordering::Relaxed) };
+                let claimed = tokio::select! {
+                    c = client.claim(&[], &[], &signed_out, &slots, CLAIM_WAIT) => c,
+                    _ = signed_in_again.notified() => continue,
+                };
+                match claimed {
+                    Ok(Claimed::SignIns(jobs)) => start_sign_ins(&client, &cfg, &caps, jobs, &signed_in_again),
+                    Ok(Claimed::NewRepos(jobs)) => make_new_repos(client.clone(), cfg.repos_root.clone(), caps.clone(), jobs),
+                    Ok(_) => {}
+                    Err(_) => tokio::time::sleep(cfg.poll_interval.max(Duration::from_secs(10))).await,
+                }
+                continue;
+            }
             tokio::time::sleep(cfg.poll_interval.max(Duration::from_secs(10))).await;
             continue;
         }
@@ -370,7 +393,7 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
             Ok(Claimed::SignIns(jobs)) => {
                 drop(permit);
                 backoff.reset();
-                start_sign_ins(&client, &cfg, &caps, jobs);
+                start_sign_ins(&client, &cfg, &caps, jobs, &signed_in_again);
             }
             Ok(Claimed::Run(run)) => {
                 let run = *run;
@@ -1115,12 +1138,18 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
     report_finish(client, run_id, outcome.status, outcome.result, outcome.usage_limit, outcome.signed_out).await;
 }
 
-/// Sign agents in, as the page asked: one at a time per agent.
-fn start_sign_ins(client: &ControlClient, cfg: &WorkerConfig, caps: &Arc<Mutex<Capabilities>>, jobs: Vec<sidefleet_core::SignInJob>) {
+/// Sign agents in, as the page asked. `signed_in` is told when one is, so a claim held
+/// while every agent was signed out ends and tasks resume at once.
+fn start_sign_ins(client: &ControlClient, cfg: &WorkerConfig, caps: &Arc<Mutex<Capabilities>>, jobs: Vec<sidefleet_core::SignInJob>, signed_in: &Arc<tokio::sync::Notify>) {
     for job in jobs {
         let bin = signin::bin_for(job.agent, &cfg.claude_bin, &cfg.codex_bin, &cfg.opencode_bin).to_string();
         tracing::info!(agent = %job.agent, "signing in, as asked on the page");
-        tokio::spawn(signin::run(client.clone(), job, bin, caps.clone()));
+        let (client, caps, signed_in) = (client.clone(), caps.clone(), signed_in.clone());
+        tokio::spawn(async move {
+            if signin::run(client, job, bin, caps).await {
+                signed_in.notify_waiters();
+            }
+        });
     }
 }
 

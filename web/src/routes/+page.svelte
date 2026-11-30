@@ -28,6 +28,8 @@
 	import SlashMenu from '#lib/sf/ui/SlashMenu.svelte';
 	import SafetyStep from '#lib/sf/ui/SafetyStep.svelte';
 	import SafetyLine from '#lib/sf/ui/SafetyLine.svelte';
+	import SignedOutNotice from '#lib/sf/ui/SignedOutNotice.svelte';
+	import { isSignedOut } from '#lib/sf/signin.svelte';
 	import StepStrip from '#lib/sf/ui/StepStrip.svelte';
 	import { control } from '#lib/sf/control.svelte';
 	import { MODES } from '#lib/sf/control';
@@ -98,8 +100,17 @@
 	});
 	/** Online machines that have the repo. */
 	const withRepo = $derived(repo ? fleet.myOnline.filter((w) => (w.capabilities.repos ?? []).some((r) => repoKey(r) === repo)) : []);
-	/** ...and the agent; the machine menu only shows when there is a choice. */
-	const machines = $derived(withRepo.filter((w) => hasAgent(w, agent)));
+	/** ...and the agent, signed in; the machine menu only shows when there is a choice. */
+	const machines = $derived(withRepo.filter((w) => hasAgent(w, agent) && !isSignedOut(w, agent)));
+	/** Usable means installed and signed in: an agent signed out everywhere isn't offered. */
+	const usable = (w: (typeof withRepo)[number], a: AgentId) => hasAgent(w, a) && !isSignedOut(w, a);
+	/** Agents installed on your online machines but signed out on every one of them. */
+	const signedOutEverywhere = $derived(
+		AGENTS.flatMap((a) => {
+			const have = fleet.myOnline.filter((w) => hasAgent(w, a.id));
+			return have.length && have.every((w) => isSignedOut(w, a.id)) ? [{ agent: a.id, machines: have }] : [];
+		})
+	);
 	// The remembered machine applies only where it has the repo and agent; otherwise any machine.
 	const pinned = $derived(machines.find((w) => w.id === machine));
 	const target = $derived(pinned ?? machines[0]);
@@ -128,7 +139,7 @@
 	// When no machine with this repo has the chosen agent, switch to one that does (not remembered).
 	$effect(() => {
 		if (!withRepo.length || machines.length) return;
-		const other = AGENTS.find((a) => withRepo.some((w) => hasAgent(w, a.id)));
+		const other = AGENTS.find((a) => withRepo.some((w) => usable(w, a.id)));
 		if (other && other.id !== agent) { agent = other.id; model = initialModel(other.id); effort = initialEffort(other.id); }
 	});
 
@@ -311,7 +322,14 @@
 						bind:model
 						bind:effort
 						{models}
-						unavailable={(a) => (repo && !withRepo.some((w) => hasAgent(w, a)) ? `Not on a machine with ${repoLabel(repo)}` : '')}
+						unavailable={(a) =>
+							signedOutEverywhere.some((s) => s.agent === a)
+								? 'Signed out on every machine'
+								: repo && withRepo.some((w) => hasAgent(w, a)) && !withRepo.some((w) => usable(w, a))
+									? `Signed out on every machine with ${repoLabel(repo)}`
+									: repo && !withRepo.some((w) => hasAgent(w, a))
+										? `Not on a machine with ${repoLabel(repo)}`
+										: ''}
 						onagent={pickAgent}
 						onmodel={pickModel}
 						oneffort={pickEffort}
@@ -362,6 +380,8 @@
 			<p class="min-h-5 text-center text-xs text-muted-foreground">
 				{#if !repos.length}
 					{#if online.size}Your machines have {online.size} git checkouts. <button type="button" class="text-foreground underline underline-offset-2" onclick={() => (fleet.pickerOpen = true)}>Choose the ones you work on</button>, or <button type="button" class="text-foreground underline underline-offset-2" onclick={() => (fleet.newProjectOpen = true)}>start a new project</button>.{:else}No git checkouts on your machines yet. <button type="button" class="text-foreground underline underline-offset-2" onclick={() => (fleet.newProjectOpen = true)}>Start a new project</button> or clone one.{/if}
+				{:else if repo && online.has(repo) && !target && withRepo.some((w) => hasAgent(w, agent))}
+					{agentName(agent)} is signed out on the machines with {repoLabel(repo)}. Sign it in, or pick another agent.
 				{:else if repo && online.has(repo) && !target}
 					None of the machines with {repoLabel(repo)} has {agentName(agent)}. Install it there, or pick another agent.
 				{:else if target}
@@ -374,6 +394,12 @@
 					{#if iso === 'worktree' && failover}<br />If that machine drops, the task moves to another one; its branch is pushed to origin as it goes.{/if}
 				{/if}
 			</p>
+			{#each signedOutEverywhere as s (s.agent)}
+				<p class="text-center text-xs text-muted-foreground">
+					{agentName(s.agent)} is signed out on every machine, so it isn't offered.
+					<SignedOutNotice compact worker_id={s.machines[0].id} machine={s.machines[0].display_name} agent={s.agent} />
+				</p>
+			{/each}
 			<SafetyLine />
 			{#if firstTask && committed.length}
 				<div class="flex flex-col items-center gap-2">

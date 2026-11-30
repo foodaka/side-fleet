@@ -179,6 +179,41 @@ export interface Capabilities {
 	version: string;
 	system?: SystemStats;
 	slots?: { parallel: number; active: number };
+	/** Agents installed here whose sign-in expired: the machine takes no tasks for them until signed in again. */
+	signed_out?: SignedOut[];
+	/** This machine's Sidefleet can sign agents in when the page asks. */
+	can_sign_in?: boolean;
+}
+
+/** An agent on a machine whose sign-in expired. */
+export interface SignedOut {
+	agent: AgentId;
+	since: string;
+	/** The agent's own words, one line. */
+	message?: string;
+}
+
+/** Which machine and agent to sign in (from a machine, a bell item or a task). */
+export interface SignInTarget {
+	worker_id: string;
+	machine: string;
+	agent: AgentId;
+}
+
+/** `GET /v1/sign-ins/:id`: a sign-in from the page, as it goes. `link` and `user_code` are sensitive. */
+export interface SignInState {
+	id: string;
+	agent: AgentId;
+	machine: string;
+	worker_id: string;
+	state: 'waiting' | 'starting' | 'link' | 'needs_code' | 'working' | 'done' | 'failed';
+	link: string | null;
+	user_code: string | null;
+	message: string | null;
+	/** Tasks that waited for this agent and can start now. */
+	resumed: number;
+	/** The command to run on the machine instead. */
+	manual: string;
 }
 
 export interface WorktreeItem {
@@ -421,7 +456,7 @@ export interface Enrollment {
 }
 
 /** Why a task waits on you (crates/server/src/attention.rs). */
-export type InboxReason = 'finished' | 'failed' | 'usage_limit' | 'machine_lost' | 'approval_needed';
+export type InboxReason = 'finished' | 'failed' | 'usage_limit' | 'machine_lost' | 'approval_needed' | 'signed_out';
 
 /** A task in the "waiting on you" inbox (`GET /v1/inbox`). */
 export interface InboxItem {
@@ -438,4 +473,6 @@ export interface InboxItem {
 	detail?: string;
 	/** When it started waiting. */
 	since: string;
+	/** Waiting on a signed-out agent: which machine and agent to sign in. */
+	sign_in?: { worker_id: string | null; machine: string | null; agent: AgentId } | null;
 }

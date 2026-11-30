@@ -138,8 +138,9 @@ pub fn asks_for_code(text: &str) -> bool {
 }
 
 /// Sign `job.agent` in on this machine, relaying to the control plane, and clear its mark
-/// when it works. Runs to the end (success, failure, cancel or the time limit).
-pub async fn run(client: ControlClient, job: SignInJob, bin: String, caps: std::sync::Arc<Mutex<Capabilities>>) {
+/// when it works. Runs to the end (success, failure, cancel or the time limit); true when
+/// the agent is signed in.
+pub async fn run(client: ControlClient, job: SignInJob, bin: String, caps: std::sync::Arc<Mutex<Capabilities>>) -> bool {
     let update = |state: &str, link: Option<String>, user_code: Option<String>, message: Option<String>| SignInUpdate {
         state: state.into(),
         link,
@@ -163,6 +164,7 @@ pub async fn run(client: ControlClient, job: SignInJob, bin: String, caps: std::
     };
     tracing::info!(agent = %job.agent, ok, "sign-in from the page ended");
     let _ = client.sign_in_update(job.id, &last).await;
+    ok
 }
 
 /// Run the sign-in command in a pseudo-terminal until it exits. Err says what went wrong,

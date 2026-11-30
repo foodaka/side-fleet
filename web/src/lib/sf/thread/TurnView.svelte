@@ -15,6 +15,7 @@
 	import ToolGroup from './ToolGroup.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
 	import PolicyNote from './PolicyNote.svelte';
+	import SignedOutNotice from '../ui/SignedOutNotice.svelte';
 	import ToolImages from './ToolImages.svelte';
 	import AttachedFiles from './AttachedFiles.svelte';
 	import ChangesCard from '../diff/ChangesCard.svelte';
@@ -216,6 +217,12 @@
 					<ApprovalCard item={it} agent={run.agent} {live} {ondecide} />
 				{:else if it.kind === 'policy'}
 					<PolicyNote item={it} />
+				{:else if it.kind === 'signed_out'}
+					{#if it.resumed}
+						<p class="py-1 text-[13px] text-muted-foreground">{agentName(it.agent)} on {it.machine} was signed out; the task went back in the queue and started again.</p>
+					{:else}
+						<SignedOutNotice class="my-1.5" worker_id={it.workerId} machine={it.machine} agent={it.agent} text={it.note || undefined} />
+					{/if}
 				{:else if it.kind === 'note'}
 					<p class="py-1 text-[13px] {it.tone === 'err' ? 'text-err-ink' : it.tone === 'ok' ? 'text-ok-ink' : 'text-muted-foreground'}">{#if it.href}<a href={it.href} target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:opacity-80">{it.text}</a>{:else}{it.text}{/if}</p>
 				{:else if it.kind === 'stderr-group'}

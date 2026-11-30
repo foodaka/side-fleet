@@ -98,7 +98,7 @@ private struct PendingApprovalCard: View {
                                 .buttonStyle(LinkButtonStyle(color: SF.ink, hoverColor: SF.muted))
                                 .font(SF.font(13.5, .semibold))
                         }
-                        Text(a.runtime).font(SF.font(12)).foregroundStyle(SF.muted)
+                        if let runtime = a.runtimeNote { Text(runtime).font(SF.font(12)).foregroundStyle(SF.muted) }
                     }
                     Text("Owner \(a.owner ?? "Unassigned") · requested \(Format.ago(a.createdAt, now: stores.fleet.now))")
                         .font(SF.font(12)).foregroundStyle(SF.muted)
@@ -137,7 +137,7 @@ private struct PendingApprovalCard: View {
                 }
                 HStack(alignment: .top, spacing: 14) {
                     fact("Task", a.task.isEmpty ? "None" : a.task, nil)
-                    fact("Repository · branch", a.repo.isEmpty ? "No repository" : a.repo, a.branch.isEmpty ? nil : a.branch, mono: true)
+                    fact("Repository · branch", a.repo.isEmpty ? "No repository" : a.repoLabel, a.branch.isEmpty ? nil : a.branch, mono: true, full: a.repo)
                     fact("Tool", a.tool, a.toolName == a.tool ? nil : a.toolName, mono: true)
                     if let p = a.policy {
                         fact("Why it needs approval", p.name, p.scopeLabel)
@@ -155,7 +155,7 @@ private struct PendingApprovalCard: View {
                 Button {
                     act { await stores.control.decide(a, approve: false) }
                 } label: {
-                    Label("Reject", systemImage: "xmark")
+                    Label("Deny", systemImage: "xmark")
                 }
                 .buttonStyle(SecondaryButtonStyle())
                 if a.kind == "policy" {
@@ -192,10 +192,12 @@ private struct PendingApprovalCard: View {
         }
     }
 
-    private func fact(_ label: String, _ value: String, _ note: String?, mono: Bool = false) -> some View {
+    private func fact(_ label: String, _ value: String, _ note: String?, mono: Bool = false, full: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(SF.font(11.5)).foregroundStyle(SF.muted)
-            Text(value).font(mono ? SF.mono(12.5) : SF.font(13)).lineLimit(2)
+            Text(value).font(mono ? SF.mono(12.5) : SF.font(13)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                .help(full ?? value)
+                .textSelection(.enabled)
             if let note { Text(note).font(SF.font(11.5)).foregroundStyle(SF.muted).lineLimit(2) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

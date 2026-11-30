@@ -21,10 +21,23 @@ final class ControlPlaneTests: XCTestCase {
         XCTAssertTrue(ControlInsight.pendingNote.contains("as soon as it flags a command, or after 3 commands"))
     }
 
+    func testTheApprovalCardSaysEachThingOnce() throws {
+        let held: ControlApproval = try decode([
+            "id": "ap-1", "status": "pending", "kind": "policy", "agent": ["id": "ag-1", "name": "Claude Code on studio"], "runtime": "Claude Code on studio",
+            "tool": "shell.exec", "tool_name": "Bash", "command": "ls", "context": ["repo": "example.invalid/qa/demo-app", "branch": "sidefleet/d29"],
+        ])
+        XCTAssertNil(held.runtimeNote, "the agent's name already says it")
+        XCTAssertEqual(held.repoLabel, "qa/demo-app")
+        var custom = held
+        custom.runtime = "Kubernetes"
+        XCTAssertEqual(custom.runtimeNote, "Kubernetes")
+        XCTAssertEqual(ControlLabels.outcome("rejected").label, "Denied")
+    }
+
     func testLabelsFollowThePages() {
         XCTAssertEqual(ControlLabels.status("waiting"), Labelled("Waiting on approval", .warn))
         XCTAssertEqual(ControlLabels.decision("require_approval"), Labelled("Approval required", .warn))
-        XCTAssertEqual(ControlLabels.approvalStatus("denied").label, "Rejected", "the API's denied is a rejection")
+        XCTAssertEqual(ControlLabels.approvalStatus("denied").label, "Denied", "the same word as the thread's Deny")
         XCTAssertEqual(ControlLabels.outcome("would_deny"), Labelled("Would deny", .err))
         XCTAssertEqual(ControlLabels.outcome("something_new").label, "Something new")
         XCTAssertEqual(ControlLabels.shortDigest("sha256:7f3a2b91e04c5d8f6a1bc91e"), "sha256:7f3a…c91e")

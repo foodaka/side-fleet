@@ -448,8 +448,14 @@ public struct ControlApproval: Sendable, Hashable, Decodable, Identifiable {
     }
 
     public var isPending: Bool { status == "pending" }
-    /// The API's `denied` is a rejection.
     public var statusLabel: Labelled { ControlLabels.approvalStatus(status) }
+    /// Where it runs, under the agent's name; nil when it would only say the name again
+    /// (a discovered agent is named after its runtime and machine).
+    public var runtimeNote: String? {
+        runtime.isEmpty || runtime == agent?.name ? nil : runtime
+    }
+    /// The repository as people read it (`acme/web`); the full id goes in the tooltip.
+    public var repoLabel: String { repo.isEmpty ? "" : Format.repoLabel(repo) }
     /// `sha256:7f3a…c91e`.
     public var shortDigest: String { ControlLabels.shortDigest(digest) }
 }
@@ -771,7 +777,7 @@ public enum ControlLabels {
         case "failed": Labelled("Failed", .err)
         case "succeeded": Labelled("Succeeded", .ok)
         case "approved": Labelled("Approved", .ok)
-        case "rejected": Labelled("Rejected", .err)
+        case "rejected": Labelled("Denied", .err)
         case "expired": Labelled("Expired", .off)
         case "cancelled": Labelled("Cancelled", .off)
         case "started": Labelled("Started", .run)
@@ -793,7 +799,7 @@ public enum ControlLabels {
         case "tool_call": "Tool call"
         case "permission_request": "Permission request"
         case "approval_approved": "Approval"
-        case "approval_rejected": "Rejection"
+        case "approval_rejected": "Approval denied"
         case "approval_expired": "Approval expired"
         case "approval_cancelled": "Approval cancelled"
         case "agent_suspended": "Agent suspended"
@@ -806,7 +812,7 @@ public enum ControlLabels {
         switch s {
         case "pending": Labelled("Pending", .warn)
         case "approved": Labelled("Approved", .ok)
-        case "denied": Labelled("Rejected", .err)
+        case "denied": Labelled("Denied", .err)
         case "expired": Labelled("Expired", .off)
         default: Labelled("Cancelled", .off)
         }

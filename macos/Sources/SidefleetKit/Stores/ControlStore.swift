@@ -230,9 +230,9 @@ public final class ControlStore {
     public func decide(_ a: ControlApproval, approve: Bool) async {
         do {
             _ = try await api.decideControlApproval(a.id, approve: approve)
-            fleet.toasts.show(approve ? "Approved" : "Rejected", detail: "\(a.agent?.name ?? "The agent") has been told, and the decision is in the audit log.")
+            fleet.toasts.show(approve ? "Approved" : "Denied", detail: "\(a.agent?.name ?? "The agent") has been told, and the decision is in the audit log.")
         } catch {
-            report(approve ? "Could not approve" : "Could not reject", error)
+            report(approve ? "Could not approve" : "Could not deny", error)
         }
         await loadApprovals()
     }

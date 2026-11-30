@@ -216,7 +216,7 @@ export const OUTCOME: Record<string, { label: string; tone: Tone }> = {
 	failed: { label: 'Failed', tone: 'err' },
 	succeeded: { label: 'Succeeded', tone: 'ok' },
 	approved: { label: 'Approved', tone: 'ok' },
-	rejected: { label: 'Rejected', tone: 'err' },
+	rejected: { label: 'Denied', tone: 'err' },
 	expired: { label: 'Expired', tone: 'off' },
 	cancelled: { label: 'Cancelled', tone: 'off' },
 	started: { label: 'Started', tone: 'run' },
@@ -236,7 +236,7 @@ export const EVENT_TYPES: Record<string, string> = {
 	tool_call: 'Tool call',
 	permission_request: 'Permission request',
 	approval_approved: 'Approval',
-	approval_rejected: 'Rejection',
+	approval_rejected: 'Approval denied',
 	approval_expired: 'Approval expired',
 	approval_cancelled: 'Approval cancelled',
 	agent_suspended: 'Agent suspended',
@@ -244,11 +244,11 @@ export const EVENT_TYPES: Record<string, string> = {
 };
 export const eventType = (t: string) => EVENT_TYPES[t] ?? t.replace(/_/g, ' ');
 
-/** An approval's status as people read it: the API's `denied` is a rejection. */
+/** An approval's status as people read it. */
 export const APPROVAL_STATUS: Record<ControlApproval['status'], { label: string; tone: Tone }> = {
 	pending: { label: 'Pending', tone: 'warn' },
 	approved: { label: 'Approved', tone: 'ok' },
-	denied: { label: 'Rejected', tone: 'err' },
+	denied: { label: 'Denied', tone: 'err' },
 	expired: { label: 'Expired', tone: 'off' },
 	cancelled: { label: 'Cancelled', tone: 'off' }
 };

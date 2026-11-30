@@ -9,7 +9,7 @@
 	import Lock from '@lucide/svelte/icons/lock';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import { fleet } from '#lib/sf/state.svelte';
-	import { rel } from '#lib/sf/format';
+	import { rel, repoLabel } from '#lib/sf/format';
 	import { decideApproval, listApprovals, policyScopeLabel, remaining, shortDigest, writeError, APPROVAL_STATUS, type ControlApproval } from '#lib/sf/control';
 	import { control } from '#lib/sf/control.svelte';
 	import Chip from '#lib/sf/ui/control/Chip.svelte';
@@ -45,9 +45,9 @@
 		try {
 			await decideApproval(r.id, verdict);
 			const who = r.agent?.name ?? 'The agent';
-			toast.success(`${verdict === 'approve' ? 'Approved' : 'Rejected'}. ${who} has been told, and the decision is in the audit log.`);
+			toast.success(`${verdict === 'approve' ? 'Approved' : 'Denied'}. ${who} has been told, and the decision is in the audit log.`);
 		} catch (e) {
-			toast.error(verdict === 'approve' ? 'Could not approve' : 'Could not reject', { description: writeError(e, 'an org owner or the agent’s owner') });
+			toast.error(verdict === 'approve' ? 'Could not approve' : 'Could not deny', { description: writeError(e, 'an org owner or the agent’s owner') });
 		}
 		busy = null;
 		await load();
@@ -93,7 +93,8 @@
 					<div class="min-w-0">
 						<div class="flex flex-wrap items-center gap-2">
 							{#if r.agent}<a class="font-medium hover:underline" href="#/control/agents/{r.agent.id}">{r.agent.name}</a>{:else}<span class="font-medium">Unknown agent</span>{/if}
-							<span class="text-[12px] text-muted-foreground">{r.runtime}</span>
+							<!-- A discovered agent is named after its runtime and machine: don't say it twice. -->
+							{#if r.runtime && r.runtime !== r.agent?.name}<span class="text-[12px] text-muted-foreground">{r.runtime}</span>{/if}
 						</div>
 						<div class="text-[12px] text-muted-foreground">Owner {r.owner?.login ?? 'unassigned'} · requested {rel(r.created_at, fleet.now)}</div>
 					</div>
@@ -110,7 +111,7 @@
 					{/if}
 					<div class="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-3.5 text-[13px]">
 						<div class="min-w-0"><div class="mb-0.5 text-[11.5px] text-muted-foreground">Task</div><div class="line-clamp-3">{r.context?.task || 'Not reported'}</div></div>
-						<div class="min-w-0"><div class="mb-0.5 text-[11.5px] text-muted-foreground">Repository · branch</div><div class="truncate font-mono text-[12px]">{r.context?.repo || 'no repository'}</div>{#if r.context?.branch}<div class="truncate font-mono text-[12px] text-muted-foreground">{r.context.branch}</div>{/if}</div>
+						<div class="min-w-0"><div class="mb-0.5 text-[11.5px] text-muted-foreground">Repository · branch</div><div class="font-mono text-[12px] [overflow-wrap:anywhere]" title={r.context?.repo || undefined}>{r.context?.repo ? repoLabel(r.context.repo) : 'no repository'}</div>{#if r.context?.branch}<div class="truncate font-mono text-[12px] text-muted-foreground">{r.context.branch}</div>{/if}</div>
 						<div class="min-w-0"><div class="mb-0.5 text-[11.5px] text-muted-foreground">Tool</div><div class="font-mono text-[12px]">{r.tool || r.tool_name}</div>{#if r.tool_name && r.tool_name !== r.tool}<div class="text-[12px] text-muted-foreground">{r.tool_name}</div>{/if}</div>
 						<div class="min-w-0"><div class="mb-0.5 text-[11.5px] text-muted-foreground">Why it needs approval</div><div>{w.name}</div><div class="text-[12px] text-muted-foreground">{w.note}</div></div>
 					</div>
@@ -119,7 +120,7 @@
 					<span class="mr-auto text-[12px] text-muted-foreground">
 						{#if r.can_decide}You can decide this as {fleet.isOwner ? 'an org owner' : 'the agent’s owner'}.{:else}Only an org owner or the agent’s owner can decide this.{/if}
 					</span>
-					<Button variant="outline" size="sm" class="h-8 bg-card" disabled={!r.can_decide || busy === r.id} onclick={() => decide(r, 'reject')}><X class="size-3.5" />Reject</Button>
+					<Button variant="outline" size="sm" class="h-8 bg-card" disabled={!r.can_decide || busy === r.id} onclick={() => decide(r, 'reject')}><X class="size-3.5" />Deny</Button>
 					<Button size="sm" class="h-8" disabled={!r.can_decide || busy === r.id} onclick={() => decide(r, 'approve')}><Check class="size-3.5" />Approve once</Button>
 				</div>
 			</article>

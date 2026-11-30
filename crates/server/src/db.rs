@@ -1199,6 +1199,39 @@ pub async fn get_run(pool: &PgPool, org: Uuid, id: Uuid) -> sqlx::Result<Option<
     Ok(row.as_ref().map(row_to_run))
 }
 
+/// Why a queued thread waits when the reason is a suspension: every online machine that could
+/// run its waiting message has that agent suspended. None when one could take it (it waits
+/// its turn), or when no machine could at all (the page already says so).
+pub async fn suspended_block(pool: &PgPool, root: Uuid) -> sqlx::Result<Option<Value>> {
+    let rows = sqlx::query(&format!(
+        "SELECT w.id AS worker_id, w.display_name, a.id AS agent_id, a.name AS agent_name, a.suspended_at, a.suspended_by, a.suspend_reason, r.agent
+           FROM runs r
+           JOIN workers w ON {CAN_RUN}
+           LEFT JOIN agents a ON a.org_id = w.org_id AND a.worker_id = w.id AND a.kind = r.agent AND a.source = 'discovered'
+          WHERE r.id = (SELECT q.id FROM runs q WHERE (q.id = $1 OR q.parent_id = $1) AND q.status = 'queued' ORDER BY q.created_at LIMIT 1)
+          ORDER BY w.id"
+    ))
+    .bind(root)
+    .fetch_all(pool)
+    .await?;
+    if rows.is_empty() || rows.iter().any(|r| r.get::<Option<DateTime<Utc>>, _>("suspended_at").is_none()) {
+        return Ok(None);
+    }
+    let r = &rows[0];
+    let agent = Agent::parse(r.get::<&str, _>("agent")).unwrap_or(Agent::Claude);
+    Ok(Some(json!({
+        "reason": "agent_suspended",
+        "agent_id": r.get::<Option<Uuid>, _>("agent_id"),
+        "agent": agent.as_str(),
+        "agent_name": r.get::<Option<String>, _>("agent_name"),
+        "machine": r.get::<String, _>("display_name"),
+        "worker_id": r.get::<String, _>("worker_id"),
+        "by": r.get::<Option<String>, _>("suspended_by"),
+        "why": r.get::<Option<String>, _>("suspend_reason"),
+        "at": r.get::<Option<DateTime<Utc>>, _>("suspended_at"),
+    })))
+}
+
 /// Root runs (threads), pinned ones first (so the limit never drops them), then newest activity first, with thread status (the running
 /// message if any, else the latest), follow-up count, and what that message runs with.
 pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> sqlx::Result<Vec<RunSummary>> {
@@ -1228,7 +1261,7 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
     .bind(org)
     .fetch_all(pool)
     .await?;
-    Ok(rows
+    let mut out: Vec<RunSummary> = rows
         .iter()
         .map(|r| {
             let ts: String = r.get("thread_status");
@@ -1245,9 +1278,15 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
                 latest_model: r.get("latest_model"),
                 latest_effort: r.get("latest_effort"),
                 latest_worker_id: r.get("latest_worker_id"),
+                blocked: None,
             }
         })
-        .collect())
+        .collect();
+    // A queued thread only a suspended agent could run says so.
+    for s in out.iter_mut().filter(|s| s.thread_status == RunStatus::Queued) {
+        s.blocked = suspended_block(pool, s.run.id).await?;
+    }
+    Ok(out)
 }
 
 pub async fn events_since(pool: &PgPool, run_id: Uuid, from_seq: i64) -> sqlx::Result<Vec<RunEvent>> {

@@ -58,6 +58,9 @@ enum Tour {
                 ("control-approvals", .control(.approvals)),
                 ("control-policies", .control(.policies)),
                 ("control-audit", .control(.audit)),
+                // Last, as it adds a task: Codex suspended on its machine, the composer warns,
+                // then the task says why it waits.
+                ("new-task-suspended", .newTask),
             ]
             try? await Task.sleep(for: .seconds(2))
             for (name, route) in stops {
@@ -65,6 +68,13 @@ enum Tour {
                 if name == "pr-sheet" { stores.prSheetThread = "demo-checkout" }
                 if name == "control-suspend" { stores.suspendAgent = "ag-mac-claude" }
                 if name == "sign-in" { stores.signInTarget = SignInTarget(workerID: "hetzner-vps", machine: "Hetzner VPS", agent: .claude) }
+                if name == "new-task-suspended" {
+                    _ = try? await stores.api.suspendAgent("ag-mac-codex", reason: "Pushed to main twice without review.", revokeCredentials: false, cancelRunning: false)
+                    await stores.fleet.refresh()
+                    stores.newTask.pick(repo: "github.com/acme/docs")
+                    stores.newTask.pick(agent: .codex)
+                    stores.newTask.task = "Fix the broken links in the API reference"
+                }
                 if name == "onboarding-safety" { stores.onboardingPreview = .safety }
                 if name == "first-task" { stores.onboardingPreview = .firstTask }
                 if name == "overview-insight" {
@@ -99,6 +109,18 @@ enum Tour {
                 if name == "onboarding-safety" || name == "first-task" { stores.onboardingPreview = nil }
                 // Back to the demo's own level, which the rest of the tour (and the next run) expects.
                 if name == "overview-insight" { await stores.fleet.setEnforcement(.balanced, quiet: true) }
+                if name == "new-task-suspended" {
+                    if let id = await stores.newTask.run() {
+                        await stores.fleet.refresh()
+                        stores.route = .thread(id)
+                        try? await Task.sleep(for: .seconds(2.5))
+                        capture(folder.appendingPathComponent("thread-suspended-\(suffix).png"))
+                    }
+                    // Back as it was: the agent active again, the composer on Claude Code.
+                    try? await stores.api.reactivateAgent("ag-mac-codex")
+                    stores.newTask.pick(agent: .claude)
+                    await stores.fleet.refresh()
+                }
                 if name == "new-task" {
                     // The menu of skills a slash opens.
                     stores.newTask.task = "/"

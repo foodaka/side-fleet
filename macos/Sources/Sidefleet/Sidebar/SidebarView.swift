@@ -669,6 +669,10 @@ struct RunRow: View {
                 }
             } else if let start = run.run.startAt, run.run.isScheduled(now: fleet.now) {
                 withRepo("Scheduled · \(Format.startTime(start, now: fleet.now))")
+            } else if let block = run.blocked {
+                withRepo(block.short)
+                    .foregroundStyle(SF.errInk)
+                    .help(block.detail ?? block.note)
             } else {
                 withRepo("Waiting for a machine")
             }

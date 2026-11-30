@@ -122,6 +122,43 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(finished.held, 0, "nothing held in a finished task")
     }
 
+    func testATaskForASuspendedAgentSaysWhyItWaits() async throws {
+        let (api, fleet, prefs, d) = world()
+        d.set("codex", forKey: "sidefleet_agent")
+        _ = try await api.suspendAgent("ag-mac-codex", reason: "Pushed to main twice", revokeCredentials: false, cancelRunning: false)
+        await fleet.refresh()
+        XCTAssertEqual(fleet.suspendedAgent(on: "mac-mini", kind: .codex)?.id, "ag-mac-codex")
+        XCTAssertNil(fleet.suspendedAgent(on: "mac-mini", kind: .claude), "Claude Code there still works")
+
+        // The composer warns before the task is sent.
+        let model = NewTaskModel(fleet: fleet, prefs: prefs, defaults: d)
+        model.syncSelection()
+        model.pick(repo: "github.com/acme/docs")
+        model.task = "Fix the broken links"
+        XCTAssertEqual(model.suspended?.agent.id, "ag-mac-codex")
+        let warning = try XCTUnwrap(model.explanation(now: Date()).last).map(\.text).joined()
+        XCTAssertEqual(warning, "Codex is suspended on Mac mini by ada, so this task would wait until it's reactivated.")
+        XCTAssertTrue(model.canRun, "it can still be queued")
+
+        // Its row and thread say who suspended it and why.
+        let sent = await model.run()
+        let id = try XCTUnwrap(sent)
+        await fleet.refresh()
+        let block = try XCTUnwrap(fleet.runs.first { $0.id == id }?.blocked)
+        XCTAssertEqual(block.short, "Codex suspended on Mac mini")
+        XCTAssertEqual(block.detail, "Suspended by ada: Pushed to main twice")
+        XCTAssertEqual(block.agentID, "ag-mac-codex")
+
+        // Reactivating it lets the task start.
+        await fleet.reactivate(agentID: "ag-mac-codex", name: "Codex on mac-mini")
+        XCTAssertNil(fleet.suspendedAgent(on: "mac-mini", kind: .codex))
+        XCTAssertNil(model.suspended)
+        await eventually("the task starts") { fleet.runs.first { $0.id == id }?.blocked == nil }
+        let thread = ThreadStore(api: api, liveInterval: .milliseconds(1))
+        await thread.load(id)
+        await eventually("a machine takes it") { thread.turns.first?.run.status != .queued }
+    }
+
     func testFleetLoadsAndDerives() async {
         let (_, fleet, _, _) = world()
         await fleet.refresh()

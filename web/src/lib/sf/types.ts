@@ -133,6 +133,21 @@ export interface RunSummary extends Run {
 	latest_effort: string | null;
 	/** The last machine to take a message of the thread. */
 	latest_worker_id: string | null;
+	/** Why a queued thread can't start: every machine that could run it has the agent suspended. */
+	blocked?: SuspendedBlock | null;
+}
+
+export interface SuspendedBlock {
+	reason: 'agent_suspended';
+	/** The suspended agent's record on the control plane. */
+	agent_id: string | null;
+	agent: AgentId;
+	agent_name: string | null;
+	machine: string;
+	worker_id: string;
+	by: string | null;
+	why: string | null;
+	at: string | null;
 }
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired' | 'cancelled';

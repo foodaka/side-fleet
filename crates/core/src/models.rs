@@ -429,6 +429,11 @@ pub struct RunSummary {
     /// The last machine to take a message of the thread; a moved thread has changed machines.
     #[serde(default)]
     pub latest_worker_id: Option<String>,
+    /// A queued thread that no machine will take because the agent is suspended on every
+    /// machine that could run it: `{reason: "agent_suspended", agent_id, agent, machine,
+    /// worker_id, by, why, at}` (the first such machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

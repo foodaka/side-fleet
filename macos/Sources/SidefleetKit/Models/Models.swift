@@ -299,6 +299,8 @@ public struct RunSummary: Sendable, Hashable, Decodable, Identifiable {
     public var latestModel: String
     public var latestEffort: String?
     public var latestWorkerID: String?
+    /// Why a queued thread can't start: every machine that could run it has the agent suspended.
+    public var blocked: SuspendedBlock?
 
     public var id: String { run.id }
 
@@ -318,10 +320,58 @@ public struct RunSummary: Sendable, Hashable, Decodable, Identifiable {
         latestModel = f.opt("latest_model") ?? run.model
         latestEffort = f.opt("latest_effort") ?? run.effort
         latestWorkerID = f.opt("latest_worker_id") ?? run.workerID
+        blocked = f.opt("blocked")
     }
 
     public var isLive: Bool { threadStatus.isLive }
     public func isSnoozed(now: Date) -> Bool { (run.snoozedUntil ?? .distantPast) > now }
+}
+
+/// A queued task's agent is suspended on the machine that would run it: who did it and why.
+public struct SuspendedBlock: Sendable, Hashable, Decodable {
+    /// The suspended agent's record on the control plane.
+    public var agentID: String?
+    public var agent: AgentID
+    /// The agent's own name on the control plane, when it has one.
+    public var agentName: String?
+    public var machine: String
+    public var workerID: String
+    public var by: String?
+    public var why: String?
+    public var at: Date?
+
+    public init(agentID: String?, agent: AgentID, agentName: String? = nil, machine: String, workerID: String, by: String? = nil, why: String? = nil, at: Date? = nil) {
+        self.agentID = agentID
+        self.agent = agent
+        self.agentName = agentName
+        self.machine = machine
+        self.workerID = workerID
+        self.by = by
+        self.why = why
+        self.at = at
+    }
+
+    public init(from decoder: Decoder) throws {
+        let f = try Fields(decoder)
+        agentID = f.opt("agent_id")
+        agent = f.opt("agent") ?? .claude
+        agentName = f.opt("agent_name")
+        machine = f.str("machine")
+        workerID = f.str("worker_id")
+        by = f.opt("by")
+        why = f.opt("why")
+        at = f.date("at")
+    }
+
+    /// The sidebar row: "Claude Code suspended on <machine>".
+    public var short: String { "\(Format.agentName(agent)) suspended on \(machine)" }
+    /// The thread's notice.
+    public var note: String { "\(Format.agentName(agent)) is suspended on \(machine), so this task waits until it's reactivated." }
+    /// "Suspended by Dana: Unexpected writes to the ledger table".
+    public var detail: String? {
+        guard by != nil || why != nil else { return nil }
+        return "Suspended\(by.map { " by \($0)" } ?? "")\(why.map { ": \($0)" } ?? ".")"
+    }
 }
 
 public struct RunEvent: Sendable, Hashable, Decodable {

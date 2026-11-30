@@ -71,6 +71,8 @@ public final class FleetStore {
     public private(set) var updatesCleared: String
     /// The org's enforcement mode, as the control plane last said; nil until it has (or when it's too old to say).
     public private(set) var control: ControlMode?
+    /// Agents suspended on a machine: they take no new tasks there, whatever the mode.
+    public private(set) var suspendedAgents: [ControlAgent] = []
     /// What the policies saw while only watching (watch mode only).
     public private(set) var insight: ControlInsight?
     /// Bumped when "Keep watching" hides the insight card, so views re-read it.
@@ -120,6 +122,23 @@ public final class FleetStore {
     /// The org the app acts in.
     public var org: Org? { me?.orgs.first { $0.id == orgID } ?? me?.orgs.first }
     public var isOwner: Bool { org?.role == "owner" }
+
+    /// The suspended agent of this kind on that machine, if any.
+    public func suspendedAgent(on workerID: String?, kind: AgentID) -> ControlAgent? {
+        guard let workerID else { return nil }
+        return suspendedAgents.first { $0.workerID == workerID && $0.kind == kind.rawValue }
+    }
+
+    /// Reactivate a suspended agent from a task that waits for it (org owners only).
+    public func reactivate(agentID: String, name: String) async {
+        do {
+            try await api.reactivateAgent(agentID)
+            toasts.show("\(name) is active again")
+            await refresh(retry: false)
+        } catch {
+            toasts.error("Could not reactivate", error)
+        }
+    }
     public var running: Int { runs.filter { $0.threadStatus == .running }.count }
     public var waitingApprovals: Int { runs.filter { $0.isLive }.reduce(0) { $0 + $1.pendingApprovals } }
     /// How hard the org's policies bite: off when the control plane doesn't say.
@@ -234,6 +253,7 @@ public final class FleetStore {
             if setup == nil { setup = try? await api.setup() }
             // An older control plane has no modes, which is the same as off.
             control = try? await api.controlMode()
+            suspendedAgents = control == nil ? [] : ((try? await api.controlAgents()) ?? []).filter { $0.suspension != nil }
             insight = control?.mode == .watch ? try? await api.controlInsight() : nil
             await loadMembers()
             conn = .ok

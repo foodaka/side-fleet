@@ -141,7 +141,10 @@ private actor DemoWorld {
         }
         team.tick(now: now)
         if let data = try team.handle(method, seg, query: query, body: body, now: now) { return data }
-        if let data = try control.handle(method, seg, query: query, body: body, now: now, mode: mode) { return data }
+        if let data = try control.handle(method, seg, query: query, body: body, now: now, mode: mode) {
+            if method == "POST", seg.count == 4, seg[1] == "agents", seg[3] == "reactivate" { startUnblocked() }
+            return data
+        }
 
         switch (method, seg.count > 1 ? seg[1] : "") {
         case ("GET", "me") where seg.count == 2:
@@ -492,8 +495,35 @@ private actor DemoWorld {
         let run = DemoRun(json: json)
         runs[run.id] = run
         threads.insert([run.id], at: 0)
-        if json["start_at"]?.string == nil { play(run.id, script: DemoData.followUpScript(machine: worker)) }
+        // A task for an agent suspended on its machine waits, as it does on the control plane.
+        if json["start_at"]?.string == nil, control.suspended(worker: worker, kind: json["agent"]?.string ?? "claude") == nil {
+            play(run.id, script: DemoData.followUpScript(machine: worker))
+        }
         return run.id
+    }
+
+    /// Why a queued message can't start: its agent is suspended on the machine it would run on.
+    private func blocked(_ run: DemoRun) -> JSONValue? {
+        guard run.json["status"]?.string == "queued", run.json["start_at"]?.string == nil else { return nil }
+        let worker = run.json["pinned_worker_id"]?.string ?? "mac-mini"
+        guard let a = control.suspended(worker: worker, kind: run.json["agent"]?.string ?? "claude") else { return nil }
+        return [
+            "reason": "agent_suspended", "agent_id": a["id"] ?? .null, "agent": a["kind"] ?? "claude", "agent_name": a["name"] ?? .null,
+            "machine": workers.first { $0["id"]?.string == worker }?["display_name"] ?? .string(worker), "worker_id": .string(worker), "by": a["suspension"]?["by"] ?? .null,
+            "why": a["suspension"]?["reason"] ?? .null, "at": a["suspension"]?["at"] ?? .null,
+        ]
+    }
+
+    /// After a reactivation: the tasks that waited for the agent start.
+    private func startUnblocked() {
+        for t in threads {
+            guard let id = t.first, let run = runs[id], t.count == 1, run.json["status"]?.string == "queued", run.json["start_at"]?.string == nil,
+                  scripted[id] == nil else { continue }
+            let worker = run.json["pinned_worker_id"]?.string ?? "mac-mini"
+            if control.suspended(worker: worker, kind: run.json["agent"]?.string ?? "claude") == nil {
+                play(id, script: DemoData.followUpScript(machine: worker))
+            }
+        }
     }
 
     private func summaries(archived: Bool, now: Date) -> [JSONValue] {
@@ -518,6 +548,7 @@ private actor DemoWorld {
             json["latest_model"] = latest.json["model"] ?? ""
             json["latest_effort"] = latest.json["effort"] ?? .null
             json["latest_worker_id"] = latest.json["worker_id"] ?? .null
+            if let b = blocked(latest) { json["blocked"] = b }
             // A list row reports the running message's machine.
             json["worker_id"] = latest.json["worker_id"] ?? .null
             if latest.json["status"]?.string == "running" { json["started_at"] = latest.json["started_at"] ?? .null }

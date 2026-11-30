@@ -29,6 +29,7 @@
 	import SafetyStep from '#lib/sf/ui/SafetyStep.svelte';
 	import SafetyLine from '#lib/sf/ui/SafetyLine.svelte';
 	import SignedOutNotice from '#lib/sf/ui/SignedOutNotice.svelte';
+	import SuspendedNotice from '#lib/sf/ui/SuspendedNotice.svelte';
 	import { isSignedOut } from '#lib/sf/signin.svelte';
 	import StepStrip from '#lib/sf/ui/StepStrip.svelte';
 	import { control } from '#lib/sf/control.svelte';
@@ -117,6 +118,12 @@
 	const models = $derived(machineModels(pinned ? [pinned] : machines, agent));
 	const modelOk = $derived(modelValid(agent, model));
 	const canRun = $derived(!!task.trim() && !!repo && machines.length > 0 && modelOk && !busy);
+	/** The agent suspended on every machine the task could land on: it would wait until one is reactivated. */
+	const suspended = $derived.by(() => {
+		const on = pinned ? [pinned] : machines;
+		const hits = on.map((w) => ({ w, a: control.suspendedOn(w.id, agent) }));
+		return hits.length && hits.every((h) => h.a) ? hits[0] : null;
+	});
 	/** Live load of the machine the task lands on; only when there is one, not "whichever is free first". */
 	const stats = $derived(pinned || machines.length === 1 ? target?.capabilities.system : undefined);
 	/** Why the chosen machine may fail the task, if it can tell. */
@@ -394,6 +401,11 @@
 					{#if iso === 'worktree' && failover}<br />If that machine drops, the task moves to another one; its branch is pushed to origin as it goes.{/if}
 				{/if}
 			</p>
+			{#if suspended?.a}
+				<p class="text-center text-xs text-err-ink" role="status">
+					<SuspendedNotice compact agent={agent} machine={suspended.w.display_name} agent_id={suspended.a.id} name={suspended.a.name} by={suspended.a.suspension?.by} />
+				</p>
+			{/if}
 			{#each signedOutEverywhere as s (s.agent)}
 				<p class="text-center text-xs text-muted-foreground">
 					{agentName(s.agent)} is signed out on every machine, so it isn't offered.

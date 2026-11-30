@@ -5,7 +5,7 @@
 	import { fleet } from '../state.svelte';
 	import { seen } from '../seen.svelte';
 	import { inbox, reasonTone } from '../inbox.svelte';
-	import { agentModel, ago, dayGroup, duration, modelName, repoKey, repoLabel, scheduled, startTime } from '../format';
+	import { agentModel, agentName, ago, dayGroup, duration, modelName, repoKey, repoLabel, scheduled, startTime } from '../format';
 	import type { RunSummary } from '../types';
 	import StatusDot from './StatusDot.svelte';
 	import PrIcon from './PrIcon.svelte';
@@ -199,6 +199,8 @@
 							<span class="flex min-w-0 gap-1"><span class="truncate">{r.latest_worker_id ? fleet.workerName(r.latest_worker_id) : 'Starting'}</span><span class="shrink-0">· {duration(r.started_at, null, fleet.now) || 'starting'}</span></span>
 						{:else if r.start_at && later(r)}
 							Scheduled · {startTime(r.start_at, fleet.now)}{#if other}&nbsp;· {@render repoTag(r.repo)}{/if}
+						{:else if r.blocked}
+							<span class="text-err-ink" title="Suspended{r.blocked.by ? ` by ${r.blocked.by}` : ''}{r.blocked.why ? `: ${r.blocked.why}` : ''}">{agentName(r.blocked.agent)} suspended on {r.blocked.machine}</span>{#if other}&nbsp;· {@render repoTag(r.repo)}{/if}
 						{:else}
 							Waiting for a machine{#if other}&nbsp;· {@render repoTag(r.repo)}{/if}
 						{/if}

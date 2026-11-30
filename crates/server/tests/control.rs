@@ -258,6 +258,14 @@ async fn suspending_an_agent_stops_it_and_reactivating_lets_it_work_again() {
     let next = api.ok(Method::POST, "/v1/runs", Some(json!({"task": "again", "model": "claude-sonnet-5-5", "repo": "acme/api"}))).await;
     let (s, _) = api.worker(Method::POST, "/v1/worker/claim", Some(json!({"worker_id": "build-01", "repos": ["acme/api"], "busy_repos": [], "agents": ["claude"]}))).await;
     assert_eq!(s, StatusCode::NO_CONTENT, "a suspended agent claims nothing");
+    // The task says why it waits: the agent is suspended on the one machine that could run it.
+    let runs = api.ok(Method::GET, "/v1/runs", None).await;
+    let waiting = runs.as_array().unwrap().iter().find(|r| r["id"] == next["id"]).unwrap();
+    assert_eq!(waiting["blocked"]["reason"], "agent_suspended", "{waiting}");
+    assert_eq!(waiting["blocked"]["machine"], "build-01");
+    assert_eq!(waiting["blocked"]["by"], "developer key");
+    assert_eq!(waiting["blocked"]["why"], "Unexpected writes to the ledger table");
+    assert_eq!(waiting["blocked"]["agent_id"], id.as_str());
     // And the evaluator says why.
     let v = api.ok(Method::POST, "/v1/policy/evaluate", Some(json!({"agent_id": id, "tool": "fs.read", "action": "README.md"}))).await;
     assert_eq!(v["decision"], "deny");
@@ -267,6 +275,9 @@ async fn suspending_an_agent_stops_it_and_reactivating_lets_it_work_again() {
 
     let v = api.ok(Method::POST, &format!("/v1/agents/{id}/reactivate"), None).await;
     assert_eq!(v["status"], "idle");
+    let runs = api.ok(Method::GET, "/v1/runs", None).await;
+    let waiting = runs.as_array().unwrap().iter().find(|r| r["id"] == next["id"]).unwrap();
+    assert!(waiting["blocked"].is_null(), "reactivated: it just waits its turn");
     let (s, claimed) = api.worker(Method::POST, "/v1/worker/claim", Some(json!({"worker_id": "build-01", "repos": ["acme/api"], "busy_repos": [], "agents": ["claude"]}))).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(claimed["id"], next["id"]);

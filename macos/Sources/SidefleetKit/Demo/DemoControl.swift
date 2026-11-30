@@ -14,6 +14,11 @@ struct DemoControl {
 
     private static func iso(_ d: Date) -> JSONValue { .string(Timestamp.format(d)) }
 
+    /// The suspended agent of this kind on that machine, for a task that would wait for it.
+    func suspended(worker: String, kind: String) -> [String: JSONValue]? {
+        agents.first { $0["worker_id"]?.string == worker && $0["kind"]?.string == kind && $0["status"]?.string == "suspended" }
+    }
+
     init(now: Date) {
         start = now
         func ago(_ minutes: Double) -> JSONValue { Self.iso(now.addingTimeInterval(-minutes * 60)) }

@@ -91,6 +91,14 @@ public final class NewTaskModel {
     /// Live load of the machine the task lands on; only when there is one, not "whichever is free first".
     public var stats: SystemStats? { pinned != nil || machines.count == 1 ? target?.capabilities.system : nil }
 
+    /// The agent is suspended on every machine the task could land on, so it would wait for a reactivation.
+    public var suspended: (machine: Worker, agent: ControlAgent)? {
+        let on = pinned.map { [$0] } ?? machines
+        let hits = on.map { ($0, fleet.suspendedAgent(on: $0.id, kind: agent)) }
+        guard let first = hits.first, let a = first.1, hits.allSatisfy({ $0.1 != nil }) else { return nil }
+        return (first.0, a)
+    }
+
     /// Why the chosen machine may fail the task, if it can tell.
     public var warning: String? {
         guard let a = target?.capabilities.agents else { return nil }
@@ -142,6 +150,10 @@ public final class NewTaskModel {
         }
         if iso == "worktree", failover {
             lines.append([HintPart("If that machine drops, the task moves to another one; its branch is pushed to origin as it goes.")])
+        }
+        if let suspended {
+            let by = suspended.agent.suspension.map { $0.by.isEmpty ? "" : " by \($0.by)" } ?? ""
+            lines.append([HintPart("\(Format.agentName(agent)) is suspended on \(suspended.machine.displayName)\(by), so this task would wait until it's reactivated.", .warning)])
         }
         return lines
     }

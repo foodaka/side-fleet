@@ -238,6 +238,21 @@ private struct NewTaskForm: View {
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                         }
+                        if let suspended = model.suspended {
+                            if stores.fleet.isOwner {
+                                Button("Reactivate") {
+                                    Task { await stores.fleet.reactivate(agentID: suspended.agent.id, name: suspended.agent.name) }
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(SF.ink)
+                                .underline()
+                            } else {
+                                Button("See why") { stores.route = .control(.agent(suspended.agent.id)) }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(SF.ink)
+                                    .underline()
+                            }
+                        }
                     }
                 }
             }

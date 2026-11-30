@@ -1,6 +1,6 @@
 <script lang="ts">
 	// What agents may do: policies checked at the tool-call boundary, lowest priority number first.
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { Button } from '#lib/components/ui/button';
 	import { Input } from '#lib/components/ui/input';
@@ -39,6 +39,21 @@
 	let error = $state('');
 	/** The policy in the editor; '' is a new one. */
 	let selected = $state<string | null>(null);
+	/** A phone: the editor opens under the tapped row instead of after the whole list. */
+	let narrow = $state(typeof matchMedia !== 'undefined' && matchMedia('(max-width: 767px)').matches);
+	let editorEl = $state<HTMLFormElement | null>(null);
+	$effect(() => {
+		const m = matchMedia('(max-width: 767px)');
+		const f = () => (narrow = m.matches);
+		f();
+		m.addEventListener('change', f);
+		return () => m.removeEventListener('change', f);
+	});
+	// Bring the editor into view where it opened.
+	$effect(() => {
+		const el = editorEl;
+		if (el && narrow && selected !== null) untrack(() => requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })));
+	});
 	let draft = $state<PolicyInput & { tools_text: string; guidance: string }>(blank());
 	let saving = $state(false);
 
@@ -78,7 +93,8 @@
 			const ps = await listPolicies();
 			policies = [...ps].sort((a, b) => a.priority - b.priority);
 			error = '';
-			if (selected === null) {
+			// Beside the list there's room to show one at once; on a phone it waits for a tap.
+			if (selected === null && !narrow) {
 				const first = policies.find((p) => p.decision === 'require_approval') ?? policies[0];
 				if (first) pick(first);
 			}
@@ -191,6 +207,74 @@
 	const cols = 'grid grid-cols-[minmax(170px,2fr)_minmax(96px,.9fr)_minmax(128px,1fr)_48px_44px] items-center gap-3 min-w-[560px]';
 </script>
 
+{#snippet editor()}
+			<form bind:this={editorEl} onsubmit={save} class="flex min-w-0 flex-[1_1_320px] flex-col gap-3.5 rounded-xl border bg-card px-5 py-4.5 {narrow ? 'my-2 scroll-mt-4' : ''}">
+				<div class="flex items-center justify-between gap-2">
+					<h2 class="text-[14px] font-semibold">{selected ? 'Edit policy' : 'New policy'}{#if current?.edited}<span class="ml-2 text-[11.5px] font-normal text-muted-foreground">Edited by hand, so modes leave it alone</span>{/if}</h2>
+					<Chip tone={draft.active ? 'ok' : 'off'} dot={false}>{draft.active ? 'Active' : 'Inactive'}</Chip>
+				</div>
+				<fieldset disabled={!canWrite} class="m-0 flex flex-col gap-3.5 border-0 p-0">
+					<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Name<Input bind:value={draft.name} required maxlength={120} class="h-8.5 text-[13px] text-foreground placeholder:text-faint" /></label>
+					<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Description<Textarea bind:value={draft.description} rows={2} maxlength={500} class="text-[13px] text-foreground placeholder:text-faint" /></label>
+					<div class="grid grid-cols-2 gap-2.5">
+						<div class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Scope
+							<Select.Root type="single" value={draft.scope} onValueChange={(v) => { draft.scope = v as PolicyScope; draft.applies_to = ''; }}>
+								<Select.Trigger class="h-8.5 w-full text-[13px] text-foreground" aria-label="Scope">{SCOPE[draft.scope]}</Select.Trigger>
+								<Select.Content>{#each Object.entries(SCOPE) as [id, label] (id)}<Select.Item value={id} {label}>{label}</Select.Item>{/each}</Select.Content>
+							</Select.Root>
+						</div>
+						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Priority<Input type="number" min={1} bind:value={draft.priority} class="tnum h-8.5 text-[13px] text-foreground placeholder:text-faint" /></label>
+					</div>
+					<div class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Applies to
+						{#if draft.scope === 'org'}
+							<div class="text-[13px] text-foreground">All agents</div>
+						{:else if draft.scope === 'team'}
+							<Input bind:value={draft.applies_to} list="policy-teams" placeholder={examples.team} class="h-8.5 text-[13px] text-foreground placeholder:text-faint" />
+							<datalist id="policy-teams">{#each teams as t (t)}<option value={t}></option>{/each}</datalist>
+						{:else if draft.scope === 'repo'}
+							<Input bind:value={draft.applies_to} list="policy-repos" placeholder={examples.repo} class="h-8.5 font-mono text-[12.5px] text-foreground placeholder:text-faint" />
+							<datalist id="policy-repos">{#each repoKeys as r (r)}<option value={r}></option>{/each}</datalist>
+						{:else}
+							<Select.Root type="single" bind:value={draft.applies_to}>
+								<Select.Trigger class="h-8.5 w-full text-[13px] text-foreground" aria-label="Agent">{agents.find((a) => a.id === draft.applies_to)?.name ?? 'Choose an agent'}</Select.Trigger>
+								<Select.Content>{#each agents as a (a.id)}<Select.Item value={a.id} label={a.name}>{a.name}</Select.Item>{/each}</Select.Content>
+							</Select.Root>
+						{/if}
+					</div>
+					<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Tools and actions, one per line
+						<Textarea bind:value={draft.tools_text} rows={3} class="font-mono text-[12px] text-foreground placeholder:text-faint" placeholder={examples.tools} />
+					</label>
+					<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">What to do instead, told to the agent when it holds or blocks a call
+						<Input bind:value={draft.guidance} maxlength={300} class="h-8.5 text-[13px] text-foreground placeholder:text-faint" placeholder={examples.guidance} />
+					</label>
+					<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Action category<Input bind:value={draft.category} maxlength={120} class="h-8.5 text-[13px] text-foreground placeholder:text-faint" placeholder={examples.category} /></label>
+					<fieldset class="m-0 flex flex-col gap-1 border-0 p-0">
+						<legend class="mb-1 p-0 text-[11.5px] text-muted-foreground">Decision</legend>
+						<div class="flex">
+							{#each DECISIONS as d, i (d.id)}
+								<button
+									type="button"
+									aria-pressed={draft.decision === d.id}
+									class="h-8.5 flex-1 border border-input px-1 text-[12px] whitespace-nowrap {i === 0 ? 'rounded-l-lg' : ''} {i === DECISIONS.length - 1 ? 'rounded-r-lg' : ''} {i ? 'border-l-0' : ''} {draft.decision === d.id ? d.on : 'bg-card text-muted-foreground'}"
+									onclick={() => (draft.decision = d.id)}
+								>{d.label}</button>
+							{/each}
+						</div>
+					</fieldset>
+					<label class="flex items-center gap-2 text-[13px]"><Switch checked={draft.active} onchange={(v) => (draft.active = v)} aria-label="Active" />Active</label>
+				</fieldset>
+				<div class="flex flex-wrap items-center justify-between gap-2.5 border-t pt-3">
+					<span class="flex-[1_1_180px] text-[12px] text-muted-foreground">
+						{#if canWrite}Saving writes a <span class="font-mono">{selected ? 'policy.updated' : 'policy.created'}</span> record to the audit log.{:else}Only org owners can change policies.{/if}
+					</span>
+					<div class="flex gap-2">
+						{#if current && !current.builtin}<Button type="button" variant="outline" size="sm" class="h-8 text-err-ink" disabled={!canWrite} onclick={remove} aria-label="Delete policy"><Trash2 class="size-3.5" /></Button>{/if}
+						<Button type="submit" size="sm" class="h-8" disabled={!canWrite || saving || !draft.name.trim()}>{saving ? 'Saving…' : selected ? 'Save changes' : 'Create policy'}</Button>
+					</div>
+				</div>
+			</form>
+{/snippet}
+
 <svelte:head><title>Policies · Sidefleet</title></svelte:head>
 
 <section class="mx-auto flex w-full max-w-6xl flex-col gap-4.5 px-4 pt-8 pb-[calc(3rem+env(safe-area-inset-bottom))] md:px-8">
@@ -228,10 +312,26 @@
 		<p class="text-[13px] text-muted-foreground">Loading…</p>
 	{:else}
 		<div class="flex flex-wrap items-start gap-3">
-			<div class="min-w-0 flex-[3_1_600px] overflow-x-auto rounded-xl border bg-card">
-				<div class="{cols} px-4 py-2.5 text-[11.5px] font-medium text-muted-foreground"><span>Policy</span><span>Scope</span><span>Decision</span><span>Priority</span><span>Active</span></div>
+			<div class="min-w-0 flex-[3_1_600px] overflow-x-auto rounded-xl border bg-card max-md:overflow-x-visible">
+				<div class="{cols} px-4 py-2.5 text-[11.5px] font-medium text-muted-foreground max-md:hidden"><span>Policy</span><span>Scope</span><span>Decision</span><span>Priority</span><span>Active</span></div>
+				{#if narrow && selected === ''}<div class="border-t px-2">{@render editor()}</div>{/if}
 				{#each policies as p (p.id)}
 					{@const d = DECISION[p.decision]}
+					{#if narrow}
+						<!-- A phone: the decision on every row, the rest under the name. -->
+						<div class="flex items-start gap-3 border-t px-4 py-3 text-[13px] {p.id === selected ? 'bg-accent' : ''}">
+							<div class="min-w-0 flex-1">
+								<button type="button" class="text-left font-medium hover:underline" onclick={() => pick(p)} aria-expanded={p.id === selected}>{p.name}</button>{#if p.edited}<span class="ml-1.5 text-[11px] text-muted-foreground">edited</span>{/if}
+								<div class="line-clamp-2 text-[12px] text-muted-foreground">{p.description}</div>
+								<div class="mt-0.5 text-[12px] text-muted-foreground">{SCOPE[p.scope]}{#if appliesLabel(p) && p.scope !== 'org'} · {appliesLabel(p)}{/if} · priority <span class="tnum font-mono">{p.priority}</span></div>
+							</div>
+							<div class="flex shrink-0 flex-col items-end gap-2">
+								<Chip tone={p.active ? d.tone : 'off'}>{d.label}</Chip>
+								<Switch checked={p.active} onchange={(v) => toggle(p, v)} aria-label="{p.active ? 'Turn off' : 'Turn on'} {p.name}" />
+							</div>
+						</div>
+						{#if p.id === selected}<div class="px-2">{@render editor()}</div>{/if}
+					{:else}
 					<div class="{cols} border-t px-4 py-2.5 text-[13px] {p.id === selected ? 'bg-accent' : ''}">
 						<div class="min-w-0"><button type="button" class="text-left font-medium hover:underline" onclick={() => pick(p)}>{p.name}</button>{#if p.edited}<span class="ml-1.5 text-[11px] text-muted-foreground">edited</span>{/if}<div class="line-clamp-2 text-[12px] text-muted-foreground">{p.description}</div></div>
 						<div class="min-w-0"><div>{SCOPE[p.scope]}</div><div class="truncate text-[12px] text-muted-foreground">{appliesLabel(p)}</div></div>
@@ -239,77 +339,12 @@
 						<span class="tnum font-mono">{p.priority}</span>
 						<Switch checked={p.active} onchange={(v) => toggle(p, v)} aria-label="{p.active ? 'Turn off' : 'Turn on'} {p.name}" />
 					</div>
+					{/if}
 				{/each}
 				{#if !policies.length}<div class="border-t px-5 py-5 text-[13px] text-muted-foreground">{control.mode === 'off' ? 'No policies yet. Pick a mode above and Sidefleet sets up its defaults.' : 'No policies. Everything is denied.'}</div>{/if}
 			</div>
 
-			{#if selected !== null}
-				<form onsubmit={save} class="flex min-w-0 flex-[1_1_320px] flex-col gap-3.5 rounded-xl border bg-card px-5 py-4.5">
-					<div class="flex items-center justify-between gap-2">
-						<h2 class="text-[14px] font-semibold">{selected ? 'Edit policy' : 'New policy'}{#if current?.edited}<span class="ml-2 text-[11.5px] font-normal text-muted-foreground">Edited by hand, so modes leave it alone</span>{/if}</h2>
-						<Chip tone={draft.active ? 'ok' : 'off'} dot={false}>{draft.active ? 'Active' : 'Inactive'}</Chip>
-					</div>
-					<fieldset disabled={!canWrite} class="m-0 flex flex-col gap-3.5 border-0 p-0">
-						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Name<Input bind:value={draft.name} required maxlength={120} class="h-8.5 text-[13px] text-foreground placeholder:text-faint" /></label>
-						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Description<Textarea bind:value={draft.description} rows={2} maxlength={500} class="text-[13px] text-foreground placeholder:text-faint" /></label>
-						<div class="grid grid-cols-2 gap-2.5">
-							<div class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Scope
-								<Select.Root type="single" value={draft.scope} onValueChange={(v) => { draft.scope = v as PolicyScope; draft.applies_to = ''; }}>
-									<Select.Trigger class="h-8.5 w-full text-[13px] text-foreground" aria-label="Scope">{SCOPE[draft.scope]}</Select.Trigger>
-									<Select.Content>{#each Object.entries(SCOPE) as [id, label] (id)}<Select.Item value={id} {label}>{label}</Select.Item>{/each}</Select.Content>
-								</Select.Root>
-							</div>
-							<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Priority<Input type="number" min={1} bind:value={draft.priority} class="tnum h-8.5 text-[13px] text-foreground placeholder:text-faint" /></label>
-						</div>
-						<div class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Applies to
-							{#if draft.scope === 'org'}
-								<div class="text-[13px] text-foreground">All agents</div>
-							{:else if draft.scope === 'team'}
-								<Input bind:value={draft.applies_to} list="policy-teams" placeholder={examples.team} class="h-8.5 text-[13px] text-foreground placeholder:text-faint" />
-								<datalist id="policy-teams">{#each teams as t (t)}<option value={t}></option>{/each}</datalist>
-							{:else if draft.scope === 'repo'}
-								<Input bind:value={draft.applies_to} list="policy-repos" placeholder={examples.repo} class="h-8.5 font-mono text-[12.5px] text-foreground placeholder:text-faint" />
-								<datalist id="policy-repos">{#each repoKeys as r (r)}<option value={r}></option>{/each}</datalist>
-							{:else}
-								<Select.Root type="single" bind:value={draft.applies_to}>
-									<Select.Trigger class="h-8.5 w-full text-[13px] text-foreground" aria-label="Agent">{agents.find((a) => a.id === draft.applies_to)?.name ?? 'Choose an agent'}</Select.Trigger>
-									<Select.Content>{#each agents as a (a.id)}<Select.Item value={a.id} label={a.name}>{a.name}</Select.Item>{/each}</Select.Content>
-								</Select.Root>
-							{/if}
-						</div>
-						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Tools and actions, one per line
-							<Textarea bind:value={draft.tools_text} rows={3} class="font-mono text-[12px] text-foreground placeholder:text-faint" placeholder={examples.tools} />
-						</label>
-						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">What to do instead, told to the agent when it holds or blocks a call
-							<Input bind:value={draft.guidance} maxlength={300} class="h-8.5 text-[13px] text-foreground placeholder:text-faint" placeholder={examples.guidance} />
-						</label>
-						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Action category<Input bind:value={draft.category} maxlength={120} class="h-8.5 text-[13px] text-foreground placeholder:text-faint" placeholder={examples.category} /></label>
-						<fieldset class="m-0 flex flex-col gap-1 border-0 p-0">
-							<legend class="mb-1 p-0 text-[11.5px] text-muted-foreground">Decision</legend>
-							<div class="flex">
-								{#each DECISIONS as d, i (d.id)}
-									<button
-										type="button"
-										aria-pressed={draft.decision === d.id}
-										class="h-8.5 flex-1 border border-input px-1 text-[12px] whitespace-nowrap {i === 0 ? 'rounded-l-lg' : ''} {i === DECISIONS.length - 1 ? 'rounded-r-lg' : ''} {i ? 'border-l-0' : ''} {draft.decision === d.id ? d.on : 'bg-card text-muted-foreground'}"
-										onclick={() => (draft.decision = d.id)}
-									>{d.label}</button>
-								{/each}
-							</div>
-						</fieldset>
-						<label class="flex items-center gap-2 text-[13px]"><Switch checked={draft.active} onchange={(v) => (draft.active = v)} aria-label="Active" />Active</label>
-					</fieldset>
-					<div class="flex flex-wrap items-center justify-between gap-2.5 border-t pt-3">
-						<span class="flex-[1_1_180px] text-[12px] text-muted-foreground">
-							{#if canWrite}Saving writes a <span class="font-mono">{selected ? 'policy.updated' : 'policy.created'}</span> record to the audit log.{:else}Only org owners can change policies.{/if}
-						</span>
-						<div class="flex gap-2">
-							{#if current && !current.builtin}<Button type="button" variant="outline" size="sm" class="h-8 text-err-ink" disabled={!canWrite} onclick={remove} aria-label="Delete policy"><Trash2 class="size-3.5" /></Button>{/if}
-							<Button type="submit" size="sm" class="h-8" disabled={!canWrite || saving || !draft.name.trim()}>{saving ? 'Saving…' : selected ? 'Save changes' : 'Create policy'}</Button>
-						</div>
-					</div>
-				</form>
-			{/if}
+			{#if selected !== null && !narrow}{@render editor()}{/if}
 		</div>
 
 		<form onsubmit={tryIt} class="flex flex-col gap-3 rounded-xl border bg-card px-5 py-4.5">

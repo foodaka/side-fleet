@@ -335,12 +335,15 @@ struct ActivityRows: View {
 /// Save data where someone picks, for the audit export.
 @MainActor
 enum SaveFile {
-    static func save(_ data: Data, suggested name: String) {
+    /// Asks where, then writes. The file's URL, or nil when cancelled; throws when it can't be written.
+    @discardableResult
+    static func save(_ data: Data, suggested name: String) throws -> URL? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = name
         panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        try? data.write(to: url)
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        try data.write(to: url)
+        return url
     }
 }
 

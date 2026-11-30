@@ -146,7 +146,12 @@ struct AuditScreen: View {
         Task {
             if let data = await control.export(format: format) {
                 let stamp = Date().formatted(.iso8601.year().month().day())
-                SaveFile.save(data, suggested: "sidefleet-audit-\(stamp).\(format)")
+                do {
+                    let url = try SaveFile.save(data, suggested: "sidefleet-audit-\(stamp).\(format)")
+                    control.exported(data, format: format, to: url?.lastPathComponent)
+                } catch {
+                    control.exported(data, format: format, to: nil, error: error)
+                }
             }
             exporting = false
         }

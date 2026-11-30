@@ -314,6 +314,20 @@ public final class ControlStore {
 
     // MARK: Audit
 
+    /// How many records an export holds (a CSV's first line is its header).
+    public nonisolated static func exportedRecords(_ data: Data, format: String) -> Int {
+        let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+        return max(0, format == "csv" ? lines - 1 : lines)
+    }
+
+    /// Say what an export saved, or that it couldn't be written.
+    public func exported(_ data: Data, format: String, to file: String?, error: Error? = nil) {
+        if let error { return report("Could not save the export", error) }
+        guard let file else { return }
+        let n = Self.exportedRecords(data, format: format)
+        fleet.toasts.show("Exported \(n) record\(n == 1 ? "" : "s")", detail: "Saved as \(file).\(auditQuery.isEmpty ? "" : " Only the records matching your search.")")
+    }
+
     public func export(format: String) async -> Data? {
         do { return try await api.exportAudit(format: format, query: auditQuery) } catch {
             report("Could not export", error)

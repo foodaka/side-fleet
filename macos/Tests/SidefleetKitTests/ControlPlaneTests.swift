@@ -109,6 +109,26 @@ final class ControlPlaneTests: XCTestCase {
     }
 
     @MainActor
+    func testAnExportSaysWhatItSaved() async throws {
+        let fleet = FleetStore(api: API(backend: DemoBackend(speed: 50)), toasts: ToastCenter(), defaults: UserDefaults(suiteName: "cp-\(UUID())")!)
+        let store = ControlStore(fleet: fleet)
+        await store.loadAudit()
+        let total = store.audit?.records.count ?? 0
+        let csvData = await store.export(format: "csv")
+        let jsonlData = await store.export(format: "jsonl")
+        let csv = try XCTUnwrap(csvData)
+        let jsonl = try XCTUnwrap(jsonlData)
+        XCTAssertEqual(ControlStore.exportedRecords(csv, format: "csv"), total, "the header isn't a record")
+        XCTAssertEqual(ControlStore.exportedRecords(jsonl, format: "jsonl"), total)
+        store.exported(csv, format: "csv", to: "sidefleet-audit.csv")
+        XCTAssertEqual(fleet.toasts.toasts.last?.title, "Exported \(total) records")
+        XCTAssertEqual(fleet.toasts.toasts.last?.detail, "Saved as sidefleet-audit.csv.")
+        let before = fleet.toasts.toasts.count
+        store.exported(csv, format: "csv", to: nil)
+        XCTAssertEqual(fleet.toasts.toasts.count, before, "cancelled: nothing to say")
+    }
+
+    @MainActor
     func testActivityFiltersByOwnerOrNoOwner() async throws {
         let fleet = FleetStore(api: API(backend: DemoBackend(speed: 50)), toasts: ToastCenter(), defaults: UserDefaults(suiteName: "cp-\(UUID())")!)
         let store = ControlStore(fleet: fleet)

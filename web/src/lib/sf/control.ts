@@ -452,7 +452,8 @@ export const verifyAudit = () => api<AuditVerify>('/v1/audit/verify');
 export const summary = () => api<Summary>('/v1/control/summary');
 
 /** Download the audit log under `f` as a file. A plain link would not carry the developer key. */
-export async function exportAudit(format: 'csv' | 'jsonl', f: AuditFilter = {}) {
+/** Download the audit log; says what was saved: the file's name and how many records. */
+export async function exportAudit(format: 'csv' | 'jsonl', f: AuditFilter = {}): Promise<{ file: string; records: number }> {
 	const r = await fetch(`/v1/audit/export${qs({ ...f, format })}`, { headers: authHeaders(), credentials: 'same-origin' });
 	if (r.status === 401) throw new Unauthorized();
 	if (!r.ok) {
@@ -465,14 +466,18 @@ export async function exportAudit(format: 'csv' | 'jsonl', f: AuditFilter = {}) 
 		throw new ApiError(msg, r.status);
 	}
 	const blob = await r.blob();
+	const lines = (await blob.text()).split('\n').filter((l) => l.trim()).length;
+	const file = /filename="([^"]+)"/.exec(r.headers.get('content-disposition') ?? '')?.[1] ?? `sidefleet-audit-${new Date().toISOString().slice(0, 10)}.${format}`;
 	const url = URL.createObjectURL(blob);
 	const a = document.createElement('a');
 	a.href = url;
-	a.download = `sidefleet-audit-${new Date().toISOString().slice(0, 10)}.${format}`;
+	a.download = file;
 	document.body.append(a);
 	a.click();
 	a.remove();
 	setTimeout(() => URL.revokeObjectURL(url), 1000);
+	// A CSV's first line is its header.
+	return { file, records: Math.max(0, format === 'csv' ? lines - 1 : lines) };
 }
 
 /** The error to show for a failed write: a 403 names the role it needs. */

@@ -72,11 +72,17 @@
 		return () => clearInterval(t);
 	});
 
+	let exporting = $state<'' | 'csv' | 'jsonl'>('');
 	async function download(format: 'csv' | 'jsonl') {
+		if (exporting) return;
+		exporting = format;
 		try {
-			await exportAudit(format, { q: q.trim() || undefined });
+			const { file, records: n } = await exportAudit(format, { q: q.trim() || undefined });
+			toast.success(`Exported ${n} record${n === 1 ? '' : 's'}`, { description: `Saved as ${file} in your downloads.${q.trim() ? ' Only the records matching your search.' : ''}` });
 		} catch (e) {
 			toast.error('Could not export', { description: (e as Error).message });
+		} finally {
+			exporting = '';
 		}
 	}
 
@@ -102,8 +108,8 @@
 <section class="mx-auto flex w-full max-w-6xl flex-col gap-4.5 px-4 pt-8 pb-[calc(3rem+env(safe-area-inset-bottom))] md:px-8">
 	<PageHead title="Audit log" sub="Append-only record of every registration, policy change, approval, suspension and revocation.">
 		{#snippet actions()}
-			<Button variant="outline" size="sm" class="h-8 text-[13px]" onclick={() => download('csv')}><Download class="size-3.5" />Export CSV</Button>
-			<Button variant="outline" size="sm" class="h-8 text-[13px]" onclick={() => download('jsonl')}><Download class="size-3.5" />Export JSONL</Button>
+			<Button variant="outline" size="sm" class="h-8 text-[13px]" disabled={!!exporting} onclick={() => download('csv')}><Download class="size-3.5" />{exporting === 'csv' ? 'Exporting…' : 'Export CSV'}</Button>
+			<Button variant="outline" size="sm" class="h-8 text-[13px]" disabled={!!exporting} onclick={() => download('jsonl')}><Download class="size-3.5" />{exporting === 'jsonl' ? 'Exporting…' : 'Export JSONL'}</Button>
 		{/snippet}
 	</PageHead>
 

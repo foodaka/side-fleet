@@ -873,7 +873,7 @@ struct InboxList: View {
                         Button {
                             onOpen()
                             Task { await inbox.dismiss(item.id) }
-                            stores.open(item.id)
+                            if item.isMachine { stores.route = .machines } else { stores.open(item.id) }
                         } label: {
                             let extra = InboxStore.detail(item.detail)
                             row(tone: item.reason.toneColor, title: item.title, detail: item.label + (extra.isEmpty ? "" : " · \(extra)"), repo: Format.repoLabel(item.repo), age: item.since)

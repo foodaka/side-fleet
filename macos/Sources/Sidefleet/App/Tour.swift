@@ -74,7 +74,8 @@ enum Tour {
                     try? await Task.sleep(for: .seconds(1))
                 }
                 stores.route = route
-                try? await Task.sleep(for: .seconds(name == "sidebar-projects" ? 3.5 : 2.5))
+                // The sign-in sheet reaches the step that asks for the code after a few seconds.
+                try? await Task.sleep(for: .seconds(name == "sign-in" ? 6 : name == "sidebar-projects" ? 3.5 : 2.5))
                 if name == "sign-in" {
                     captureSheet(folder.appendingPathComponent("\(name)-\(suffix).png"))
                     stores.signInTarget = nil

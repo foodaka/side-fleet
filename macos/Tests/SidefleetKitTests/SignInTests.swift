@@ -74,6 +74,13 @@ final class SignInTests: XCTestCase {
         XCTAssertEqual(i.signIn, SignInTarget(workerID: "studio", machine: "Studio", agent: .claude))
         let plain: InboxItem = try decode(["id": "t2", "reason": "failed"])
         XCTAssertNil(plain.signIn)
+        XCTAssertFalse(plain.isMachine)
+        // Signed out before any task ran into it: about the machine, so it opens Machines.
+        let machine: InboxItem = try decode([
+            "id": "m1", "kind": "machine", "reason": "signed_out", "label": "Waiting: its agent is signed out",
+            "sign_in": ["worker_id": "studio", "machine": "Studio", "agent": "claude"],
+        ])
+        XCTAssertTrue(machine.isMachine)
     }
 
     func testTheThreadShowsWhyItWentBackInTheQueue() throws {

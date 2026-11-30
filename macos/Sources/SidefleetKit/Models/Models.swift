@@ -763,10 +763,15 @@ public struct InboxItem: Sendable, Hashable, Decodable, Identifiable {
     public var since: Date
     /// Waiting on an agent whose sign-in expired: where, for a Sign in button.
     public var signIn: SignInTarget?
+    /// `machine` for an item about a machine rather than a task (a signed-out agent no task
+    /// has run into yet): it opens Machines.
+    public var kind: String?
+    public var isMachine: Bool { kind == "machine" }
 
     public init(from decoder: Decoder) throws {
         let f = try Fields(decoder)
         signIn = f.opt("sign_in")
+        kind = f.opt("kind")
         id = try f.req("id")
         runID = f.opt("run_id") ?? id
         title = f.str("title")

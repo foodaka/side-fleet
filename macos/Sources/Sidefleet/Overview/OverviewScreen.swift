@@ -67,7 +67,14 @@ struct OverviewScreen: View {
                 Text("Overview").font(SF.font(22, .semibold)).tracking(-0.3)
                 Text("What the fleet is doing, and every task it has run, newest activity first.").font(SF.font(13)).foregroundStyle(SF.muted)
             }
-            if let insight { InsightCard(insight: insight) }
+            if let insight {
+                InsightCard(insight: insight)
+            } else if fleet.insightPending {
+                Label(ControlInsight.pendingNote, systemImage: "eye")
+                    .font(SF.font(12.5))
+                    .foregroundStyle(SF.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             stats
             filters
             list

@@ -149,11 +149,19 @@ public final class FleetStore {
     }
     /// Repos on your machines with a commit in the last 30 days, the most recent first.
     public var recentRepos: [String] { Onboarding.recentRepos(myOnline, now: now) }
-    /// "What your policies saw" on Overview: watching, a few calls checked, and not put away.
+    /// "What your policies saw" on Overview: watching, a command flagged (or a few checked), and not put away.
     public var showsInsight: Bool {
+        guard insightWanted, let insight, insight.worthShowing else { return false }
+        return true
+    }
+    /// Watching, with nothing to show yet: Overview says when the card will appear.
+    public var insightPending: Bool {
+        guard insightWanted, let insight else { return false }
+        return !insight.worthShowing
+    }
+    private var insightWanted: Bool {
         _ = insightTick
-        guard enforcement == .watch, let insight, insight.checked >= 3 else { return false }
-        return !defaults.bool(forKey: Self.insightKey + (org?.id ?? orgID))
+        return enforcement == .watch && !defaults.bool(forKey: Self.insightKey + (org?.id ?? orgID))
     }
 
     /// A machine is updated by its owner; org owners only step in for one nobody owns.

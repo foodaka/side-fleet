@@ -9,6 +9,18 @@ final class ControlPlaneTests: XCTestCase {
         try JSONDecoder().decode(T.self, from: JSONEncoder().encode(v))
     }
 
+    func testOneFlaggedCommandIsEnoughForWhatYourPoliciesSaw() throws {
+        func insight(checked: Int, approval: Int = 0, deny: Int = 0) throws -> ControlInsight {
+            try decode(["mode": "watch", "tasks": 1, "checked": .number(Double(checked)), "would_need_approval": .number(Double(approval)),
+                        "would_deny": .number(Double(deny)), "items": []])
+        }
+        XCTAssertTrue(try insight(checked: 1, approval: 1).worthShowing, "psql --version would have been held")
+        XCTAssertTrue(try insight(checked: 1, deny: 1).worthShowing)
+        XCTAssertFalse(try insight(checked: 2).worthShowing, "nothing flagged yet: a line says when the card appears")
+        XCTAssertTrue(try insight(checked: 3).worthShowing)
+        XCTAssertTrue(ControlInsight.pendingNote.contains("as soon as it flags a command, or after 3 commands"))
+    }
+
     func testLabelsFollowThePages() {
         XCTAssertEqual(ControlLabels.status("waiting"), Labelled("Waiting on approval", .warn))
         XCTAssertEqual(ControlLabels.decision("require_approval"), Labelled("Approval required", .warn))

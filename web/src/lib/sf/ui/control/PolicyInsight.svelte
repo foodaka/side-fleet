@@ -1,6 +1,7 @@
 <script lang="ts">
 	// "What your policies saw": in watch mode, what Balanced would have held or stopped so far,
-	// with the way to turn it on. Shown on Overview once a few calls have been checked.
+	// with the way to turn it on. Shown on Overview once a command was flagged (or a few were
+	// checked); until then a line says when it will appear.
 	import { onMount } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { Button } from '#lib/components/ui/button';
@@ -8,6 +9,7 @@
 	import { control } from '../../control.svelte';
 	import { getInsight, writeError, type Insight } from '../../control';
 	import Chip from './Chip.svelte';
+	import Eye from '@lucide/svelte/icons/eye';
 
 	let insight = $state<Insight | null>(null);
 	const KEPT = 'sidefleet_keep_watching_';
@@ -31,7 +33,11 @@
 	});
 	$effect(() => { if (control.mode === 'watch') void load(); });
 
-	const show = $derived(control.mode === 'watch' && !dismissed && !!insight && insight.checked >= 3);
+	// One flagged command is enough; with nothing flagged, wait for a few checked ones.
+	const QUIET = 3;
+	const flagged = $derived(insight ? insight.would_need_approval + insight.would_deny : 0);
+	const wanted = $derived(control.mode === 'watch' && !dismissed && !!insight);
+	const show = $derived(wanted && (flagged > 0 || insight!.checked >= QUIET));
 	const days = $derived(insight?.since ? Math.max(1, Math.round((fleet.now - Date.parse(insight.since)) / 86_400_000)) : 0);
 	const span = $derived(days ? `in ${days === 1 ? 'a day' : `${days} days`}` : 'so far');
 	const times = (n: number) => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`);
@@ -96,4 +102,8 @@
 			<span class="ml-auto text-[12px] text-muted-foreground">Balanced asks you on this page, your phone, or in chat.</span>
 		</div>
 	</section>
+{:else if wanted}
+	<p class="flex items-center gap-2 text-[12.5px] text-muted-foreground" role="status">
+		<Eye class="size-3.5 shrink-0" />Watch only is on. What Balanced would have held or stopped shows here as soon as it flags a command, or after {QUIET} commands are checked.
+	</p>
 {/if}

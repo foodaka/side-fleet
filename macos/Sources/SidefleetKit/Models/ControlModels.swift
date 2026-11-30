@@ -130,6 +130,14 @@ public struct ControlInsight: Sendable, Hashable, Decodable {
         wouldDeny = f.int("would_deny")
         items = f.opt("items") ?? []
     }
+
+    /// Commands Balanced would have held or stopped.
+    public var flagged: Int { wouldNeedApproval + wouldDeny }
+    /// The card shows once one command was flagged, or a few were checked with nothing to flag.
+    public var worthShowing: Bool { flagged > 0 || checked >= Self.quietThreshold }
+    public static let quietThreshold = 3
+    /// What Overview says until then.
+    public static let pendingNote = "Watch only is on. What Balanced would have held or stopped shows here as soon as it flags a command, or after \(quietThreshold) commands are checked."
 }
 
 /// Where "Always allow" stops asking.

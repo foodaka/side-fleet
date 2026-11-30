@@ -34,6 +34,19 @@ final class ControlPlaneTests: XCTestCase {
         XCTAssertEqual(ControlLabels.outcome("rejected").label, "Denied")
     }
 
+    func testPolicyExamplesReadAsExamplesAndFitTheRule() {
+        for d in ["allow", "require_approval", "deny"] {
+            let e = PolicyExamples(decision: d)
+            for text in [e.tools, e.guidance, e.category, e.team, e.repo, e.name] where !text.isEmpty {
+                XCTAssertTrue(text.hasPrefix("e.g. "), "\(d): \(text)")
+            }
+        }
+        XCTAssertEqual(PolicyExamples(decision: "allow").guidance, "", "an allow rule tells the agent nothing")
+        XCTAssertFalse(PolicyExamples(decision: "allow").tools.contains("psql"))
+        XCTAssertTrue(PolicyExamples(decision: "deny").guidance.contains("pull request"))
+        XCTAssertFalse(PolicyExamples(decision: "require_approval").guidance.contains("main"), "only a rule about pushing talks about main")
+    }
+
     func testLabelsFollowThePages() {
         XCTAssertEqual(ControlLabels.status("waiting"), Labelled("Waiting on approval", .warn))
         XCTAssertEqual(ControlLabels.decision("require_approval"), Labelled("Approval required", .warn))

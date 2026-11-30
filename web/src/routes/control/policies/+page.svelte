@@ -10,6 +10,7 @@
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { repoLabel } from '#lib/sf/format';
+	import { policyExamples } from '#lib/sf/policyExamples';
 	import {
 		createPolicy,
 		deletePolicy,
@@ -158,6 +159,8 @@
 	}
 
 	// ---- try an action ----
+	/** Example text for the empty fields, about the kind of rule being edited. */
+	const examples = $derived(policyExamples(draft.decision));
 	let tryAgent = $state('');
 	let tryRepo = $state('');
 	/** Repos a task could run in: the machines', and those repo rules name. */
@@ -247,8 +250,8 @@
 						<Chip tone={draft.active ? 'ok' : 'off'} dot={false}>{draft.active ? 'Active' : 'Inactive'}</Chip>
 					</div>
 					<fieldset disabled={!canWrite} class="m-0 flex flex-col gap-3.5 border-0 p-0">
-						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Name<Input bind:value={draft.name} required maxlength={120} class="h-8.5 text-[13px]" /></label>
-						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Description<Textarea bind:value={draft.description} rows={2} maxlength={500} class="text-[13px]" /></label>
+						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Name<Input bind:value={draft.name} required maxlength={120} class="h-8.5 text-[13px] text-foreground placeholder:text-faint" /></label>
+						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Description<Textarea bind:value={draft.description} rows={2} maxlength={500} class="text-[13px] text-foreground placeholder:text-faint" /></label>
 						<div class="grid grid-cols-2 gap-2.5">
 							<div class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Scope
 								<Select.Root type="single" value={draft.scope} onValueChange={(v) => { draft.scope = v as PolicyScope; draft.applies_to = ''; }}>
@@ -256,16 +259,16 @@
 									<Select.Content>{#each Object.entries(SCOPE) as [id, label] (id)}<Select.Item value={id} {label}>{label}</Select.Item>{/each}</Select.Content>
 								</Select.Root>
 							</div>
-							<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Priority<Input type="number" min={1} bind:value={draft.priority} class="tnum h-8.5 text-[13px]" /></label>
+							<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Priority<Input type="number" min={1} bind:value={draft.priority} class="tnum h-8.5 text-[13px] text-foreground placeholder:text-faint" /></label>
 						</div>
 						<div class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Applies to
 							{#if draft.scope === 'org'}
 								<div class="text-[13px] text-foreground">All agents</div>
 							{:else if draft.scope === 'team'}
-								<Input bind:value={draft.applies_to} list="policy-teams" placeholder="Team name, as set on its agents" class="h-8.5 text-[13px]" />
+								<Input bind:value={draft.applies_to} list="policy-teams" placeholder={examples.team} class="h-8.5 text-[13px] text-foreground placeholder:text-faint" />
 								<datalist id="policy-teams">{#each teams as t (t)}<option value={t}></option>{/each}</datalist>
 							{:else if draft.scope === 'repo'}
-								<Input bind:value={draft.applies_to} list="policy-repos" placeholder="github.com/acme/api" class="h-8.5 font-mono text-[12.5px]" />
+								<Input bind:value={draft.applies_to} list="policy-repos" placeholder={examples.repo} class="h-8.5 font-mono text-[12.5px] text-foreground placeholder:text-faint" />
 								<datalist id="policy-repos">{#each repoKeys as r (r)}<option value={r}></option>{/each}</datalist>
 							{:else}
 								<Select.Root type="single" bind:value={draft.applies_to}>
@@ -275,12 +278,12 @@
 							{/if}
 						</div>
 						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Tools and actions, one per line
-							<Textarea bind:value={draft.tools_text} rows={3} class="font-mono text-[12px]" placeholder={'shell.exec: psql, mysql\ngit.push: main, release/*'} />
+							<Textarea bind:value={draft.tools_text} rows={3} class="font-mono text-[12px] text-foreground placeholder:text-faint" placeholder={examples.tools} />
 						</label>
 						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">What to do instead, told to the agent when it holds or blocks a call
-							<Input bind:value={draft.guidance} maxlength={300} class="h-8.5 text-[13px]" placeholder="Pushing to main isn't allowed; open a pull request instead." />
+							<Input bind:value={draft.guidance} maxlength={300} class="h-8.5 text-[13px] text-foreground placeholder:text-faint" placeholder={examples.guidance} />
 						</label>
-						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Action category<Input bind:value={draft.category} maxlength={120} class="h-8.5 text-[13px]" placeholder="Access production database" /></label>
+						<label class="flex flex-col gap-1 text-[11.5px] text-muted-foreground">Action category<Input bind:value={draft.category} maxlength={120} class="h-8.5 text-[13px] text-foreground placeholder:text-faint" placeholder={examples.category} /></label>
 						<fieldset class="m-0 flex flex-col gap-1 border-0 p-0">
 							<legend class="mb-1 p-0 text-[11.5px] text-muted-foreground">Decision</legend>
 							<div class="flex">

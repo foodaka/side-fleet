@@ -104,7 +104,8 @@ struct PoliciesScreen: View {
                     CPChip(label: p.active ? Labelled("Active", .ok) : Labelled("Inactive", .off), dot: false)
                 }
             }
-            field("Name") { TextField("Production deploys", text: $draft.name).textFieldStyle(.roundedBorder) }
+            let examples = PolicyExamples(decision: draft.decision)
+            field("Name") { TextField(examples.name, text: $draft.name).textFieldStyle(.roundedBorder) }
             field("Description") { TextField("What it's for", text: $draft.description, axis: .vertical).lineLimit(2...4).textFieldStyle(.roundedBorder) }
             HStack(spacing: 10) {
                 field("Scope") {
@@ -128,7 +129,7 @@ struct PoliciesScreen: View {
                         .labelsHidden()
                         .task { if control.agents == nil { await control.loadAgents() } }
                     } else {
-                        TextField(draft.scope == "team" ? "Platform" : "acme/storefront", text: $draft.appliesTo).textFieldStyle(.roundedBorder)
+                        TextField(draft.scope == "team" ? examples.team : examples.repo, text: $draft.appliesTo).textFieldStyle(.roundedBorder)
                     }
                 }
             }
@@ -137,11 +138,17 @@ struct PoliciesScreen: View {
                     .font(SF.mono(12))
                     .frame(height: 64)
                     .padding(4)
+                    .overlay(alignment: .topLeading) {
+                        // A text editor has no placeholder of its own.
+                        if draft.tools.isEmpty {
+                            Text(examples.tools).font(SF.mono(12)).foregroundStyle(SF.faint).padding(.horizontal, 9).padding(.vertical, 4).allowsHitTesting(false)
+                        }
+                    }
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(SF.input))
             }
-            field("Action category") { TextField("Deploy to production", text: $draft.category).textFieldStyle(.roundedBorder) }
+            field("Action category") { TextField(examples.category, text: $draft.category).textFieldStyle(.roundedBorder) }
             field("What the agent is told") {
-                TextField("pushing to main isn't allowed; open a pull request instead", text: $draft.guidance, axis: .vertical)
+                TextField(examples.guidance, text: $draft.guidance, axis: .vertical)
                     .lineLimit(1...3)
                     .textFieldStyle(.roundedBorder)
             }

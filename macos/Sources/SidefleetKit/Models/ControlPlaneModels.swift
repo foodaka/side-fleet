@@ -519,6 +519,35 @@ public struct ControlPolicy: Sendable, Hashable, Decodable, Identifiable {
     public var appliesLabel: String { scope == "org" || appliesTo.isEmpty ? "All agents" : appliesTo }
 }
 
+/// Example text for the policy form's empty fields: marked "e.g.", and about the kind of rule
+/// being edited (an allow rule has nothing to tell the agent, so its guidance is left empty).
+/// The web app's policyExamples says the same.
+public struct PolicyExamples: Sendable, Hashable {
+    public var tools: String
+    public var guidance: String
+    public var category: String
+    public let team = "e.g. Platform"
+    public let repo = "e.g. github.com/acme/api"
+    public let name = "e.g. Production deploys"
+
+    public init(decision: String) {
+        switch decision {
+        case "deny":
+            tools = "e.g. git.push: main, release/*"
+            guidance = "e.g. Open a pull request instead of pushing to main."
+            category = "e.g. Push to protected branches"
+        case "allow":
+            tools = "e.g. shell.exec: pnpm test"
+            guidance = ""
+            category = "e.g. Run the test suite"
+        default:
+            tools = "e.g. shell.exec: psql, mysql"
+            guidance = "e.g. Use the staging database while you wait."
+            category = "e.g. Access production database"
+        }
+    }
+}
+
 /// The policy editor's form.
 public struct PolicyDraft: Sendable, Hashable {
     public var name = ""

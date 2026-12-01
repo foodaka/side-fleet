@@ -99,7 +99,7 @@ final class ControlPlaneTests: XCTestCase {
         var org = d
         org.scope = "org"
         XCTAssertEqual(org.json["applies_to"]?.string, "", "an org policy applies to everyone")
-        XCTAssertEqual(p.appliesLabel, "github.com/acme/web")
+        XCTAssertEqual(p.appliesLabel, "acme/web", "a repo reads as owner/name; applies_to keeps the full identity")
     }
 
     @MainActor

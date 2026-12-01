@@ -569,6 +569,55 @@
 		else if (el.hostname === 'github.com') window.va('event', { name: 'GitHub click', data: { where } });
 	});
 
+	/* ───────── Contact ───────── */
+	// Posts to /api/contact, which forwards the message to Telegram.
+	const cf = $('#contact-form');
+	if (cf) {
+		const msg = $('.ea-msg', cf);
+		const btn = $('button', cf);
+		const { name, email, message, company } = cf.elements;
+		const fail = (text, field) => {
+			msg.classList.add('err');
+			msg.textContent = text;
+			if (field) {
+				field.setAttribute('aria-invalid', 'true');
+				field.focus();
+			}
+		};
+		cf.addEventListener('input', (e) => {
+			if (e.target.getAttribute('aria-invalid') !== 'true') return;
+			e.target.removeAttribute('aria-invalid');
+			msg.classList.remove('err');
+			msg.textContent = 'We only use your email to reply.';
+		});
+		cf.addEventListener('submit', async (e) => {
+			e.preventDefault();
+			email.removeAttribute('aria-invalid');
+			message.removeAttribute('aria-invalid');
+			msg.classList.remove('err');
+			if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim())) return fail('Enter a valid email address so we can reply.', email);
+			if (!message.value.trim()) return fail('Write a message first.', message);
+			btn.disabled = true;
+			btn.textContent = 'Sending…';
+			try {
+				const r = await fetch('/api/contact', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ name: name.value, email: email.value, message: message.value, company: company.value }),
+				});
+				const data = await r.json().catch(() => ({}));
+				if (!r.ok) throw new Error(data.error || 'Something went wrong. Try again in a minute.');
+				cf.classList.add('done');
+				msg.textContent = "Thanks, it's on its way. We'll reply by email.";
+				window.va?.('event', { name: 'Contact message' });
+			} catch (err) {
+				fail(err.message);
+				btn.disabled = false;
+				btn.textContent = 'Send message';
+			}
+		});
+	}
+
 	/* ───────── Copy ───────── */
 	$$('[data-copy]').forEach((b) =>
 		b.addEventListener('click', async () => {

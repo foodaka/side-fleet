@@ -550,6 +550,27 @@ Opening the page, <u>signed in</u>.</span></pre>
 
 			<div class="gap"></div>
 
+			<!-- ───────────────────────── Contact ───────────────────────── -->
+			<section class="cell contact reveal" id="contact" aria-labelledby="contact-title">
+				<div class="contact-copy">
+					<span class="eyebrow">Contact</span>
+					<h2 id="contact-title">Talk to us</h2>
+					<p>A question, a bug, a team that wants more machines, or just to say hi. It comes straight to us, and we reply by email.</p>
+				</div>
+				<form class="ea" id="contact-form" novalidate>
+					<div class="ea-row">
+						<label class="ea-f"><span>Name <em>Optional</em></span><input type="text" name="name" autocomplete="name" maxlength="120" placeholder="Ada Lovelace" /></label>
+						<label class="ea-f"><span>Email</span><input type="email" name="email" autocomplete="email" placeholder="you@example.com" required maxlength="254" /></label>
+					</div>
+					<label class="ea-f"><span>Message</span><textarea name="message" rows="5" required maxlength="4000" placeholder="What's on your mind?"></textarea></label>
+					<label class="ea-hp" aria-hidden="true">Company <input type="text" name="company" tabindex="-1" autocomplete="off" /></label>
+					<button class="btn btn-dark" type="submit">Send message</button>
+					<p class="ea-msg" role="status" aria-live="polite">We only use your email to reply.</p>
+				</form>
+			</section>
+
+			<div class="gap"></div>
+
 			<!-- ───────────────────────── Closing ───────────────────────── -->
 			<section class="cell closing reveal" aria-labelledby="closing-title">
 				<img class="closing-mark" src="brand/mark-animated.svg" width="112" height="112" alt="" />
@@ -569,7 +590,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 				<div class="foot-cols">
 					<div><h3>Product</h3><a href="#how">How it works</a><a href="#fleet">Fleet</a><a href="#guardrails">Guardrails</a><a href="#security">Security</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="#faq">Questions</a></div>
 					<div><h3>Docs</h3><a href="https://github.com/foodaka/side-fleet#readme">README</a><a href="https://github.com/foodaka/side-fleet/blob/main/HOSTING.md">Hosting</a><a href="https://github.com/foodaka/side-fleet/blob/main/docs/API.md">API</a></div>
-					<div><h3>Project</h3><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">MIT License</a></div>
+					<div><h3>Project</h3><a href="#contact">Contact</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">MIT License</a></div>
 				</div>
 				<p class="copyright"><span>© 2026 Mark Hinschberger</span><span>Made by <a href="https://openagenticlabs.xyz">OpenAgenticLabs</a></span></p>
 			</footer>

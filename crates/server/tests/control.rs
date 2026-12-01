@@ -633,6 +633,7 @@ async fn the_thread_explains_holds_and_blocks_and_always_allow_adds_a_narrow_rul
     assert_eq!(v["approval"]["status"], "approved");
     assert_eq!(v["policy"]["scope"], "repo");
     assert_eq!(v["policy"]["applies_to"], "acme/api");
+    assert!(v["policy"]["name"].as_str().unwrap().ends_with("in acme/api"), "{}", v["policy"]["name"]);
     assert_eq!(v["policy"]["priority"], 9);
     let (_, again) = api.check("w", run, "Bash", json!({"command": cmd})).await;
     assert_eq!(again["decision"], "allow", "{again}");

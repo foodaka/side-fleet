@@ -115,7 +115,7 @@
 	const appliesLabel = (p: Pick<Policy, 'scope' | 'applies_to'>) =>
 		p.scope === 'org' ? 'All agents'
 		: p.scope === 'team' ? p.applies_to || 'No team chosen'
-		: p.scope === 'repo' ? `Tasks in ${p.applies_to || 'one repo'}`
+		: p.scope === 'repo' ? `Tasks in ${repoLabel(p.applies_to) || 'one repo'}`
 		: (agents.find((a) => a.id === p.applies_to)?.name ?? 'One agent');
 	const repoKeys = $derived([...new Set(fleet.workers.flatMap((w) => (w.capabilities.repos ?? []).map((r) => r.id || r.name)))].sort());
 
@@ -334,7 +334,7 @@
 					{:else}
 					<div class="{cols} border-t px-4 py-2.5 text-[13px] {p.id === selected ? 'bg-accent' : ''}">
 						<div class="min-w-0"><button type="button" class="text-left font-medium hover:underline" onclick={() => pick(p)}>{p.name}</button>{#if p.edited}<span class="ml-1.5 text-[11px] text-muted-foreground">edited</span>{/if}<div class="line-clamp-2 text-[12px] text-muted-foreground">{p.description}</div></div>
-						<div class="min-w-0"><div>{SCOPE[p.scope]}</div><div class="truncate text-[12px] text-muted-foreground">{appliesLabel(p)}</div></div>
+						<div class="min-w-0"><div>{SCOPE[p.scope]}</div><div class="text-[12px] break-words text-muted-foreground" title={p.scope === 'repo' ? p.applies_to : undefined}>{appliesLabel(p)}</div></div>
 						<span><Chip tone={p.active ? d.tone : 'off'}>{d.label}</Chip></span>
 						<span class="tnum font-mono">{p.priority}</span>
 						<Switch checked={p.active} onchange={(v) => toggle(p, v)} aria-label="{p.active ? 'Turn off' : 'Turn on'} {p.name}" />

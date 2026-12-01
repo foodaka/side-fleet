@@ -57,7 +57,7 @@ public struct ScopedPolicyRef: Sendable, Hashable, Decodable, Identifiable {
     /// `Organisation · priority 10`, `Team Platform · priority 20`.
     public var scopeLabel: String {
         let name = ControlLabels.scope(scope)
-        let target = (scope == "team" || scope == "repo") && !appliesTo.isEmpty ? " \(appliesTo)" : ""
+        let target = (scope == "team" || scope == "repo") && !appliesTo.isEmpty ? " \(scope == "repo" ? Format.repoLabel(appliesTo) : appliesTo)" : ""
         return priority.map { "\(name)\(target) · priority \($0)" } ?? "\(name)\(target)"
     }
 }
@@ -524,7 +524,10 @@ public struct ControlPolicy: Sendable, Hashable, Decodable, Identifiable {
     public var decided: Labelled { active ? ControlLabels.decision(decision) : Labelled(ControlLabels.decision(decision).label, .off) }
     public var scopeName: String { ControlLabels.scope(scope) }
     /// "All agents", or the team, agent or repo it covers.
-    public var appliesLabel: String { scope == "org" || appliesTo.isEmpty ? "All agents" : appliesTo }
+    public var appliesLabel: String {
+        if scope == "org" || appliesTo.isEmpty { return "All agents" }
+        return scope == "repo" ? Format.repoLabel(appliesTo) : appliesTo
+    }
 }
 
 /// Example text for the policy form's empty fields: marked "e.g.", and about the kind of rule

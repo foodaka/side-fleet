@@ -82,7 +82,8 @@ struct PoliciesScreen: View {
                     .buttonStyle(.plain)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(p.scopeName).font(SF.font(12.5))
-                        Text(p.appliesLabel).font(SF.font(11.5)).foregroundStyle(SF.muted).lineLimit(1)
+                        Text(p.appliesLabel).font(SF.font(11.5)).foregroundStyle(SF.muted).lineLimit(2)
+                            .help(p.scope == "repo" ? p.appliesTo : "")
                     }
                     .frame(width: 110, alignment: .leading)
                     CPChip(label: p.decided).frame(width: 150, alignment: .leading)

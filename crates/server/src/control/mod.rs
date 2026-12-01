@@ -146,7 +146,9 @@ async fn always_allow(State(state): State<AppState>, Extension(caller): Extensio
         "repo" => {
             let repo = a.context.get("repo").and_then(Value::as_str).filter(|r| !r.is_empty()).map(str::to_string);
             let repo = repo.ok_or_else(|| bad("this action wasn't made in a repo; allow it for the agent instead"))?;
-            ("repo", repo.clone(), format!("in {repo}"))
+            // The rule matches the full repo id; people read it as owner/name.
+            let label = format!("in {}", crate::mcp::repo_label(&repo));
+            ("repo", repo, label)
         }
         "agent" => {
             let agent = a.agent.as_ref().and_then(|v| v.get("id")).and_then(Value::as_str).map(str::to_string).ok_or_else(|| bad("this approval has no agent"))?;

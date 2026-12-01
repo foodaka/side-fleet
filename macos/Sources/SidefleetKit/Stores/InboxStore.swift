@@ -59,7 +59,7 @@ public final class InboxStore {
         switch reason {
         case "finished": .ok
         case "usage_limit", "signed_out", "approval_expired": .queue
-        case "approval_needed": .run
+        case "approval_needed", "question_asked": .run
         default: .err
         }
     }

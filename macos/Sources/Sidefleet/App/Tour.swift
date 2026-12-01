@@ -26,6 +26,8 @@ enum Tour {
                 ("new-task", .newTask),
                 ("thread-finished", .thread("demo-checkout")),
                 ("thread-approval", .thread("demo-rate")),
+                // Claude Code asks two questions (AskUserQuestion): the panel above the composer.
+                ("thread-question", .thread("demo-cart")),
                 // A push to main blocked by a policy, then a query on production held for an OK.
                 ("thread-policy", .thread("demo-ledger")),
                 ("thread-live", .thread("demo-guide")),

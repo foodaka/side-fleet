@@ -280,6 +280,60 @@ final class LiveServerTests: XCTestCase {
         thread.dispose()
     }
 
+    /// Claude Code's AskUserQuestion: the panel's question, answered with one answer per question,
+    /// and a second one dismissed.
+    func testQuestionsEndToEnd() async throws {
+        let id = try await newRun("Ask me something")
+        let thread = ThreadStore(api: api, liveInterval: .milliseconds(1))
+        await thread.load(id)
+        _ = try await claim()
+        let input: JSONValue = ["questions": [
+            ["question": "Which colour should the button be?", "header": "Colour", "multiSelect": false,
+             "options": [["label": "Red", "description": "Red button"], ["label": "Teal", "description": "Teal button"]]],
+            ["question": "Which style?", "header": "Style", "multiSelect": true,
+             "options": [["label": "Flat", "description": "No border"], ["label": "Outline", "description": "A border"]]],
+        ]]
+        func ask() async throws -> String {
+            let data = try await worker.send("POST", "/v1/worker/runs/\(id)/approvals?worker_id=\(workerID)", body: ["tool_name": "AskUserQuestion", "input": input, "timeout_secs": 600])
+            return try JSONDecoder().decode(JSONValue.self, from: data)["id"]?.string ?? ""
+        }
+        let first = try await ask()
+        await eventually("the question shows") { thread.question?.id == first }
+        let item = try XCTUnwrap(thread.question)
+        XCTAssertEqual(item.questions.map(\.header), ["Colour", "Style"])
+        XCTAssertEqual(thread.held, 0)
+        XCTAssertEqual(thread.turns[0].activity, "Waiting for your answer")
+
+        do {
+            try await thread.answer(item, answers: ["", " "])
+            XCTFail("the server wants at least one answer")
+        } catch APIError.status(let code, _) {
+            XCTAssertEqual(code, 400)
+        }
+        var form = QuestionForm(item)
+        form.pick(1)
+        form.advance(from: 0)
+        form.pick(0)
+        form.pick(1)
+        try await thread.answer(item, answers: form.answers)
+        await eventually("it is answered") {
+            if case .approval(let a)? = thread.turns[0].items.first(where: { $0.id == item.key }) { a.status == "approved" } else { false }
+        }
+        guard case .approval(let done)? = thread.turns[0].items.first(where: { $0.id == item.key }) else { return XCTFail() }
+        XCTAssertEqual(done.questionOutcome, "Answered: Colour → Teal · Style → Flat, Outline")
+        let poll = try await worker.send("GET", "/v1/worker/runs/\(id)/approvals/\(first)?worker_id=\(workerID)", body: nil)
+        XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: poll)["answers"], ["Teal", "Flat, Outline"], "the worker hears the answers")
+
+        let second = try await ask()
+        await eventually("the next question shows") { thread.question?.id == second }
+        try await thread.dismiss(try XCTUnwrap(thread.question))
+        await eventually("it is dismissed") { thread.question == nil }
+        let dismissed = thread.turns[0].items.compactMap { if case .approval(let a) = $0, a.id == second { a } else { nil } }.first
+        XCTAssertEqual(dismissed?.questionOutcome, "Dismissed")
+        try await finish(id)
+        thread.dispose()
+    }
+
     func testInboxArrivesAndDismisses() async throws {
         let inbox = InboxStore(api: api)
         inbox.connect()

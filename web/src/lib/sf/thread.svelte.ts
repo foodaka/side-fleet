@@ -5,6 +5,7 @@ import type { AgentId, ApprovalStatus, MergeMethod, PrOptions, Run, RunEvent } f
 import { agentName } from './format';
 import type { DiffSet } from './diff/parse';
 import type { AttachedPayload } from './attach.svelte';
+import { isQuestion } from './question';
 
 /** A file the user attached, stored on the control plane (`GET /v1/files/:id`, always a download). */
 export interface FileRef {
@@ -56,6 +57,10 @@ export type Item =
 			guidance: string | null;
 			/** The command it wants to run, redacted. */
 			command: string | null;
+			/** The tool call it holds. */
+			toolUseId: string | null;
+			/** For a question (AskUserQuestion): the answers given, one per question, once answered. */
+			answers: string[] | null;
 	  }
 	| {
 			/** A call a policy blocked (`denied`), or in watch mode one it would have held or blocked (`noted`). */
@@ -182,7 +187,14 @@ export class Thread {
 	/** The message being worked on: the running one, else the latest (messages can wait behind it). */
 	current = $derived(this.runs.findLast((r) => r.status === 'running') ?? this.latest);
 	/** How many tool calls wait for someone's OK right now (on the running message). */
-	held = $derived(this.live ? this.turns.reduce((n, t) => n + t.items.filter((i) => i.kind === 'approval' && i.status === 'pending').length, 0) : 0);
+	held = $derived(this.live ? this.turns.reduce((n, t) => n + t.items.filter((i) => i.kind === 'approval' && i.status === 'pending' && !isQuestion(i.name)).length, 0) : 0);
+	/** A question the agent is waiting for you to answer (on the running message), shown above the composer. */
+	question = $derived.by((): Approval | null => {
+		if (!this.live) return null;
+		for (const t of this.turns)
+			for (const i of t.items) if (i.kind === 'approval' && i.status === 'pending' && isQuestion(i.name)) return i;
+		return null;
+	});
 	branch = $derived(this.turns.find((t) => t.branch)?.branch ?? null);
 	machine = $derived(this.turns.findLast((t) => t.machine)?.machine ?? null);
 	hasSession = $derived(this.runs.some((r) => !!r.session_id));
@@ -348,6 +360,22 @@ export class Thread {
 		item.message = a.message;
 	}
 
+	/** Answer a question the agent asked: one answer per question, in order (blank: not answered). */
+	async answer(item: Approval, answers: string[]) {
+		const a = await api<{ status: ApprovalStatus; decided_by: string | null; answers?: string[] | null }>(
+			`/v1/runs/${item.runId}/approvals/${item.id}/approve`,
+			{ method: 'POST', body: JSON.stringify({ answers }) }
+		);
+		item.status = a.status;
+		item.decidedBy = a.decided_by;
+		item.answers = a.answers ?? answers;
+	}
+
+	/** Dismiss a question: the agent carries on with its best judgment. */
+	async dismiss(item: Approval) {
+		await this.decide(item, false);
+	}
+
 	/** Whether this run is a message waiting for an earlier one to finish. */
 	waiting(id: string) {
 		const i = this.runs.findIndex((r) => r.id === id);
@@ -390,6 +418,8 @@ export class Thread {
 		});
 	}
 }
+
+type Approval = Extract<Item, { kind: 'approval' }>;
 
 const isTerminal = (r: Run) => r.status !== 'queued' && r.status !== 'running';
 
@@ -516,9 +546,10 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 			t.items.push({
 				kind: 'approval', key, id: p.id, runId: run.id, name: p.tool_name, summary: p.summary ?? '',
 				input: p.input ?? {}, status: p.status ?? 'pending', message: null, decidedBy: null, expiresAt: p.expires_at, at: ev.at,
-				holdKind: p.kind === 'policy' ? 'policy' : 'ask', policy: p.policy ?? null, guidance: p.guidance ?? null, command: p.command ?? null
+				holdKind: p.kind === 'policy' ? 'policy' : 'ask', policy: p.policy ?? null, guidance: p.guidance ?? null, command: p.command ?? null,
+				toolUseId: p.tool_use_id ?? null, answers: Array.isArray(p.answers) ? p.answers : null
 			});
-			t.activity = 'Waiting for you to approve';
+			t.activity = isQuestion(p.tool_name ?? '') ? 'Waiting for an answer' : 'Waiting for you to approve';
 			break;
 		case 'policy_denied':
 		case 'policy_noted':
@@ -535,6 +566,7 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 				a.status = p.status;
 				a.message = p.message ?? null;
 				a.decidedBy = p.decided_by ?? null;
+				if (Array.isArray(p.answers)) a.answers = p.answers;
 			}
 			if (!t.items.some((x) => x.kind === 'approval' && x.status === 'pending')) t.activity = 'Thinking';
 			break;

@@ -161,6 +161,15 @@ pub fn summarize_tool_input(tool: &str, input: &Value) -> String {
         }
         "WebFetch" => get("url").unwrap_or_default(),
         "WebSearch" => get("query").unwrap_or_default(),
+        // The first question, and how many follow it.
+        "AskUserQuestion" => {
+            let qs = input.get("questions").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or(&[]);
+            let first = qs.first().and_then(|q| q.get("question")).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+            match qs.len() {
+                0 | 1 => first,
+                n => format!("{first} (+{} more)", n - 1),
+            }
+        }
         "Agent" | "Task" => get("description")
             .or_else(|| get("prompt"))
             .unwrap_or_default(),
@@ -253,6 +262,14 @@ mod tests {
         let long = "a".repeat(1000);
         let s = summarize_tool_input("Bash", &json!({"command": long}));
         assert!(s.chars().count() <= 241);
+    }
+
+    #[test]
+    fn a_question_is_summed_up_by_its_first_question() {
+        let one = json!({"questions": [{"question": "Which colour?", "options": []}]});
+        assert_eq!(summarize_tool_input("AskUserQuestion", &one), "Which colour?");
+        let two = json!({"questions": [{"question": "Which colour?"}, {"question": "Which style?"}]});
+        assert_eq!(summarize_tool_input("AskUserQuestion", &two), "Which colour? (+1 more)");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { untrack } from 'svelte';
+	import { MediaQuery } from 'svelte/reactivity';
 	import { toast } from 'svelte-sonner';
 	import { Button } from '#lib/components/ui/button';
 	import { Conversation, ConversationContent, ConversationScrollButton } from '#lib/components/ai-elements/conversation';
@@ -32,6 +33,8 @@
 	import ForkDialog from '#lib/sf/thread/ForkDialog.svelte';
 	import StopDialog from '#lib/sf/thread/StopDialog.svelte';
 	import ContextMeter from '#lib/sf/thread/ContextMeter.svelte';
+	import QuestionPanel from '#lib/sf/thread/QuestionPanel.svelte';
+	import { actionLabel, answers, back, canSubmit, clearDraft, isLast, loadDraft, newDraft, next, parseQuestions, placeholder, saveDraft, type Draft } from '#lib/sf/question';
 	import { prefs } from '#lib/sf/prefs.svelte';
 	import DiffViewer, { type DiffScope } from '#lib/sf/diff/DiffViewer.svelte';
 	import DiffStat from '#lib/sf/diff/DiffStat.svelte';
@@ -265,12 +268,83 @@
 		try { await thread?.stop(); } catch (err) { toast.error('Could not stop', { description: (err as Error).message }); }
 		stopping = false;
 	}
+	// A question the agent asked: it docks on top of the composer, and the composer holds a typed
+	// answer to it. Your own draft waits aside and comes back untouched.
+	const asking = $derived(thread?.question ?? null);
+	const questions = $derived(asking ? parseQuestions(asking.input) : []);
+	let draft = $state<Draft>(newDraft(0));
+	let draftFor = $state<string | null>(null);
+	let lastAsked: typeof asking = null;
+	// The full placeholder doesn't fit one line on a phone, and a placeholder can't grow the box.
+	const narrow = new MediaQuery('max-width: 639px');
+	const touch = typeof matchMedia !== 'undefined' && !matchMedia('(any-pointer: fine)').matches;
+	$effect(() => {
+		const item = asking;
+		const qs = questions;
+		untrack(() => {
+			// One that was answered or dismissed (here or elsewhere) has no draft to keep.
+			if (lastAsked && lastAsked !== item && lastAsked.status !== 'pending') clearDraft(lastAsked.id);
+			lastAsked = item;
+			if ((item?.id ?? null) === draftFor) return;
+			draftFor = item?.id ?? null;
+			draft = item ? loadDraft(item.id, qs) : newDraft(0);
+		});
+	});
+	// Kept per question, so it survives switching tasks and reloading the page.
+	$effect(() => {
+		const snap = $state.snapshot(draft);
+		if (draftFor && asking?.id === draftFor) saveDraft(draftFor, snap);
+	});
+	const answering = $derived(!theirs && !!asking && draftFor === asking.id && questions.length > 0);
+	const readonlyDraft = $derived(newDraft(questions.length));
+	const answerHint = $derived.by(() => {
+		const n = Math.min(9, questions[draft.step]?.options.length ?? 0);
+		const keys = n > 1 && !touch ? `Press 1 to ${n} to pick. ` : '';
+		return keys + (reply.trim() ? 'Your message draft is kept for later.' : '');
+	});
+	let answerBusy = $state(false);
+	let dismissing = $state(false);
+	/** The composer's button while a question is open: the next question, or send the answers. */
+	async function act() {
+		const item = asking;
+		if (!thread || !item || answerBusy) return;
+		if (!isLast(draft, questions)) return next(draft, questions);
+		if (!canSubmit(draft, questions)) return;
+		answerBusy = true;
+		try {
+			await thread.answer(item, answers(draft, questions));
+			clearDraft(item.id);
+			void fleet.refresh();
+		} catch (err) {
+			toast.error(questions.length > 1 ? 'Could not send your answers' : 'Could not send your answer', { description: (err as Error).message });
+		}
+		answerBusy = false;
+	}
+	async function dismissQuestion() {
+		const item = asking;
+		if (!thread || !item || dismissing) return;
+		dismissing = true;
+		try {
+			await thread.dismiss(item);
+			clearDraft(item.id);
+			void fleet.refresh();
+		} catch (err) {
+			toast.error('Could not dismiss the question', { description: (err as Error).message });
+		}
+		dismissing = false;
+	}
+	function submit(e: Event) {
+		if (!answering) return send(e);
+		e.preventDefault();
+		void act();
+	}
+
 	function grow() {
 		if (!box) return;
 		box.style.height = 'auto';
 		box.style.height = Math.min(220, Math.max(44, box.scrollHeight)) + 'px';
 	}
-	$effect(() => { void reply; grow(); });
+	$effect(() => { void reply; void (answering && draft.text[draft.step]); grow(); });
 	const hint = $derived(
 		switching ? `Switches to ${agentName(agent)}: a new session with the conversation so far, same files.`
 		: live ? 'Your message waits until this one finishes; Send now interrupts it.'
@@ -307,7 +381,9 @@
 					{#if latest.start_at && scheduled(latest, fleet.now)}
 						<StatusPill status="queued" label="Scheduled" extra={startTime(latest.start_at, fleet.now)} />
 					{:else}
-						{#if thread?.held}
+						{#if thread?.question}
+							<StatusPill status="queued" label={theirs ? 'Has a question' : 'Has a question for you'} />
+						{:else if thread?.held}
 							<!-- A command waits for someone's OK: say so, not "Running". -->
 							<StatusPill status="queued" label="Waiting for approval" extra={thread.held > 1 ? `${thread.held} commands` : ''} />
 						{:else}
@@ -440,6 +516,13 @@
 
 	{#if root && theirs}
 		<div class="border-t bg-background">
+			{#if asking}
+				<div class="mx-auto w-full max-w-3xl px-4 pt-3 max-md:px-3">
+					<div class="rounded-2xl border bg-card">
+						<QuestionPanel item={asking} {questions} draft={readonlyDraft} readonly />
+					</div>
+				</div>
+			{/if}
 			<div class="mx-auto flex w-full max-w-3xl items-center gap-3 px-4 pt-3 pb-4 short:pt-2 short:pb-2 max-md:flex-col max-md:items-stretch max-md:px-3 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
 				<p class="flex min-w-0 flex-1 items-center gap-2 text-[13px] text-muted-foreground">
 					<Avatar login={ownerLogin} size={22} />
@@ -456,25 +539,50 @@
 		</div>
 	{:else if root}
 		<div class="border-t bg-background">
-			<form class="mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 pt-3 pb-4 short:pt-2 short:pb-2 max-md:px-3 max-md:pt-2 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))]" onsubmit={send}>
+			<form class="mx-auto flex w-full max-w-3xl flex-col gap-1.5 px-4 pt-3 pb-4 short:pt-2 short:pb-2 max-md:px-3 max-md:pt-2 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))]" onsubmit={submit}>
 				<div class="relative rounded-2xl border border-input bg-card focus-within:shadow-[0_0_0_4px_color-mix(in_oklab,var(--ring)_8%,transparent)]">
 					{#if attachments.dragging}
 						<div class="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl border-2 border-dashed border-primary/40 bg-card/90 text-[13px] text-muted-foreground">Drop images or files to attach them</div>
 					{/if}
-					<label for="reply" class="sr-only">Reply</label>
+					{#if asking}
+						<div class="border-b border-input/70">
+							<QuestionPanel item={asking} {questions} bind:draft {dismissing} ondismiss={dismissQuestion} />
+						</div>
+					{/if}
+					<label for="reply" class="sr-only">{answering ? 'Your own answer' : 'Reply'}</label>
 					<textarea
 						id="reply"
 						bind:this={box}
-						bind:value={reply}
+						bind:value={() => (answering ? (draft.text[draft.step] ?? '') : reply), (v) => { if (answering) draft.text[draft.step] = v; else reply = v; }}
 						rows="1"
 						disabled={!canReply}
-						onpaste={attachments.paste}
-						placeholder={switching ? `Message ${agentName(agent)}…` : live ? 'Queue your next message…' : 'Reply to continue on the same machine…'}
-						onkeydown={(e) => { if (slash?.keydown(e)) return; if (prefs.sends(e, 'reply')) send(e); }}
+						onpaste={answering ? undefined : attachments.paste}
+						placeholder={answering ? placeholder(questions[draft.step], narrow.current) : switching ? `Message ${agentName(agent)}…` : live ? 'Queue your next message…' : 'Reply to continue on the same machine…'}
+						onkeydown={(e) => { if (!answering && slash?.keydown(e)) return; if (prefs.sends(e, 'reply')) submit(e); }}
 						aria-controls="reply-slash"
 						class="block max-h-[220px] min-h-11 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[14px] leading-relaxed outline-none placeholder:text-faint"
 					></textarea>
-					<SlashMenu bind:this={slash} bind:value={reply} {box} worker={host[0]?.id} repo={root?.repo ?? ''} enabled={agent === 'claude'} placement="above" id="reply-slash" />
+					<SlashMenu bind:this={slash} bind:value={reply} {box} worker={host[0]?.id} repo={root?.repo ?? ''} enabled={agent === 'claude' && !answering} placement="above" id="reply-slash" />
+					{#if answering}
+						<div class="flex items-center gap-1 px-2 pb-2">
+							<span class="hidden min-w-0 flex-1 basis-0 truncate px-2 text-xs text-faint sm:inline" title={answerHint}>{answerHint}</span>
+							<div class="ml-auto flex shrink-0 items-center gap-1">
+								<!-- Stopping stays one click away: the run waits on this question, it isn't finished. -->
+								<button type="button" aria-label={stopping || latest?.stop_requested ? 'Stopping' : 'Stop'} title={stopping || latest?.stop_requested ? 'Stopping…' : 'Stop this message instead of answering'} disabled={stopping || !!latest?.stop_requested} onclick={askStop} class="grid size-8 shrink-0 place-items-center rounded-full text-err-ink hover:bg-err-soft disabled:animate-pulse disabled:opacity-50 max-sm:size-10">
+									<CircleStop class="size-[18px]" />
+								</button>
+								{#if draft.step > 0}
+									<button type="button" onclick={() => back(draft)} class="h-8 rounded-full px-3 text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground max-sm:h-10">Back</button>
+								{/if}
+								<button
+									type="submit"
+									disabled={answerBusy || (isLast(draft, questions) && !canSubmit(draft, questions))}
+									title={isLast(draft, questions) && !canSubmit(draft, questions) ? 'Answer at least one question first' : undefined}
+									class="h-8 rounded-full bg-primary px-3.5 text-[13px] font-medium text-primary-foreground transition-opacity disabled:opacity-25 max-sm:h-10 max-sm:px-4"
+								>{answerBusy ? 'Sending…' : actionLabel(draft, questions)}</button>
+							</div>
+						</div>
+					{:else}
 					<AttachedImages {attachments} class="px-4 pt-1 pb-2" />
 					<div class="flex flex-wrap items-center gap-0.5 px-2 pb-2 min-[22rem]:max-sm:flex-nowrap">
 						<AgentModelPicker
@@ -507,6 +615,7 @@
 							</button>
 						{/if}
 					</div>
+					{/if}
 				</div>
 			</form>
 		</div>

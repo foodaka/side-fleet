@@ -171,7 +171,7 @@ go into a path.
 | `GET` | `/v1/files/:id` | a file attached to a message, always as a download (`application/octet-stream`, `Content-Disposition: attachment`) |
 | `GET` | `/v1/images/:id` | an image from a tool result or attached to a message (PNG, JPEG, GIF or WebP); `tool_result` events and runs refer to them as `images: [{id, media_type, bytes}]` |
 | `GET` | `/v1/runs/:id/approvals` | the run's tool approvals, oldest first (see [Tool approvals](#tool-approvals-ask-me)) |
-| `POST` | `/v1/runs/:id/approvals/:approval/approve` | `200` with the approval, now `approved`: the agent's tool call goes ahead. `409` when it was already decided, expired or cancelled, or the run is no longer running; `410` when its time ran out first (it is now `expired`) |
+| `POST` | `/v1/runs/:id/approvals/:approval/approve` `{answers?}` | `200` with the approval, now `approved`: the agent's tool call goes ahead. A question (see [Questions from the agent](#questions-from-the-agent)) is approved by answering it: `answers` is required, one string per question, and anything else answers `400`. `409` when it was already decided, expired or cancelled, or the run is no longer running; `410` when its time ran out first (it is now `expired`) |
 | `POST` | `/v1/runs/:id/approvals/:approval/deny` `{message?}` | `200` with the approval, now `denied`; the agent is told `message`, or that the user denied it. Same `409`/`410` as approve |
 | `POST` | `/v1/runs/:id/stop` | queued → `stopped` at once; running → `stop_requested` until the worker confirms |
 | `POST` | `/v1/runs/:id/start-now` | a task scheduled with `start_at` drops its start time and is claimable at once; returns the run (unchanged once it has started) |
@@ -204,7 +204,8 @@ go into a path.
 usage limit, or queued again until another machine takes it; `detail` says when it resets),
 `machine_lost` (failed because its machine stopped responding, or moved and waiting for another
 machine), `approval_needed` (a tool call waits for approval; listed until it's answered, seen or
-not) or `approval_expired` (still running, but its latest held call ran out with nobody answering
+not), `question_asked` (the agent asked you a question and waits; listed until it's answered, like
+`approval_needed`, with the question as `detail`) or `approval_expired` (still running, but its latest held call ran out with nobody answering
 it, so it was denied; `detail` says which). Running, queued replies, stopped
 tasks, finished restores, archived tasks and snoozed ones (until their time, unless they started
 waiting after they were snoozed) are not listed; the stream sends the list again when a snooze ends. `since` is when it started waiting; it
@@ -258,6 +259,31 @@ built-in worker reads the same variable. Set it low (`SIDEFLEET_APPROVAL_TIMEOUT
 approval expire in a test or QA run: the call is denied, the agent gets
 `Nobody approved this… so it was denied`, the thread shows "Denied: nobody answered in time", the
 Approvals page lists it as `expired`, and the task's inbox item says `approval_expired`.
+
+## Questions from the agent
+
+Claude Code can stop and ask multiple-choice questions with its `AskUserQuestion` tool. It only
+offers that tool when it has a permission prompt tool to ask through, so the worker passes
+`--permission-prompt-tool mcp__sidefleet__approve` to every Claude Code run, in every permission
+mode, not just "Ask me". In the other modes the prompt tool sends only questions to the page; any
+other call that reaches it is denied as the mode would have denied it.
+
+A question travels as an approval with `tool_name: "AskUserQuestion"` (kind `question`), so it
+expires, ends with its run and reaches the page and the worker the same way. Its `input` is
+`{questions: [{question, header, multiSelect, options: [{label, description, preview?}]}]}`.
+
+- **Answer:** `POST /v1/runs/:id/approvals/:approval/approve` `{answers: ["Teal", "Flat, Outline"]}`,
+  one string per question in order. A multi-select answer joins the chosen labels with `, `; the
+  person's own words go in as they are; a blank string leaves that question unanswered, but at
+  least one must be answered (`400` otherwise). The approval and its `approval_decided` event carry
+  `answers`. The worker answers Claude Code `{"behavior": "allow", "updatedInput": {…input,
+  "answers": {"<question text>": "<answer>"}}}`, keyed by the original question text.
+- **Dismiss:** `POST …/deny`. The agent is told the user dismissed it and to carry on with its best
+  judgment. If nobody answers in time, it's told the same and asked to say what it assumed.
+- Questions aren't approvals to govern: they stay out of `GET /v1/approvals`, the agent's activity
+  and the audit log. The task's inbox item says `question_asked`.
+- Chat apps get `task.needs_approval` with the questions in the text, and the MCP tools have
+  `answer` `{task_id, approval_id, answers}`; `task_status` lists waiting questions with their options.
 
 ## Control plane: agents, policies, approvals, audit
 

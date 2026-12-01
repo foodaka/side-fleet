@@ -165,8 +165,8 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(fleet.conn, .ok)
         XCTAssertEqual(fleet.workers.count, 3)
         XCTAssertEqual(fleet.online.count, 2)
-        XCTAssertEqual(fleet.running, 3)
-        XCTAssertEqual(fleet.waitingApprovals, 2)
+        XCTAssertEqual(fleet.running, 4)
+        XCTAssertEqual(fleet.waitingApprovals, 3)
         XCTAssertEqual(fleet.composerRepos, ["github.com/acme/cli", "github.com/acme/docs", "github.com/acme/storefront"])
         XCTAssertEqual(fleet.org?.name, "Acme")
         XCTAssertTrue(fleet.isOwner)
@@ -180,7 +180,7 @@ final class StoreTests: XCTestCase {
         let s = SidebarSections(runs: fleet.runs, userID: nil, teamScope: true, filtering: false, now: Date())
         XCTAssertEqual(s.active.first?.id, "demo-rate", "waiting on you comes first")
         // A task back in the queue for a signed-out agent waits with the running ones.
-        XCTAssertEqual(s.active.map(\.id), ["demo-rate", "demo-ledger", "demo-guide", "demo-signin", "demo-audit"], "then running, then scheduled")
+        XCTAssertEqual(s.active.map(\.id), ["demo-rate", "demo-cart", "demo-ledger", "demo-guide", "demo-signin", "demo-audit"], "then running, then scheduled")
         XCTAssertEqual(s.snoozed.map(\.id), ["demo-review"])
         XCTAssertEqual(s.pinned.map(\.id), ["demo-images"], "pinned sits apart, at the top")
         XCTAssertFalse(s.groups.flatMap(\.runs).contains { $0.id == "demo-images" })
@@ -236,7 +236,7 @@ final class StoreTests: XCTestCase {
         guard case .approval(let approval)? = thread.turns[0].items.last else { return XCTFail() }
         XCTAssertEqual(approval.main, "pnpm test src/routes/webhooks.test.ts")
         await fleet.refresh()
-        XCTAssertEqual(fleet.waitingApprovals, 2, "this one and the policy hold")
+        XCTAssertEqual(fleet.waitingApprovals, 3, "this one, the policy hold and the question")
 
         try await thread.decide(approval, approve: true)
         await eventually("it finishes") { thread.turns[0].run.status == .succeeded }
@@ -245,7 +245,7 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(thread.changes?.fileCount, 1)
         await eventually("the list hears about it") { ended }
         await fleet.refresh()
-        XCTAssertEqual(fleet.waitingApprovals, 1)
+        XCTAssertEqual(fleet.waitingApprovals, 2)
         thread.dispose()
     }
 
@@ -273,7 +273,7 @@ final class StoreTests: XCTestCase {
         guard case .approval(let done)? = thread.turns[0].items.first(where: { if case .approval = $0 { true } else { false } }) else { return XCTFail() }
         XCTAssertEqual(done.status, "approved")
         await fleet.refresh()
-        XCTAssertEqual(fleet.waitingApprovals, 1, "the Ask me one is still waiting")
+        XCTAssertEqual(fleet.waitingApprovals, 2, "the Ask me one and the question are still waiting")
         thread.dispose()
     }
 
@@ -445,9 +445,9 @@ final class StoreTests: XCTestCase {
         let inbox = InboxStore(api: api)
         inbox.connect()
         await eventually("it loads") { inbox.loaded }
-        // Tasks holding a command for approval come first.
-        XCTAssertEqual(Set(inbox.items.prefix(2).map(\.id)), ["demo-rate", "demo-ledger"])
-        XCTAssertTrue(inbox.items.prefix(2).allSatisfy(\.isHeld))
+        // Tasks holding a command for approval, or asking a question, come first.
+        XCTAssertEqual(Set(inbox.items.prefix(3).map(\.id)), ["demo-rate", "demo-ledger", "demo-cart"])
+        XCTAssertTrue(inbox.items.prefix(3).allSatisfy(\.isHeld))
         XCTAssertEqual(inbox.items.filter { !$0.isHeld }.map(\.id), ["demo-checkout", "demo-stripe", "demo-signin"])
         XCTAssertEqual(inbox.item(for: "demo-stripe")?.reason, "failed")
         XCTAssertEqual(inbox.item(for: "demo-signin")?.reason, "signed_out")
@@ -458,7 +458,7 @@ final class StoreTests: XCTestCase {
         XCTAssertNotNil(inbox.item(for: "demo-rate"), "a held command waits until someone answers it")
         await inbox.clearAll()
         // A frame from before can still be on its way; the stream settles on the truth.
-        await eventually("only the held ones are left") { inbox.items.map(\.id).sorted() == ["demo-ledger", "demo-rate"] }
+        await eventually("only the held ones are left") { inbox.items.map(\.id).sorted() == ["demo-cart", "demo-ledger", "demo-rate"] }
         inbox.disconnect()
     }
 

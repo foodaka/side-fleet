@@ -36,6 +36,8 @@ final class Stores {
     let newTask: NewTaskModel
     /// So does each thread's reply box.
     var replyDrafts: [String: String] = [:]
+    /// And each question the agent asked: what's picked and typed, by approval id, until it's answered.
+    var questionDrafts: [String: QuestionForm] = [:]
     let controlURL: URL?
     let isDemo: Bool
     var route: Route = .newTask {

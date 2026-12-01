@@ -484,7 +484,7 @@ export interface Enrollment {
 }
 
 /** Why a task waits on you (crates/server/src/attention.rs). */
-export type InboxReason = 'finished' | 'failed' | 'usage_limit' | 'machine_lost' | 'approval_needed' | 'signed_out' | 'approval_expired';
+export type InboxReason = 'finished' | 'failed' | 'usage_limit' | 'machine_lost' | 'approval_needed' | 'question_asked' | 'signed_out' | 'approval_expired';
 
 /** A task in the "waiting on you" inbox (`GET /v1/inbox`). */
 export interface InboxItem {

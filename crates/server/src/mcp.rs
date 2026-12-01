@@ -32,6 +32,7 @@ const INSTRUCTIONS: &str = "Sidefleet runs coding agents (Claude Code, Codex, op
 Use fleet_overview to see machines, repos and recent tasks. start_task gives an agent a task in a repo; tasks take minutes, \
 so tell the user it started and follow it with task_status (wait: true waits up to 45 s for it to finish). \
 reply continues a task's conversation. When a task waits for approval to run a command, ask the user, then approve or deny. \
+When a task's agent asks a question, ask the user and pass what they said to answer. \
 open_pull_request opens a PR from a finished task. Every task has a link to its page; share it when useful.";
 
 /// The tools, and the scope each needs.
@@ -131,6 +132,20 @@ fn tools() -> Vec<(Scope, Value)> {
                 "inputSchema": { "type": "object", "required": ["task_id", "approval_id"], "properties": {
                     "task_id": task_id,
                     "approval_id": { "type": "string" }
+                } }
+            }),
+        ),
+        (
+            Scope::Full,
+            json!({
+                "name": "answer",
+                "title": "Answer an agent's question",
+                "description": "Answer the question a task's agent is asking (see questions in task_status), with what the user said: one answer per question, in order. \
+                                Use an option's label, several labels joined with \", \" where more than one is allowed, or the user's own words.",
+                "inputSchema": { "type": "object", "required": ["task_id", "approval_id", "answers"], "properties": {
+                    "task_id": task_id,
+                    "approval_id": { "type": "string" },
+                    "answers": { "type": "array", "items": { "type": "string" }, "description": "One answer per question, in order." }
                 } }
             }),
         ),
@@ -371,6 +386,20 @@ async fn call_tool(api: &Api<'_>, name: &str, args: &Value) -> Result<String, St
             api.call(Method::POST, &format!("/v1/runs/{id}/pr"), None).await?;
             Ok("Opening a pull request: the machine commits and pushes the branch, then opens it. Check task_status in a minute for the link.".into())
         }
+        "answer" => {
+            let id = id_arg(args, "task_id")?;
+            let approval = id_arg(args, "approval_id")?;
+            let answers: Vec<String> = args["answers"]
+                .as_array()
+                .ok_or("answers must be a list of strings, one per question.")?
+                .iter()
+                .map(|v| v.as_str().map(str::to_string).ok_or("answers must be a list of strings, one per question."))
+                .collect::<Result<_, _>>()?;
+            let s = api.call(Method::GET, &format!("/v1/runs/{id}/summary"), None).await?;
+            let latest = s["latest_message"]["id"].as_str().unwrap_or_default();
+            api.call(Method::POST, &format!("/v1/runs/{latest}/approvals/{approval}/approve"), Some(json!({ "answers": answers }))).await?;
+            Ok("Answered: the agent carries on with that.".into())
+        }
         "approve" | "deny" => {
             let id = id_arg(args, "task_id")?;
             let approval = id_arg(args, "approval_id")?;
@@ -538,11 +567,20 @@ fn summary_text(s: &Value) -> String {
     if let Some(e) = s["error"].as_str() {
         out.push_str(&format!("Error: {e}\n"));
     }
-    if let Some(pending) = s["pending_approvals"].as_array().filter(|a| !a.is_empty()) {
+    let pending: Vec<&Value> = s["pending_approvals"].as_array().into_iter().flatten().collect();
+    let (questions, approvals): (Vec<&Value>, Vec<&Value>) = pending.into_iter().partition(|a| a["tool"] == sidefleet_core::QUESTION_TOOL);
+    if !approvals.is_empty() {
         out.push_str("Waiting for approval (ask the user, then approve or deny):\n");
-        for a in pending {
+        for a in approvals {
             out.push_str(&format!("- approval_id {}: {} {}\n", a["id"].as_str().unwrap_or(""), a["tool"].as_str().unwrap_or("?"), tool_input(&a["input"])));
         }
+    }
+    for q in questions {
+        out.push_str(&format!(
+            "The agent has a question (ask the user, then use answer with approval_id {}):\n{}\n",
+            q["id"].as_str().unwrap_or(""),
+            crate::approvals::questions_text(&q["input"])
+        ));
     }
     if let Some(r) = s["reply"].as_str() {
         out.push_str(&format!("Latest reply from the agent:\n{r}\n"));

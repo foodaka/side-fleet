@@ -2143,6 +2143,65 @@ async fn an_approval_waits_for_one_decision_and_shows_on_the_page() {
 }
 
 #[tokio::test]
+async fn a_question_is_answered_on_the_page_in_any_permission_mode() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    api.register("w", &["r"]).await;
+    // Not "Ask me": Claude Code asks its questions whatever the permission mode.
+    let id = create_id(&api, json!({"task": "t", "model": "claude-sonnet-5-5", "repo": "r", "permission_mode": "acceptEdits"})).await;
+    api.claim("w", &["r"]).await.unwrap();
+    let input = json!({"questions": [
+        {"question": "Which colour?", "header": "Colour", "multiSelect": false, "options": [{"label": "Red"}, {"label": "Teal"}]},
+        {"question": "Which style?", "header": "Style", "multiSelect": true, "options": [{"label": "Flat"}, {"label": "Outline"}]},
+    ]});
+    let (s, q) = ask(&api, "w", id, json!({"tool_name": "AskUserQuestion", "tool_use_id": "toolu_q", "input": input})).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let qid = q["id"].as_str().unwrap().to_string();
+    assert!(q.get("answers").is_none(), "no answers until someone answers: {q}");
+    let evs = sidefleet_server::db::events_since(&env.pool, id, 0).await.unwrap();
+    let req = evs.iter().find(|e| e.kind == "approval_requested").unwrap();
+    assert_eq!(req.payload["summary"], "Which colour? (+1 more)");
+    assert_eq!(pending_in_list(&api, id).await, 1);
+
+    // A question isn't a tool call to approve: it needs one answer per question.
+    let bad = |b: Value| decide(&api, id, &qid, "approve", Some(b));
+    assert_eq!(decide(&api, id, &qid, "approve", None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(bad(json!({"answers": ["Teal"]})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(bad(json!({"answers": [" ", ""]})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(poll_approval(&api, id, &qid).await["status"], "pending");
+
+    // Nor is it one of the org's approvals to govern.
+    let org: Value = api.dev(reqwest::Method::GET, "/v1/approvals").send().await.unwrap().json().await.unwrap();
+    assert!(!org.to_string().contains(&qid), "questions stay off the Approvals page: {org}");
+
+    let (s, a) = bad(json!({"answers": [" Teal ", "Flat, Outline"]})).await;
+    assert_eq!(s, StatusCode::OK, "{a}");
+    assert_eq!(a["status"], "approved");
+    assert_eq!(a["answers"], json!(["Teal", "Flat, Outline"]));
+    // The worker reads the answers back, and the page hears them live.
+    assert_eq!(poll_approval(&api, id, &qid).await["answers"], json!(["Teal", "Flat, Outline"]));
+    let evs = sidefleet_server::db::events_since(&env.pool, id, 0).await.unwrap();
+    let done = evs.iter().find(|e| e.kind == "approval_decided").unwrap();
+    assert_eq!(done.payload["answers"], json!(["Teal", "Flat, Outline"]));
+    assert_eq!(pending_in_list(&api, id).await, 0);
+
+    // Dismissed: the agent is told to carry on without an answer.
+    let (_, q2) = ask(&api, "w", id, json!({"tool_name": "AskUserQuestion", "input": {"questions": [{"question": "Ship it?", "options": []}]}})).await;
+    let (s, d) = decide(&api, id, q2["id"].as_str().unwrap(), "deny", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(d["message"].as_str().unwrap().contains("dismissed the question"), "{d}");
+
+    // Unanswered in time: the agent hears it was a question nobody answered.
+    let (_, q3) = ask(&api, "w", id, json!({"tool_name": "AskUserQuestion", "timeout_secs": 1, "input": {"questions": [{"question": "Ship it?"}]}})).await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let e = poll_approval(&api, id, q3["id"].as_str().unwrap()).await;
+    assert_eq!(e["status"], "expired");
+    assert!(e["message"].as_str().unwrap().contains("Nobody answered the question"), "{e}");
+
+    env.teardown().await;
+}
+
+#[tokio::test]
 async fn an_approval_nobody_answers_in_time_expires() {
     let env = TestEnv::start().await;
     let api = Api::new(&env.base_url);

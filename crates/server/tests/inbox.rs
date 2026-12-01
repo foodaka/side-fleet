@@ -257,6 +257,24 @@ async fn each_person_has_their_own_inbox() {
 }
 
 #[tokio::test]
+async fn a_question_from_the_agent_puts_its_task_first_as_a_question() {
+    let env = TestEnv::start().await;
+    let api = Api::dev(&env);
+    let m = Machine::start(&env, WORKER_TOKEN, "box").await;
+    let q = api.create_run("Asks a question", json!({})).await;
+    assert_eq!(m.claim().await, q);
+    m.ask(&q, "AskUserQuestion", json!({"questions": [{"question": "Which colour?", "options": [{"label": "Teal"}]}]}), None).await;
+    assert_eq!(api.inbox().await, vec![(q.clone(), "question_asked".into())]);
+    let (_, v) = api.call(Method::GET, "/v1/inbox", None).await;
+    assert_eq!(v["items"][0]["label"], "Has a question for you");
+    assert_eq!(v["items"][0]["detail"], "Which colour?");
+    // Opening it doesn't take it out while the question waits.
+    api.call(Method::POST, &format!("/v1/inbox/{q}/dismiss"), None).await;
+    assert_eq!(api.inbox().await, vec![(q.clone(), "question_asked".into())]);
+    env.teardown().await;
+}
+
+#[tokio::test]
 async fn a_tool_call_waiting_for_approval_puts_its_task_first_until_answered() {
     let env = TestEnv::start().await;
     let api = Api::dev(&env);

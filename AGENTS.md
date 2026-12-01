@@ -58,7 +58,7 @@ the Mac app in step with the web app.
 
 Checks, the same ones CI runs:
 
-- `pnpm --dir web check`
+- `pnpm --dir web check` and `pnpm --dir web test`
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`
 - `cargo test --workspace --locked`. The integration tests need Postgres (`docker compose up -d`).
 - `SWIFT_DOCKER=1 macos/scripts/test-live.sh` when `macos/` changed.

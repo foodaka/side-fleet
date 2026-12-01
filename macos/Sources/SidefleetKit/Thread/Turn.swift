@@ -26,7 +26,7 @@ public struct ToolCall: Sendable, Hashable, Identifiable {
     static let verbs: [String: String] = [
         "Bash": "Ran", "Read": "Read", "Grep": "Searched", "Glob": "Listed", "Edit": "Edited", "Write": "Wrote",
         "MultiEdit": "Edited", "NotebookEdit": "Edited", "WebFetch": "Fetched", "WebSearch": "Searched the web for",
-        "Agent": "Delegated", "Task": "Delegated", "TodoWrite": "Updated the plan",
+        "Agent": "Delegated", "Task": "Delegated", "TodoWrite": "Updated the plan", "AskUserQuestion": "Asked",
     ]
 }
 
@@ -52,6 +52,8 @@ public struct ApprovalItem: Sendable, Hashable, Identifiable {
     public var digest: String?
     /// The command as the control plane shows it (redacted).
     public var command: String?
+    /// A question's answers once answered: one per question, blank for one left unanswered.
+    public var answers: [String]?
 
     public var isPolicyHold: Bool { kind == "policy" }
 
@@ -344,12 +346,13 @@ public struct Turn: Sendable, Hashable, Identifiable {
         return out
     }
 
-    public mutating func setStatus(_ approvalID: String, status: String, decidedBy: String?, message: String?) {
+    public mutating func setStatus(_ approvalID: String, status: String, decidedBy: String?, message: String?, answers: [String]? = nil) {
         for i in items.indices {
             if case .approval(var a) = items[i], a.id == approvalID {
                 a.status = status
                 a.decidedBy = decidedBy
                 a.message = message
+                if let answers { a.answers = answers }
                 items[i] = .approval(a)
             }
         }
@@ -493,8 +496,9 @@ public struct Turn: Sendable, Hashable, Identifiable {
                 summary: p["summary"]?.string ?? "", input: p["input"] ?? .object([:]), status: p["status"]?.string ?? "pending",
                 message: nil, decidedBy: nil, expiresAt: p["expires_at"]?.string.flatMap(Timestamp.parse), at: ev.at,
                 kind: p["kind"]?.string ?? "ask", policyID: p["policy"]?["id"]?.string, policyName: p["policy"]?["name"]?.string,
-                guidance: p["guidance"]?.string, digest: p["digest"]?.string, command: p["command"]?.string)))
-            activity = "Waiting for you to approve"
+                guidance: p["guidance"]?.string, digest: p["digest"]?.string, command: p["command"]?.string,
+                answers: p["answers"]?.array?.compactMap(\.string))))
+            activity = p["tool_name"]?.string == AgentQuestion.tool ? "Waiting for your answer" : "Waiting for you to approve"
         case "policy_denied", "policy_noted":
             items.append(.policy(PolicyNotice(
                 key: key, blocked: ev.kind == "policy_denied", would: p["would"]?.string, toolName: p["tool_name"]?.string ?? "tool",
@@ -502,7 +506,8 @@ public struct Turn: Sendable, Hashable, Identifiable {
                 guidance: p["guidance"]?.string, at: ev.at)))
         case "approval_decided":
             if let id = p["id"]?.string {
-                setStatus(id, status: p["status"]?.string ?? "denied", decidedBy: p["decided_by"]?.string, message: p["message"]?.string)
+                setStatus(id, status: p["status"]?.string ?? "denied", decidedBy: p["decided_by"]?.string, message: p["message"]?.string,
+                          answers: p["answers"]?.array?.compactMap(\.string))
             }
             if !hasPendingApproval { activity = "Thinking" }
         case "result":

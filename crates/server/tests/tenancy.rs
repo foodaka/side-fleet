@@ -841,7 +841,9 @@ async fn chat_agents_run_and_follow_tasks_over_mcp_within_their_scope() {
     let names = |r: Value| r["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!(names(mcp(&env, &read, "tools/list", json!({})).await), ["fleet_overview", "list_tasks", "task_status"]);
     assert_eq!(names(mcp(&env, &tasks, "tools/list", json!({})).await).len(), 7);
-    assert_eq!(names(mcp(&env, &full, "tools/list", json!({})).await).len(), 9);
+    let all = names(mcp(&env, &full, "tools/list", json!({})).await);
+    assert_eq!(all.len(), 10);
+    assert!(all.iter().any(|n| n == "answer"), "full access can answer an agent's question: {all:?}");
 
     // The overview names the machine and its repo.
     let (t, err) = tool(&env, &read, "fleet_overview", json!({})).await;

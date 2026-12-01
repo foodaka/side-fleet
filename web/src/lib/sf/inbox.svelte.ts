@@ -194,8 +194,8 @@ class Inbox {
 	}
 }
 
-/** Waits for a command to be approved: in the inbox until it's answered, seen or not. */
-export const held = (i: InboxItem) => i.reason === 'approval_needed';
+/** Waits for a command to be approved or a question answered: in the inbox until it's answered, seen or not. */
+export const held = (i: InboxItem) => i.reason === 'approval_needed' || i.reason === 'question_asked';
 
 export const inbox = new Inbox();
 
@@ -209,6 +209,7 @@ export function reasonTone(reason: string): string {
 		case 'approval_expired':
 			return 'bg-queue';
 		case 'approval_needed':
+		case 'question_asked':
 			return 'bg-run';
 		default:
 			return 'bg-err';

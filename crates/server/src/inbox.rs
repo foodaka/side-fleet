@@ -169,7 +169,7 @@ impl Inbox {
 ///
 /// One past its deadline counts as answered: it only becomes `expired` when the
 /// worker next reads it, and the agent has stopped waiting by then.
-pub async fn pending_approvals(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap<Uuid, (DateTime<Utc>, String)>> {
+pub async fn pending_approvals(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap<Uuid, (DateTime<Utc>, String, bool)>> {
     let rows = sqlx::query(
         "SELECT DISTINCT ON (root_id) coalesce(r.parent_id, r.id) AS root_id, a.created_at, a.tool_name, a.input
          FROM approvals a JOIN runs r ON r.id = a.run_id
@@ -184,8 +184,9 @@ pub async fn pending_approvals(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap
         .map(|r| {
             let tool: String = r.get("tool_name");
             let summary = summarize_tool_input(&tool, &r.get::<serde_json::Value, _>("input"));
-            let what = if summary.is_empty() { tool } else { format!("{tool}: {summary}") };
-            (r.get("root_id"), (r.get("created_at"), what))
+            let question = tool == sidefleet_core::QUESTION_TOOL;
+            let what = if question || summary.is_empty() { if summary.is_empty() { tool } else { summary } } else { format!("{tool}: {summary}") };
+            (r.get("root_id"), (r.get("created_at"), what, question))
         })
         .collect())
 }
@@ -211,7 +212,11 @@ async fn expired_approvals(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap<Uui
         .map(|r| {
             let tool: String = r.get("tool_name");
             let summary = summarize_tool_input(&tool, &r.get::<serde_json::Value, _>("input"));
-            let what = if summary.is_empty() { tool } else { format!("{tool}: {summary}") };
+            let what = match (tool == sidefleet_core::QUESTION_TOOL, summary.is_empty()) {
+                (true, false) => format!("Unanswered question: {summary}"),
+                (_, true) => tool,
+                (false, false) => format!("{tool}: {summary}"),
+            };
             (r.get("root_id"), (r.get("expires_at"), what))
         })
         .collect())
@@ -264,7 +269,8 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
                 .get::<Option<String>, _>("limit_until")
                 .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
                 .map(|t| t.with_timezone(&Utc)),
-            approval: approvals.remove(&root_id),
+            question: approvals.get(&root_id).is_some_and(|a| a.2),
+            approval: approvals.remove(&root_id).map(|(at, what, _)| (at, what)),
             expired: expired.remove(&root_id),
             signed_out: r
                 .get::<Option<String>, _>("so_machine")
@@ -300,7 +306,7 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
         }
     }
     // An agent blocked on a tool call comes before everything else, then newest first.
-    out.sort_by_key(|i| std::cmp::Reverse((i.reason == Reason::ApprovalNeeded, i.since)));
+    out.sort_by_key(|i| std::cmp::Reverse((i.reason.blocks(), i.since)));
     Ok(out)
 }
 
@@ -426,7 +432,7 @@ async fn list_and_next_wake(pool: &PgPool, org: Uuid, viewer: Uuid) -> sqlx::Res
         .filter(|i| i.owner.is_none_or(|o| o == viewer))
         .filter(|i| {
             // A held command waits on you until someone answers it, even while you look at it.
-            if i.reason == Reason::ApprovalNeeded {
+            if i.reason.blocks() {
                 return true;
             }
             let a = Attention { reason: i.reason, since: i.since, detail: None };
@@ -546,7 +552,7 @@ pub async fn touch(state: &AppState, org: Uuid, root: Uuid) -> sqlx::Result<()> 
         if !state.inbox.mark_pushed(root, key) {
             return;
         }
-        let subs = match push::recipients(&state.pool, org, root, item.since, item.reason == Reason::ApprovalNeeded).await {
+        let subs = match push::recipients(&state.pool, org, root, item.since, item.reason.blocks()).await {
             Ok(s) => s,
             Err(e) => return tracing::warn!(error = %e, "push recipients failed"),
         };

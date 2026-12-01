@@ -195,6 +195,7 @@ is the normal case here.
 | Pull requests screen | `GET /v1/pull-requests` → `{machines: [{id, name, online, can_list, fetched_at, error, looking}], prs: [{url, number, repo, title, state, draft, additions, deletions, head, base, created_at, updated_at, review, checks, machine, thread: {id, task} \| null}]}`. `POST /v1/pull-requests/refresh` asks your machines to look again (on open, every two minutes while it's open, and Refresh) |
 | Check a PR now | `POST /:root/pr/check`: the machine looks at the open PR on its next heartbeat (409 with none open). The thread asks once when it opens. A run's `pr` carries `title`, `base`, `draft`, `review` (`approved`, `changes_requested`, `review_required`), `conflicts` and `checks {passed, failed, pending, failing: [{name, url?}]}` when the machine reports them |
 | Approve, deny | `POST /approvals/:id/approve`, `/deny` |
+| Answer a question | A question Claude Code asks with AskUserQuestion is an approval with `tool_name: "AskUserQuestion"` and `input.questions: [{question, header, multiSelect, options: [{label, description, preview?}]}]`. Answer: `POST /approvals/:id/approve {answers: [string]}`, one per question in order (several picks joined with ", ", typed words replace the options, blank for unanswered; 400 when all are blank or the count is wrong). Dismiss: `POST /approvals/:id/deny` with no body. The approval and `approval_decided` carry `answers`. The demo backend serves both, with the same checks |
 | Always allow (a policy's hold) | `POST /v1/approvals/:id/always {scope: repo \| agent}` → `{approval, policy}`: approves once and adds a narrow `allow` policy for exactly this action in the repo, or for the agent |
 | Safety level | `GET /v1/control/mode` → `{mode: off \| watch \| balanced \| strict, chosen, chosen_at, edited, decisions, pending_approvals}`, read with the fleet (a `404` from an older control plane means `off`); `PUT /v1/control/mode {mode}` (org owners) answers the same plus `skipped`, the hand-edited policies the preset left alone. The new-task box says what the mode lets a task do, with Change. First run: "How careful should agents be?" (Watch only, recommended and preselected; Balanced; Strict, each with what it does to `pnpm test`, `psql "$PROD_DB"` and `git push origin main`), shown once to an org owner when `chosen` is false, a machine is online and the org has no tasks yet; Continue sends `PUT` |
 | Signed-out agents | Each machine's `capabilities.signed_out` lists `{agent, since, message}` for an agent whose sign-in expired; `can_sign_in` says its Sidefleet can sign agents in from the app. A task it couldn't start goes back in the queue with a `status` event `{status: queued, reason: "signed out", agent, worker_id, machine, message, elsewhere, note}` and an inbox item with `reason: signed_out` and `sign_in {worker_id, machine, agent}`. Machines shows a banner per signed-out agent ("Claude Code on <machine> is signed out. Run `claude auth login` on <machine>, then it picks tasks up again."), the thread shows the `note`, and the bell item gets a button; each has "Sign in to <agent> on <machine>" (the machine's owner, or an org owner on a machine nobody owns; never opencode) and the manual command with Copy. The new-task box doesn't offer an agent signed out on every machine with the repo and says why |
@@ -243,7 +244,7 @@ event sequences recorded from a real control plane and assert the resulting turn
 | `workspace`, `started`, `agent_init`, `checkpoint`, `snapshot` | Branch or note, command, session and model, checkpoint sha, restore points |
 | `assistant_thinking`, `assistant_live`, `assistant_text` | Activity line; live text; a text item that replaces the live text |
 | `tool_use`, `tool_result` | Tool item, matched by `tool_use_id`, with output, error flag, truncation, images |
-| `approval_requested`, `approval_decided` | Approval item and its outcome. A policy's hold (`kind: "policy"`) carries `policy {id, name}`, `digest`, `command` and `guidance`: the card says which rule held it and what to do, with Approve once, Always allow in this repo, Always allow for this agent and Deny |
+| `approval_requested`, `approval_decided` | Approval item and its outcome; a question's `answers`, and "Waiting for your answer" while it waits. A policy's hold (`kind: "policy"`) carries `policy {id, name}`, `digest`, `command` and `guidance`: the card says which rule held it and what to do, with Approve once, Always allow in this repo, Always allow for this agent and Deny |
 | `policy_denied`, `policy_noted` | A call a policy blocked, with the rule and what to do instead; in watch mode, a quiet line with what Balanced would have done |
 | `result` | Duration, turns, cost or tokens, context fill |
 | `diff` | `{turn, total}` |
@@ -341,6 +342,19 @@ reply to it." with Continue on my machine. No restore, start-now or approval but
 
 **Approval card** (`ApprovalCard.svelte`). "Claude Code wants to run a command", the command in full,
 Approve, Deny, and a countdown. Folds to one line once decided, naming who decided.
+
+**Question panel.** A question (AskUserQuestion) never gets the approval card. It docks on top of the
+composer, one surface with it: a header row with the question's header, "1/2", the time left, fold
+(to one line, "Colour · Which colour…") and dismiss (x). Options are rows with a radio or checkbox,
+the description under the label, the preview when there is one, and a key hint. 1 to 9 pick while no
+text box has the keys (no repeat), a single-select pick moves on after 200 ms, Return moves on or
+sends, Esc does nothing. The composer becomes the free-text answer ("Type your own answer, or leave
+this blank to use the selected option"); the reply draft waits aside. Back, then Next question, then
+Submit answer(s). Picks and words are kept per question id while you look elsewhere. On a teammate's
+task it shows read-only with "Only the task's owner can answer." Once over, the timeline keeps one
+line: "Answered: Colour → Teal · Style → Flat, Outline", "Dismissed", "Nobody answered in time" or
+"Not answered: the run ended". The inbox reason `question_asked` stays until it's answered, like
+`approval_needed`.
 
 **Fork** (`ForkDialog.svelte`) and **Stop** (`StopDialog.svelte`) are sheets. Fork's explanation and
 machine list change depending on whose message it is and whether its files were kept. Stop says how

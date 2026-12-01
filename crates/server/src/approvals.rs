@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use sidefleet_core::redact::redact_json;
 use sidefleet_core::{
     redact_tool_input, summarize_tool_input, Approval, ApprovalAction, ApprovalRequest, ApprovalStatus, RunEvent, RunStatus,
-    DEFAULT_APPROVAL_TIMEOUT_SECS, MAX_APPROVAL_TIMEOUT_SECS,
+    DEFAULT_APPROVAL_TIMEOUT_SECS, MAX_APPROVAL_TIMEOUT_SECS, QUESTION_TOOL,
 };
 use sqlx::{postgres::PgRow, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -29,8 +29,10 @@ use crate::db::{append_event_locked, lock_run};
 pub const MAX_INPUT_STRING_BYTES: usize = 4096;
 /// What a denial without a message tells the agent.
 pub const DENIED_MESSAGE: &str = "The user denied this tool call on the Sidefleet page.";
+/// What a question dismissed without a message tells the agent.
+pub const DISMISSED_MESSAGE: &str = "The user dismissed the question on the Sidefleet page without answering. Carry on with your best judgment.";
 
-const COLS: &str = "id, run_id, tool_name, input, tool_use_id, status, message, decided_by, created_at, expires_at, decided_at, digest";
+const COLS: &str = "id, run_id, tool_name, input, tool_use_id, status, message, decided_by, created_at, expires_at, decided_at, digest, answers";
 /// What the audit and activity records of a change need on top of [`COLS`].
 const EXTRA: &str = "org_id, kind, agent_id, policy_id, policy_name, action, context";
 
@@ -38,7 +40,7 @@ const EXTRA: &str = "org_id, kind, agent_id, policy_id, policy_name, action, con
 /// approval, the policy and the digest of the exact action.
 #[derive(Debug, Clone, Default)]
 pub struct Hold {
-    /// `ask` ("Ask me") or `policy`.
+    /// `ask` ("Ask me"), `policy`, or `question` (the agent asks the person something).
     pub kind: &'static str,
     pub agent_id: Option<Uuid>,
     pub policy_id: Option<Uuid>,
@@ -68,7 +70,27 @@ fn row_to_approval(r: &PgRow) -> Approval {
         expires_at: r.get("expires_at"),
         decided_at: r.get("decided_at"),
         digest: r.get("digest"),
+        answers: r.get::<Option<Value>, _>("answers").and_then(|v| serde_json::from_value(v).ok()),
     }
+}
+
+/// Whether this is a question for the person rather than a tool call to allow.
+pub fn is_question(a: &Approval) -> bool {
+    a.tool_name == QUESTION_TOOL
+}
+
+/// A question's questions as plain text for a chat app: one line each, with its options.
+pub fn questions_text(input: &Value) -> String {
+    sidefleet_core::questions(input)
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let options: Vec<&str> = q["options"].as_array().into_iter().flatten().filter_map(|o| o["label"].as_str()).collect();
+            let several = if q["multiSelect"].as_bool() == Some(true) { ", one or more" } else { "" };
+            format!("{}. {} (options: {}{several})", i + 1, q["question"].as_str().unwrap_or("?").trim(), options.join(" / "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The `approval_requested` event: the approval plus a one-line summary of the input.
@@ -87,6 +109,7 @@ fn decided_payload(a: &Approval) -> Value {
         "message": a.message,
         "decided_by": a.decided_by,
         "decided_at": a.decided_at,
+        "answers": a.answers,
     })
 }
 
@@ -174,6 +197,10 @@ pub fn command_text(tool_name: &str, input: &Value) -> String {
 
 /// The activity and audit records of a new approval. Call last in the transaction.
 async fn record_requested(tx: &mut Transaction<'_, Postgres>, org: Uuid, row: &PgRow, hold: &Hold) -> sqlx::Result<()> {
+    // A question isn't a permission: it stays out of the agent's activity and the audit log.
+    if hold.kind == "question" {
+        return Ok(());
+    }
     let tool_name: String = row.get("tool_name");
     let input: Value = row.get("input");
     let run_id: Option<Uuid> = row.get("run_id");
@@ -239,6 +266,9 @@ async fn record_requested(tx: &mut Transaction<'_, Postgres>, org: Uuid, row: &P
 /// `role`: the decider's role (`admin`, `member`, `api_key`), so the audit names it as every
 /// other record does; None when nobody decided (it expired or was cancelled).
 async fn record_decided(tx: &mut Transaction<'_, Postgres>, row: &PgRow, role: Option<&'static str>) -> sqlx::Result<()> {
+    if row.get::<&str, _>("kind") == "question" {
+        return Ok(());
+    }
     let org: Uuid = row.get("org_id");
     let agent_id: Option<Uuid> = row.get("agent_id");
     let status = ApprovalStatus::parse(row.get::<&str, _>("status")).unwrap_or(ApprovalStatus::Cancelled);
@@ -320,22 +350,31 @@ async fn transition(
     to: ApprovalStatus,
     message: Option<&str>,
     by: Option<&Actor>,
+    answers: Option<&[String]>,
 ) -> sqlx::Result<(Approval, RunEvent)> {
-    let row = set_status(tx, current.id, to, message, by.map(|b| b.name.as_str())).await?;
+    let row = set_status(tx, current.id, to, message, by.map(|b| b.name.as_str()), answers).await?;
     let a = row_to_approval(&row);
     let ev = append_event_locked(tx, a.run_id, "approval_decided", &decided_payload(&a)).await?;
     record_decided(tx, &row, by.map(|b| b.kind)).await?;
     Ok((a, ev))
 }
 
-async fn set_status(tx: &mut Transaction<'_, Postgres>, id: Uuid, to: ApprovalStatus, message: Option<&str>, by: Option<&str>) -> sqlx::Result<PgRow> {
+async fn set_status(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    to: ApprovalStatus,
+    message: Option<&str>,
+    by: Option<&str>,
+    answers: Option<&[String]>,
+) -> sqlx::Result<PgRow> {
     sqlx::query(&format!(
-        "UPDATE approvals SET status = $2, message = $3, decided_by = $4, decided_at = now() WHERE id = $1 RETURNING {COLS}, {EXTRA}"
+        "UPDATE approvals SET status = $2, message = $3, decided_by = $4, decided_at = now(), answers = $5 WHERE id = $1 RETURNING {COLS}, {EXTRA}"
     ))
     .bind(id)
     .bind(to.as_str())
     .bind(message)
     .bind(by)
+    .bind(answers.map(|a| json!(a)))
     .fetch_one(&mut **tx)
     .await
 }
@@ -378,6 +417,12 @@ fn wait_text(secs: i64) -> String {
 }
 
 fn expired_message(a: &Approval) -> String {
+    if is_question(a) {
+        return format!(
+            "Nobody answered the question on the Sidefleet page within {}. Carry on with your best judgment, and say in your reply what you assumed.",
+            wait_text((a.expires_at - a.created_at).num_seconds())
+        );
+    }
     format!("Nobody approved this tool call on the Sidefleet page within {}, so it was denied.", wait_text((a.expires_at - a.created_at).num_seconds()))
 }
 
@@ -399,9 +444,13 @@ pub enum DecideOutcome {
     AlreadyDecidedDetached(ApprovalStatus),
     /// A custom agent's approval whose deadline passed; now expired.
     ExpiredDetached,
+    /// The decision doesn't fit: a question approved without usable answers.
+    Invalid(String),
 }
 
-/// Someone on the page approves or denies a pending approval of `run_id`.
+/// Someone on the page approves or denies a pending approval of `run_id`. A question is
+/// approved by answering it: `answers` holds one answer per question.
+#[allow(clippy::too_many_arguments)]
 pub async fn decide(
     pool: &PgPool,
     org: Uuid,
@@ -410,6 +459,7 @@ pub async fn decide(
     approve: bool,
     by: &Actor,
     message: Option<&str>,
+    answers: Option<&[String]>,
 ) -> sqlx::Result<DecideOutcome> {
     let mut tx = pool.begin().await?;
     let Some(run) = lock_run(&mut tx, Some(org), run_id).await? else {
@@ -422,7 +472,7 @@ pub async fn decide(
         return Ok(DecideOutcome::AlreadyDecided(current));
     }
     if run.status != RunStatus::Running {
-        let (a, ev) = transition(&mut tx, &current, ApprovalStatus::Cancelled, Some(CANCELLED_MESSAGE), None).await?;
+        let (a, ev) = transition(&mut tx, &current, ApprovalStatus::Cancelled, Some(CANCELLED_MESSAGE), None, None).await?;
         tx.commit().await?;
         return Ok(DecideOutcome::RunEnded(a, Some(ev)));
     }
@@ -431,13 +481,22 @@ pub async fn decide(
     let Some(to) = current.status.after(action, overdue) else {
         return Ok(DecideOutcome::AlreadyDecided(current));
     };
+    let question = is_question(&current);
+    let answers = match (question, to) {
+        (true, ApprovalStatus::Approved) => match sidefleet_core::check_answers(&current.input, answers.unwrap_or_default()) {
+            Ok(a) => Some(a),
+            Err(e) => return Ok(DecideOutcome::Invalid(e)),
+        },
+        _ => None,
+    };
+    let denied = if question { DISMISSED_MESSAGE } else { DENIED_MESSAGE };
     let message = match to {
-        ApprovalStatus::Denied => Some(message.map(str::trim).filter(|m| !m.is_empty()).map(|m| m.chars().take(1000).collect()).unwrap_or_else(|| DENIED_MESSAGE.to_string())),
+        ApprovalStatus::Denied => Some(message.map(str::trim).filter(|m| !m.is_empty()).map(|m| m.chars().take(1000).collect()).unwrap_or_else(|| denied.to_string())),
         ApprovalStatus::Expired => Some(expired_message(&current)),
         _ => None,
     };
     let by = (to != ApprovalStatus::Expired).then_some(by);
-    let (a, ev) = transition(&mut tx, &current, to, message.as_deref(), by).await?;
+    let (a, ev) = transition(&mut tx, &current, to, message.as_deref(), by, answers.as_deref()).await?;
     tx.commit().await?;
     Ok(if to == ApprovalStatus::Expired { DecideOutcome::Expired(a, Some(ev)) } else { DecideOutcome::Decided(a, ev) })
 }
@@ -470,7 +529,7 @@ pub async fn poll(pool: &PgPool, org: Uuid, run_id: Uuid, id: Uuid, now: DateTim
         return Ok(Some((current, None)));
     };
     let message = if to == ApprovalStatus::Expired { expired_message(&current) } else { CANCELLED_MESSAGE.to_string() };
-    let (a, ev) = transition(&mut tx, &current, to, Some(&message), None).await?;
+    let (a, ev) = transition(&mut tx, &current, to, Some(&message), None, None).await?;
     tx.commit().await?;
     Ok(Some((a, Some(ev))))
 }
@@ -483,7 +542,7 @@ pub async fn cancel_pending(tx: &mut Transaction<'_, Postgres>, run_id: Uuid) ->
         .await?;
     let mut out = Vec::with_capacity(rows.len());
     for r in &rows {
-        let (_, ev) = transition(tx, &row_to_approval(r), ApprovalStatus::Cancelled, Some(CANCELLED_MESSAGE), None).await?;
+        let (_, ev) = transition(tx, &row_to_approval(r), ApprovalStatus::Cancelled, Some(CANCELLED_MESSAGE), None, None).await?;
         out.push(ev);
     }
     Ok(out)
@@ -629,7 +688,8 @@ pub async fn list_org(pool: &PgPool, org: Uuid, status: Option<&str>) -> sqlx::R
         Some("resolved") => "AND p.status <> 'pending'",
         _ => "",
     };
-    let rows = sqlx::query(&format!("{ORG_SELECT} WHERE p.org_id = $1 {filter} ORDER BY p.created_at DESC LIMIT 300"))
+    // Questions are between the agent and the person on the task, not approvals to govern.
+    let rows = sqlx::query(&format!("{ORG_SELECT} WHERE p.org_id = $1 AND p.kind <> 'question' {filter} ORDER BY p.created_at DESC LIMIT 300"))
         .bind(org)
         .fetch_all(pool)
         .await?;
@@ -637,12 +697,12 @@ pub async fn list_org(pool: &PgPool, org: Uuid, status: Option<&str>) -> sqlx::R
 }
 
 pub async fn get_org(pool: &PgPool, org: Uuid, id: Uuid) -> sqlx::Result<Option<OrgApproval>> {
-    let row = sqlx::query(&format!("{ORG_SELECT} WHERE p.org_id = $1 AND p.id = $2")).bind(org).bind(id).fetch_optional(pool).await?;
+    let row = sqlx::query(&format!("{ORG_SELECT} WHERE p.org_id = $1 AND p.id = $2 AND p.kind <> 'question'")).bind(org).bind(id).fetch_optional(pool).await?;
     Ok(row.as_ref().map(row_to_org))
 }
 
 pub async fn counts(pool: &PgPool, org: Uuid) -> sqlx::Result<(i64, i64)> {
-    let r = sqlx::query("SELECT count(*) FILTER (WHERE status = 'pending') AS pending, count(*) FILTER (WHERE status <> 'pending') AS resolved FROM approvals WHERE org_id = $1")
+    let r = sqlx::query("SELECT count(*) FILTER (WHERE status = 'pending') AS pending, count(*) FILTER (WHERE status <> 'pending') AS resolved FROM approvals WHERE org_id = $1 AND kind <> 'question'")
         .bind(org)
         .fetch_one(pool)
         .await?;
@@ -722,7 +782,7 @@ pub async fn poll_detached(pool: &PgPool, org: Uuid, agent: Option<Uuid>, id: Uu
     let expires: DateTime<Utc> = row.get("expires_at");
     if status == Some(ApprovalStatus::Pending) && expires <= Utc::now() {
         let a = row_to_approval_detached_msg(&row);
-        let row = set_status(&mut tx, id, ApprovalStatus::Expired, Some(&a), None).await?;
+        let row = set_status(&mut tx, id, ApprovalStatus::Expired, Some(&a), None, None).await?;
         record_decided(&mut tx, &row, None).await?;
         tx.commit().await?;
         return Ok(Some(row_to_gateway(&row)));
@@ -742,7 +802,7 @@ pub async fn decide_any(pool: &PgPool, org: Uuid, id: Uuid, approve: bool, by: &
     let run_id: Option<Option<Uuid>> = sqlx::query_scalar("SELECT run_id FROM approvals WHERE id = $1 AND org_id = $2").bind(id).bind(org).fetch_optional(pool).await?;
     match run_id {
         None => Ok(DecideOutcome::NotFound),
-        Some(Some(run_id)) => decide(pool, org, run_id, id, approve, by, message).await,
+        Some(Some(run_id)) => decide(pool, org, run_id, id, approve, by, message, None).await,
         Some(None) => {
             let mut tx = pool.begin().await?;
             let row = sqlx::query(&format!("SELECT {COLS}, {EXTRA} FROM approvals WHERE id = $1 AND org_id = $2 FOR UPDATE"))
@@ -762,7 +822,7 @@ pub async fn decide_any(pool: &PgPool, org: Uuid, id: Uuid, approve: bool, by: &
                 _ => None,
             };
             let by = (to != ApprovalStatus::Expired).then_some(by);
-            let row = set_status(&mut tx, id, to, msg.as_deref(), by.map(|b| b.name.as_str())).await?;
+            let row = set_status(&mut tx, id, to, msg.as_deref(), by.map(|b| b.name.as_str()), None).await?;
             record_decided(&mut tx, &row, by.map(|b| b.kind)).await?;
             tx.commit().await?;
             Ok(if to == ApprovalStatus::Expired { DecideOutcome::ExpiredDetached } else { DecideOutcome::DecidedDetached })
@@ -791,7 +851,7 @@ pub async fn cancel_for_agent(pool: &PgPool, org: Uuid, agent: Uuid, message: &s
                 if current.status != ApprovalStatus::Pending {
                     continue;
                 }
-                let (_, ev) = transition(&mut tx, &current, ApprovalStatus::Cancelled, Some(message), None).await?;
+                let (_, ev) = transition(&mut tx, &current, ApprovalStatus::Cancelled, Some(message), None, None).await?;
                 events.push(ev);
             }
             None => {
@@ -799,7 +859,7 @@ pub async fn cancel_for_agent(pool: &PgPool, org: Uuid, agent: Uuid, message: &s
                 if !pending {
                     continue;
                 }
-                let row = set_status(&mut tx, id, ApprovalStatus::Cancelled, Some(message), None).await?;
+                let row = set_status(&mut tx, id, ApprovalStatus::Cancelled, Some(message), None, None).await?;
                 record_decided(&mut tx, &row, None).await?;
             }
         }

@@ -962,14 +962,20 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
     let watch_only = enforcement == "watch";
 
     // Claude Code's tool calls come to us over a socket: each one from the policy hook (the
-    // org's policies, checked with the control plane) and, with "Ask me", its permission
-    // prompts, which go to the page.
+    // org's policies, checked with the control plane), and its permission prompts. Those go
+    // to the page with "Ask me"; in every mode its questions (AskUserQuestion) do, which
+    // Claude Code only offers when it has a prompt tool to ask through.
+    let ask_mode = permission_mode == ASK_MODE;
     let mut bridge = None;
-    if run.agent == Agent::Claude && cfg.approval_exe.is_some() && (checked || permission_mode == ASK_MODE) {
-        match start_approvals(client, cfg, run_id, &stop_tx, &cwd, !watch_only) {
+    if run.agent == Agent::Claude && cfg.approval_exe.is_some() {
+        match start_approvals(client, cfg, run_id, &stop_tx, &cwd, !watch_only, ask_mode) {
             Ok(b) => bridge = Some(b),
+            // Only questions would have used it: the agent just can't ask any, as before.
+            Err(e) if !ask_mode && !checked => {
+                tracing::warn!(run_id = %run_id, error = %format!("{e:#}"), "could not set up the agent's questions; it runs without asking any");
+            }
             Err(e) => {
-                let what = if permission_mode == ASK_MODE { "\"Ask me\" or the policy check" } else { "the policy check" };
+                let what = if ask_mode { "\"Ask me\" or the policy check" } else { "the policy check" };
                 let msg = if checked && !watch_only {
                     format!("could not set up {what} ({e:#}); only reads go ahead, other tool calls are refused")
                 } else {
@@ -981,7 +987,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         }
     }
     let approval = match (&bridge, &cfg.approval_exe) {
-        (Some(b), Some(exe)) if permission_mode == ASK_MODE => {
+        (Some(b), Some(exe)) => {
             Some(ApprovalHook { exe: exe.clone(), socket: b.socket.clone(), timeout: cfg.approval_timeout, watch: false })
         }
         _ => None,
@@ -1340,7 +1346,15 @@ impl LiveText {
 }
 
 /// `enforcing`: the org enforces its policies, so a call that can't be checked is refused.
-fn start_approvals(client: &ControlClient, cfg: &WorkerConfig, run_id: Uuid, stop: &watch::Sender<bool>, workdir: &Path, enforcing: bool) -> Result<Bridge> {
+fn start_approvals(
+    client: &ControlClient,
+    cfg: &WorkerConfig,
+    run_id: Uuid,
+    stop: &watch::Sender<bool>,
+    workdir: &Path,
+    enforcing: bool,
+    ask_mode: bool,
+) -> Result<Bridge> {
     anyhow::ensure!(cfg.approval_exe.is_some(), "this worker does not know its own executable");
     let (client, timeout, stop) = (client.clone(), cfg.approval_timeout, stop.subscribe());
     let workdir = workdir.to_string_lossy().to_string();
@@ -1349,8 +1363,10 @@ fn start_approvals(client: &ControlClient, cfg: &WorkerConfig, run_id: Uuid, sto
         async move {
             if ask.kind.as_deref() == Some(approval::POLICY_KIND) {
                 approval::check_policy(&client, run_id, &ask, Some(&workdir), timeout, enforcing, stop).await
-            } else {
+            } else if ask_mode || ask.tool_name == sidefleet_core::QUESTION_TOOL {
                 approval::ask_page(&client, run_id, &ask, timeout, stop).await
+            } else {
+                approval::not_allowed(&ask)
             }
         }
     })

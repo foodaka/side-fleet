@@ -878,7 +878,8 @@ public struct Enrollment: Sendable, Hashable, Decodable, Identifiable {
 /// Why a task waits on you (crates/server/src/attention.rs).
 public struct InboxItem: Sendable, Hashable, Decodable, Identifiable {
     /// Waits for a command to be approved: in the inbox until it's answered, seen or not.
-    public var isHeld: Bool { reason == "approval_needed" }
+    /// So does a question the agent asked (`question_asked`) until it's answered.
+    public var isHeld: Bool { reason == "approval_needed" || reason == "question_asked" }
     public var id: String
     public var runID: String
     public var title: String
@@ -940,11 +941,14 @@ public struct ApprovalDecision: Sendable, Hashable, Decodable {
     public var status: String
     public var decidedBy: String?
     public var message: String?
+    /// A question's answers, once answered.
+    public var answers: [String]?
 
     public init(from decoder: Decoder) throws {
         let f = try Fields(decoder)
         status = f.str("status")
         decidedBy = f.opt("decided_by")
         message = f.opt("message")
+        answers = f.opt("answers")
     }
 }

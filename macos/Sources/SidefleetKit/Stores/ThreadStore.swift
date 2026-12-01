@@ -33,11 +33,22 @@ public final class ThreadStore {
     public var latest: Run? { turns.last?.run }
     public var live: Bool { latest?.status.isLive ?? false }
     /// Tool calls waiting for someone's OK right now: the header says "Waiting for approval".
+    /// Questions don't count: they have a panel of their own.
     public var held: Int {
         guard live else { return 0 }
         return turns.reduce(0) { n, t in
-            n + t.items.filter { if case .approval(let a) = $0 { return a.status == "pending" } else { return false } }.count
+            n + t.items.filter { if case .approval(let a) = $0 { return a.status == "pending" && !a.isQuestion } else { return false } }.count
         }
+    }
+    /// The question the agent waits on (AskUserQuestion), oldest first: the panel above the composer.
+    public var question: ApprovalItem? {
+        guard live else { return nil }
+        for t in turns {
+            for item in t.items {
+                if case .approval(let a) = item, a.isQuestion, a.status == "pending" { return a }
+            }
+        }
+        return nil
     }
     /// The message being worked on: the running one, else the latest (messages can wait behind it).
     public var current: Run? { turns.last { $0.run.status == .running }?.run ?? latest }
@@ -259,6 +270,17 @@ public final class ThreadStore {
     public func decide(_ item: ApprovalItem, approve: Bool) async throws {
         let d = try await api.decide(run: item.runID, approval: item.id, approve: approve)
         update(item.runID) { $0.setStatus(item.id, status: d.status, decidedBy: d.decidedBy, message: d.message) }
+    }
+
+    /// Answer a question the agent asked: the form's answers, one per question.
+    public func answer(_ item: ApprovalItem, answers: [String]) async throws {
+        let d = try await api.answer(run: item.runID, approval: item.id, answers: answers)
+        update(item.runID) { $0.setStatus(item.id, status: d.status, decidedBy: d.decidedBy, message: d.message, answers: d.answers ?? answers) }
+    }
+
+    /// Dismiss a question: the agent carries on with its best judgment.
+    public func dismiss(_ item: ApprovalItem) async throws {
+        try await decide(item, approve: false)
     }
 
     /// Approve a call a policy held and stop asking about exactly this action, in its repo or for its

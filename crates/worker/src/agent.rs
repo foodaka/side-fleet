@@ -153,7 +153,9 @@ impl AgentSpec {
             // "Ask me" edits files on its own and asks about everything else.
             if self.permission_mode == ASK_MODE { "acceptEdits".into() } else { self.permission_mode.clone() },
         ];
-        if let (true, Some(h)) = (self.permission_mode == ASK_MODE, &self.approval) {
+        // The prompt tool answers "Ask me" prompts, and in every mode it is how Claude Code
+        // asks the user questions (it offers AskUserQuestion only when there is one).
+        if let Some(h) = &self.approval {
             a.push("--mcp-config".into());
             a.push(crate::approval::mcp_config(&h.exe, &h.socket));
             a.push("--permission-prompt-tool".into());
@@ -264,7 +266,7 @@ impl AgentSpec {
             // Claude Code gives up on an MCP tool call after its own timeout; the
             // prompt tool waits as long as the person may take, plus a margin.
             Agent::Claude => match &self.approval {
-                Some(h) if self.permission_mode == ASK_MODE && std::env::var_os("MCP_TOOL_TIMEOUT").is_none() => {
+                Some(h) if std::env::var_os("MCP_TOOL_TIMEOUT").is_none() => {
                     vec![("MCP_TOOL_TIMEOUT", (h.timeout + Duration::from_secs(60)).as_millis().to_string())]
                 }
                 _ => vec![],

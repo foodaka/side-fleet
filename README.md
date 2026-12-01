@@ -338,4 +338,10 @@ crates/server/web-dist` before committing. Tagging
 - Redaction is pattern-based: a safety net, not a guarantee.
 - Windows is not supported.
 
-License: MIT.
+## License
+
+Sidefleet is under two licenses. The worker, the shared core, the `sidefleet` CLI, `install.sh`
+and the Mac app are [MIT](LICENSE-MIT) open source. The control plane (the server and API, the web
+app and the website) is source-available under [FSL-1.1-ALv2](LICENSE-FSL-1.1-ALv2): you can
+self-host it for your own use, but not offer it as a competing commercial service, and each version
+becomes Apache 2.0 two years after release. [LICENSE](LICENSE) lists which directory is under which.

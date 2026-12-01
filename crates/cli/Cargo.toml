@@ -2,7 +2,7 @@
 name = "sidefleet"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"
 description = "Sidefleet: run coding agents on your own machines, from anywhere"
 
 [[bin]]

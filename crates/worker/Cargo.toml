@@ -2,7 +2,7 @@
 name = "sidefleet-worker"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"
 description = "Sidefleet worker (library): runs coding agents installed on this machine"
 
 [lib]

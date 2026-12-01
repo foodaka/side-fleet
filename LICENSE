@@ -1,21 +1,45 @@
-MIT License
+# Sidefleet licenses
 
-Copyright (c) 2026 Mark Hinschberger
+Copyright 2026 Mark Hinschberger
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Sidefleet is under two licenses, by directory. What runs on your machines is MIT. What serves the
+web page is FSL. The lists below say which path is which, and the full texts are in
+[LICENSE-MIT](LICENSE-MIT) and [LICENSE-FSL-1.1-ALv2](LICENSE-FSL-1.1-ALv2).
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+## FSL-1.1-ALv2: the control plane
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+These paths are under the Functional Source License, Version 1.1, ALv2 Future License
+([LICENSE-FSL-1.1-ALv2](LICENSE-FSL-1.1-ALv2), canonical text at https://fsl.software):
+
+- `crates/server/`: the server and API, including guardrails, policies, approvals and the audit
+  log, and the embedded web build in `crates/server/web-dist/`
+- `web/`: the web app
+- `site/`: the public website
+- `HOSTED.md`, `HOSTING.md`, `docs/API.md` and `docs/multiplayer/`: control-plane docs
+
+You may use, copy, change and redistribute these for any purpose except a Competing Use, which
+means offering them, or something substantially similar, as a commercial product or service that
+substitutes for Sidefleet. Self-hosting for your own use is allowed. Each version becomes
+available under the Apache License 2.0 two years after it is released.
+
+## MIT: the worker and everything else
+
+Everything not listed above is under the MIT License ([LICENSE-MIT](LICENSE-MIT)). That includes:
+
+- `crates/worker/`: the worker that runs on your machines
+- `crates/core/`: code shared by the worker and the server
+- `crates/cli/`: the `sidefleet` command, including `sidefleet connect`
+- `install.sh`
+- `macos/`: the Mac app
+
+The `sidefleet` binary is built from the MIT `crates/cli` and also links `crates/server` so it can
+run `sidefleet serve`. The server code inside that binary is still under the FSL.
+
+## Other contributors
+
+This file sets the license for work by Mark Hinschberger. It does not relicense anyone else's
+contributions, which keep the terms their authors gave them.
+
+## Name and logo
+
+Neither license grants any right to the Sidefleet name or logo.

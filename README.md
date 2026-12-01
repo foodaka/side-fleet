@@ -1,6 +1,6 @@
 # Sidefleet
 
-**Run coding agents on your own machines, from anywhere.**
+**One control plane for every agent, on machines you own.**
 
 [Website](https://www.sidefleet.xyz) · [Install](#install) · [Quick start](#quick-start) · [API](docs/API.md)
 

@@ -119,7 +119,6 @@ button { font: inherit; color: inherit; }
 .nav-in { max-width: var(--rail); margin: 0 auto; height: 60px; padding: 0 64px; display: flex; align-items: center; gap: 14px; }
 .brand { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; font-size: 17px; letter-spacing: -0.02em; }
 .brand svg { width: 22px; height: 22px; }
-.tag { font-size: 11.5px; color: var(--muted); border: 1px solid var(--line-2); border-radius: 999px; padding: 1px 8px; }
 .nav-links { display: flex; gap: 6px; margin-left: 18px; padding-left: 20px; border-left: 1px solid var(--line-2); }
 .nav-links a { font-size: 14.5px; color: var(--ink-2); padding: 6px 10px; border-radius: 8px; }
 .nav-links a:hover { background: var(--soft); color: var(--ink); }
@@ -583,7 +582,6 @@ h2 { font-size: clamp(32px, 3.6vw, 44px); line-height: 1.08; }
 @media (max-width: 520px) {
 	.next-steps { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 	.nav-gh span { display: none; }
-	.tag { display: none; }
 	.hc-row .pill-ghost { display: none; }
 	.lede { font-size: 17px; }
 }

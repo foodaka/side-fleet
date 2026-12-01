@@ -1,0 +1,40 @@
+# Sidefleet
+
+> Sidefleet runs Claude Code, Codex and opencode on machines you own, and you drive them from a web page on any device. Each task runs in its own git worktree and streams every step back live. The worker is MIT open source; the control plane is source-available under FSL-1.1-ALv2 and free to self-host for your own use. The hosted version is free for 2 machines.
+
+A control plane, `sidefleet serve`, holds the task queue and serves the web page and an HTTP API, backed by Postgres. A worker (`sidefleet run`) on each of your machines calls out to it over HTTP, claims tasks and runs the agent's own CLI in the repo. Machines never open a port.
+
+Key facts:
+
+- Agents: Claude Code, Codex and opencode. opencode reaches other models through its providers, such as OpenRouter or a local Ollama.
+- Claude Code and Codex need no API keys. Sidefleet uses the sign-in already on each machine, so usage counts against that account's plan.
+- Your code stays on your machines. The control plane only sees the agent's narration and tool calls, with secrets redacted on the worker and again on the control plane.
+- Each task gets its own `sidefleet/<id>` branch in a git worktree, so several tasks on one repo run side by side. Tasks go to the least busy machine that has the repo and the agent, or to one you pin.
+- Policies check each Claude Code command before it runs: it runs, waits for a person to approve it, or is blocked. For Codex and opencode, suspending the agent stops its running tasks and keeps it from getting new ones. Every decision goes into a hash-chained audit log.
+- Platforms: macOS and Linux, each on arm64 and x86_64. The Mac app needs macOS 14 or later.
+- Licenses: the worker, the `sidefleet` CLI and the Mac app are MIT. The control plane, meaning the server, the web page and this site, is FSL-1.1-ALv2, and each version becomes Apache 2.0 two years after release.
+
+## Get started
+
+- [Hosted, free for 2 machines](https://app.sidefleet.xyz/auth/github/login): sign in with GitHub, then connect a machine
+- Install the CLI on a machine: `curl -fsSL https://raw.githubusercontent.com/foodaka/side-fleet/main/install.sh | sh`
+- Connect it to the hosted control plane: `sidefleet connect --control https://app.sidefleet.xyz`
+- Or host it yourself: `sidefleet up` starts the control plane with its own Postgres in Docker and connects the machine it runs on
+- [Mac app](https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg): signed and notarized, for macOS 14 or later
+
+## Docs
+
+- [README](https://raw.githubusercontent.com/foodaka/side-fleet/main/README.md): features, install, quick start and configuration
+- [Self-hosting](https://raw.githubusercontent.com/foodaka/side-fleet/main/HOSTING.md): running your own control plane
+- [Hosted control plane](https://raw.githubusercontent.com/foodaka/side-fleet/main/HOSTED.md): how the multi-tenant version works and its plan limits
+- [HTTP API](https://raw.githubusercontent.com/foodaka/side-fleet/main/docs/API.md): every endpoint the web page and workers use
+
+## Source
+
+- [GitHub repository](https://github.com/foodaka/side-fleet): Rust server and worker, Svelte web page, native Mac app
+- [License](https://raw.githubusercontent.com/foodaka/side-fleet/main/LICENSE): which parts are MIT and which are FSL-1.1-ALv2
+
+## Optional
+
+- [Website](https://www.sidefleet.xyz/): the full product page, with the FAQ
+- [Book a demo](https://www.sidefleet.xyz/#demo)

@@ -55,6 +55,30 @@ pub fn run_finished(state: &AppState, org: Uuid, run: &Run) {
     });
 }
 
+/// A task went back in the queue because its agent's sign-in expired on the machine.
+pub fn agent_signed_out(state: &AppState, org: Uuid, run: &Run, worker_id: &str) {
+    let (state, run, worker_id) = (state.clone(), run.clone(), worker_id.to_string());
+    tokio::spawn(async move {
+        let root = run.parent_id.unwrap_or(run.id);
+        let Ok(targets) = tenancy::chat_update_targets(&state.pool, org, root).await else { return };
+        if targets.is_empty() {
+            return;
+        }
+        let Ok(Some(task)) = crate::summary::thread(&state.pool, org, root, &base(&state)).await else { return };
+        let machine: String = sqlx::query_scalar("SELECT display_name FROM workers WHERE org_id = $1 AND id = $2")
+            .bind(org)
+            .bind(&worker_id)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(worker_id);
+        let text = signed_out_text(&task, run.agent, &machine);
+        let payload = json!({ "event_type": "task.agent_signed_out", "text": text, "task": task, "agent": run.agent, "machine": machine });
+        deliver_all(&state, &targets, &payload).await;
+    });
+}
+
 /// A task waits for someone to approve a tool call.
 pub fn approval_requested(state: &AppState, org: Uuid, approval: &Approval) {
     let (state, approval) = (state.clone(), approval.clone());
@@ -67,6 +91,24 @@ pub fn approval_requested(state: &AppState, org: Uuid, approval: &Approval) {
         }
         let text = approval_text(&task, &approval);
         let payload = json!({ "event_type": "task.needs_approval", "text": text, "task": task, "approval": approval });
+        deliver_all(&state, &targets, &payload).await;
+    });
+}
+
+/// Someone approved or denied a held command: the chat apps that heard it was waiting stop
+/// asking. Not the one that decided it (`decided_by`, the API token it was decided with).
+pub fn approval_decided(state: &AppState, org: Uuid, approval: &Approval, decided_by: Option<Uuid>) {
+    let (state, approval) = (state.clone(), approval.clone());
+    tokio::spawn(async move {
+        let Ok(Some(task)) = crate::summary::thread(&state.pool, org, approval.run_id, &base(&state)).await else { return };
+        let Some(root) = task["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else { return };
+        let Ok(targets) = tenancy::chat_update_targets(&state.pool, org, root).await else { return };
+        let targets: Vec<_> = targets.into_iter().filter(|t| Some(t.token) != decided_by).collect();
+        if targets.is_empty() {
+            return;
+        }
+        let text = decided_text(&task, &approval);
+        let payload = json!({ "event_type": "task.approval_decided", "text": text, "task": task, "approval": approval });
         deliver_all(&state, &targets, &payload).await;
     });
 }
@@ -302,17 +344,27 @@ fn pr_text(task: &Value) -> String {
     )
 }
 
+fn signed_out_text(task: &Value, agent: sidefleet_core::Agent, machine: &str) -> String {
+    format!(
+        "Sidefleet update: the task \"{}\" in {} can't start: {} on {machine} is signed out. Tell the user to run `{}` on {machine}, \
+         or use Sign in on the Sidefleet page; the task waits and starts by itself once it is signed in. Task id: {}.{}",
+        title(task),
+        repo(task),
+        agent.display_name(),
+        agent.sign_in_command(),
+        task["id"].as_str().unwrap_or(""),
+        link(task)
+    )
+}
+
 fn approval_text(task: &Value, a: &Approval) -> String {
-    let input = ["command", "file_path", "url", "pattern", "path"]
-        .iter()
-        .find_map(|k| a.input[*k].as_str())
-        .map(|v| format!(": `{}`", v.lines().next().unwrap_or("").chars().take(300).collect::<String>()))
-        .unwrap_or_default();
+    let input = command_part(a);
     let mins = (a.expires_at - a.created_at).num_minutes().max(1);
+    let plural = if mins == 1 { "" } else { "s" };
     format!(
         "Sidefleet update: the task \"{}\" in {} is waiting for the user's OK to use {}{input}. Ask the user whether to allow it. \
          If they say yes, use Sidefleet's approve tool; if no, deny (with their reason). Task id: {}, approval_id: {}. \
-         It waits about {mins} minutes, then goes on without it.{}",
+         It waits about {mins} minute{plural}, then goes on without it.{}",
         title(task),
         repo(task),
         a.tool_name,
@@ -320,6 +372,31 @@ fn approval_text(task: &Value, a: &Approval) -> String {
         a.id,
         link(task)
     )
+}
+
+fn decided_text(task: &Value, a: &Approval) -> String {
+    let verdict = if a.status == sidefleet_core::ApprovalStatus::Approved { "approved" } else { "denied" };
+    let by = a.decided_by.as_deref().map(|b| format!(" by {b}")).unwrap_or_default();
+    format!(
+        "Sidefleet update: the request in the task \"{}\" in {} to use {}{} was {verdict}{by}, so there's no need to ask the user about it any more. \
+         Task id: {}, approval_id: {}.{}",
+        title(task),
+        repo(task),
+        a.tool_name,
+        command_part(a),
+        task["id"].as_str().unwrap_or(""),
+        a.id,
+        link(task)
+    )
+}
+
+/// `: \`pnpm test\`` for the command (or file, URL...) a tool call is about.
+fn command_part(a: &Approval) -> String {
+    ["command", "file_path", "url", "pattern", "path"]
+        .iter()
+        .find_map(|k| a.input[*k].as_str())
+        .map(|v| format!(": `{}`", v.lines().next().unwrap_or("").chars().take(300).collect::<String>()))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

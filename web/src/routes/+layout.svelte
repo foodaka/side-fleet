@@ -21,8 +21,9 @@
 	import RepoPicker from '#lib/sf/ui/RepoPicker.svelte';
 	import NewProject from '#lib/sf/ui/NewProject.svelte';
 	import FeedbackDialog from '#lib/sf/ui/FeedbackDialog.svelte';
+	import AgentSignIn from '#lib/sf/ui/AgentSignIn.svelte';
 	import InboxBell from '#lib/sf/ui/InboxBell.svelte';
-	import { inbox } from '#lib/sf/inbox.svelte';
+	import { held, inbox } from '#lib/sf/inbox.svelte';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
 	import { seen } from '#lib/sf/seen.svelte';
@@ -31,10 +32,26 @@
 	import UsersRound from '@lucide/svelte/icons/users-round';
 	import Boxes from '@lucide/svelte/icons/boxes';
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
+	import ShieldCheck from '@lucide/svelte/icons/shield-check';
+	import { control } from '#lib/sf/control.svelte';
+	import { signinLink } from '#lib/sf/signin-link.svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 	onMount(() => fleet.start());
+	// The inbox stream says the moment an approval is asked for or decided: the Approvals badge,
+	// the task list and its "Waiting on you" follow at once rather than on their next poll.
+	onMount(() => inbox.onChange(() => {
+		void control.refresh();
+		void fleet.refresh();
+	}));
+	// Pending approvals show on the sidebar and the collapsed rail.
+	onMount(() => control.use());
+	$effect(() => {
+		const ready = fleet.loaded && !fleet.needsSignIn;
+		void fleet.orgId;
+		if (ready) untrack(() => void control.refresh());
+	});
 	// Signed in with GitHub: your settings follow you to every browser.
 	$effect(() => { if (fleet.me?.user) prefs.connect(); });
 
@@ -60,6 +77,8 @@
 
 	const path = $derived(page.url.hash.replace(/^#/, '') || '/');
 	const joining = $derived(path.startsWith('/join/'));
+	// A one-time sign-in link is being swapped for the key: no sign-in screen in the meantime.
+	const linking = $derived(path.startsWith('/signin/') || signinLink.busy);
 	// Back from GitHub sign-in with an invite opened before it: go on to join.
 	$effect(() => {
 		if (!fleet.me?.user || joining) return;
@@ -85,9 +104,11 @@
 		else untrack(() => inbox.disconnect());
 	});
 	// Looking at a task that waits on you counts as seeing it (not while the tab is in the background).
+	// One holding a command for approval stays in the inbox until someone answers it.
 	$effect(() => {
 		const id = /^\/runs\/([^/?#]+)/.exec(path)?.[1];
-		if (id && inbox.visible && inbox.byId.has(id)) untrack(() => void inbox.dismiss(id));
+		const item = id ? inbox.byId.get(id) : undefined;
+		if (id && item && !held(item) && inbox.visible) untrack(() => void inbox.dismiss(id));
 	});
 
 	// Desktop: the sidebar can be tucked away to a slim rail; the choice sticks.
@@ -103,6 +124,7 @@
 		{ href: '#/pulls', label: 'Pull requests', icon: GitPullRequest, on: (p: string) => p.startsWith('/pulls') },
 		{ href: '#/rooms', label: 'Rooms', icon: Boxes, on: (p: string) => p.startsWith('/rooms') },
 		{ href: '#/machines', label: 'Machines', icon: ServerCog, on: (p: string) => p.startsWith('/machines') },
+		...(control.available && control.mode ? [{ href: '#/control', label: 'Control plane', icon: ShieldCheck, on: (p: string) => p.startsWith('/control') }] : []),
 		...(fleet.me?.user ? [{ href: '#/team', label: 'Team', icon: UsersRound, on: (p: string) => p.startsWith('/team') }] : [])
 	]);
 	const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -164,13 +186,16 @@
 										class="mi-hover relative grid size-8 place-items-center rounded-md {n.on(path) ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground'}"
 									>
 										<n.icon size={14} />
+										{#if n.href === '#/control' && control.pending > 0}
+											<span class="absolute top-1 right-1 size-2 rounded-full bg-queue" aria-hidden="true"></span>
+										{/if}
 										{#if n.href === '#/machines'}
 											<StatusDot status={fleet.conn === 'unreachable' ? 'failed' : fleet.updatable.length ? 'queued' : fleet.online.length ? 'online' : 'offline'} class="absolute top-1.5 right-1.5" />
 										{/if}
 									</a>
 								{/snippet}
 							</Tooltip.Trigger>
-							<Tooltip.Content side="right">{n.label}{#if n.href === '#/machines' && fleet.updatable.length}: {fleet.updatable.length} can update{/if}</Tooltip.Content>
+							<Tooltip.Content side="right">{n.label}{#if n.href === '#/control' && control.pending}: {control.pending} waiting for approval{/if}{#if n.href === '#/machines' && fleet.updatable.length}: {fleet.updatable.length} can update{/if}</Tooltip.Content>
 						</Tooltip.Root>
 					{/each}
 				</nav>
@@ -216,10 +241,11 @@
 	</div>
 </Tooltip.Provider>
 
-{#if fleet.needsSignIn && !joining}<SignIn />{/if}
+{#if fleet.needsSignIn && !joining && !linking}<SignIn />{/if}
 <RepoPicker />
 <NewProject />
 <NewOrgDialog />
 <MyMachinesDialog />
 <RenameOrgDialog />
 <FeedbackDialog />
+<AgentSignIn />

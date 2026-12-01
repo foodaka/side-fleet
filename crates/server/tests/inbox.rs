@@ -279,6 +279,10 @@ async fn a_tool_call_waiting_for_approval_puts_its_task_first_until_answered() {
     assert_eq!(v["items"][0]["detail"], "Bash: rm -rf build");
     assert_eq!(v["items"][0]["run_id"], a.as_str());
 
+    // Opening it doesn't take it out while the command waits: 1 finished + 1 held = 2.
+    api.call(Method::POST, &format!("/v1/inbox/{a}/dismiss"), None).await;
+    assert_eq!(api.inbox().await, vec![(a.clone(), "approval_needed".into()), (done.clone(), "finished".into())]);
+
     // It outranks a task that finished after it asked.
     let later = api.create_run("Finished later", json!({})).await;
     m2.claim().await;
@@ -303,11 +307,12 @@ async fn a_tool_call_waiting_for_approval_puts_its_task_first_until_answered() {
     api.decide(&a, &third, "approve").await;
     assert_eq!(ids(&api.inbox().await), [later.as_str(), done.as_str()]);
 
-    // Past its deadline it no longer counts, even before the worker reads it and it turns expired.
+    // Past its deadline it no longer waits on you, even before the worker reads it and it turns
+    // expired: the task says the call ran out instead, until you look.
     m.ask(&a, "Bash", json!({"command": "make"}), Some(1)).await;
     assert_eq!(api.inbox().await[0].1, "approval_needed");
     tokio::time::sleep(Duration::from_millis(1300)).await;
-    assert_eq!(ids(&api.inbox().await), [later.as_str(), done.as_str()]);
+    assert_eq!(api.inbox().await, vec![(a.clone(), "approval_expired".into()), (later.clone(), "finished".into()), (done.clone(), "finished".into())]);
     let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM approvals WHERE status = 'pending'").fetch_one(&env.pool).await.unwrap();
     assert_eq!(pending, 1, "still pending in the table");
 
@@ -533,6 +538,16 @@ async fn each_approval_wait_is_pushed_once() {
     api.decide(&a, &fourth, "deny").await;
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(pushes.try_recv().is_err(), "an approval answered right away is not pushed");
+
+    // Looking at the task (or clearing the inbox) while it waits doesn't hush it: it's still
+    // in the inbox, so it's still pushed.
+    env.state.inbox.set_push_delay(Duration::from_millis(300));
+    let fifth = m.ask(&a, "Bash", json!({"command": "make deploy"}), None).await;
+    api.call(Method::POST, &format!("/v1/inbox/{a}/dismiss"), None).await;
+    api.call(Method::POST, "/v1/inbox/dismiss-all", None).await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(next_push(&mut pushes)["reason"], "approval_needed", "seen, but it still waits on you");
+    api.decide(&a, &fifth, "approve").await;
 }
 
 #[tokio::test]

@@ -75,7 +75,10 @@ public final class NewTaskModel {
     /// Machines only run their owner's tasks, so the composer offers your own.
     public var onlineRepos: Set<String> { Set(fleet.myOnline.flatMap { $0.capabilities.repos.map(\.key) }) }
     public var withRepo: [Worker] { repo.isEmpty ? [] : fleet.myOnline.filter { $0.hasRepo(repo) } }
-    public var machines: [Worker] { withRepo.filter { $0.hasAgent(agent) } }
+    /// Machines with the repo that can take the agent's tasks now (installed and signed in).
+    public var machines: [Worker] { withRepo.filter { $0.canRun(agent) } }
+    /// Every machine with the repo that has `a` has it signed out.
+    public func signedOutEverywhere(_ a: AgentID) -> Bool { SignInRules.signedOutEverywhere(a, in: withRepo) }
     /// The remembered machine applies only where it has the repo and agent; otherwise any machine.
     public var pinned: Worker? { machines.first { $0.id == machine } }
     public var target: Worker? { pinned ?? machines.first }
@@ -88,6 +91,14 @@ public final class NewTaskModel {
     /// Live load of the machine the task lands on; only when there is one, not "whichever is free first".
     public var stats: SystemStats? { pinned != nil || machines.count == 1 ? target?.capabilities.system : nil }
 
+    /// The agent is suspended on every machine the task could land on, so it would wait for a reactivation.
+    public var suspended: (machine: Worker, agent: ControlAgent)? {
+        let on = pinned.map { [$0] } ?? machines
+        let hits = on.map { ($0, fleet.suspendedAgent(on: $0.id, kind: agent)) }
+        guard let first = hits.first, let a = first.1, hits.allSatisfy({ $0.1 != nil }) else { return nil }
+        return (first.0, a)
+    }
+
     /// Why the chosen machine may fail the task, if it can tell.
     public var warning: String? {
         guard let a = target?.capabilities.agents else { return nil }
@@ -98,12 +109,17 @@ public final class NewTaskModel {
     }
 
     public func unavailable(_ a: AgentID) -> String? {
-        !repo.isEmpty && !withRepo.contains(where: { $0.hasAgent(a) }) ? "Not on a machine with \(Format.repoLabel(repo))" : nil
+        if repo.isEmpty { return nil }
+        if signedOutEverywhere(a) { return "Signed out on every machine with \(Format.repoLabel(repo)): run `\(SignInRules.command(a))` there" }
+        return !withRepo.contains(where: { $0.hasAgent(a) }) ? "Not on a machine with \(Format.repoLabel(repo))" : nil
     }
 
     /// Lines of the sentence under the box: what will happen, exactly.
     public func explanation(now: Date) -> [[HintPart]] {
         guard !repos.isEmpty else { return [] }
+        if !repo.isEmpty, signedOutEverywhere(agent) {
+            return [[HintPart("\(Format.agentName(agent)) is signed out on every machine with \(Format.repoLabel(repo)). Run `\(SignInRules.command(agent))` on one of them, or sign in from Machines.", .warning)]]
+        }
         if !repo.isEmpty, onlineRepos.contains(repo), target == nil {
             return [[HintPart("None of the machines with \(Format.repoLabel(repo)) has \(Format.agentName(agent)). Install it there, or pick another agent.")]]
         }
@@ -135,6 +151,10 @@ public final class NewTaskModel {
         if iso == "worktree", failover {
             lines.append([HintPart("If that machine drops, the task moves to another one; its branch is pushed to origin as it goes.")])
         }
+        if let suspended {
+            let by = suspended.agent.suspension.map { $0.by.isEmpty ? "" : " by \($0.by)" } ?? ""
+            lines.append([HintPart("\(Format.agentName(agent)) is suspended on \(suspended.machine.displayName)\(by), so this task would wait until it's reactivated.", .warning)])
+        }
         return lines
     }
 
@@ -153,7 +173,7 @@ public final class NewTaskModel {
             }
         }
         // When no machine with this repo has the chosen agent, switch to one that does (not remembered).
-        if !withRepo.isEmpty, machines.isEmpty, let other = Format.agents.first(where: { a in withRepo.contains { $0.hasAgent(a.id) } }), other.id != agent {
+        if !withRepo.isEmpty, machines.isEmpty, let other = Format.agents.first(where: { a in withRepo.contains { $0.canRun(a.id) } }), other.id != agent {
             agent = other.id
             model = initialModel(other.id)
             effort = initialEffort(other.id)

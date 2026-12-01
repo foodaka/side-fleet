@@ -31,6 +31,11 @@ class Inbox {
 	byId = $derived(new Map(this.items.flatMap((i) => [[i.id, i] as const, [i.run_id, i] as const])));
 
 	#abort: AbortController | null = null;
+	#listeners: (() => void)[] = [];
+	/** Called whenever the inbox changes. */
+	onChange(f: () => void) {
+		this.#listeners.push(f);
+	}
 	#key = '';
 	#wired = false;
 
@@ -80,6 +85,9 @@ class Inbox {
 						try {
 							this.items = (JSON.parse(data) as { items: InboxItem[] }).items;
 							this.loaded = true;
+							// Something started or stopped waiting (an approval asked for or decided, a
+							// task finished): bring everything else that says so up to date now.
+							for (const f of this.#listeners) f();
 						} catch {
 							/* ignore a malformed frame */
 						}
@@ -92,10 +100,11 @@ class Inbox {
 		}
 	}
 
-	/** Seen: out of your inbox until it needs you again. Any run id of the task works. */
+	/** Seen: out of your inbox until it needs you again. Any run id of the task works. A task
+	 *  holding a command for approval stays until someone answers it, as the control plane keeps it. */
 	async dismiss(id: string) {
 		const item = this.byId.get(id);
-		if (item) this.items = this.items.filter((i) => i !== item);
+		if (item && !held(item)) this.items = this.items.filter((i) => i !== item);
 		try {
 			await api(`/v1/inbox/${item?.id ?? id}/dismiss`, { method: 'POST' });
 		} catch {
@@ -104,7 +113,7 @@ class Inbox {
 	}
 
 	async clearAll() {
-		this.items = [];
+		this.items = this.items.filter(held);
 		try {
 			await api('/v1/inbox/dismiss-all', { method: 'POST' });
 		} catch {
@@ -185,6 +194,9 @@ class Inbox {
 	}
 }
 
+/** Waits for a command to be approved: in the inbox until it's answered, seen or not. */
+export const held = (i: InboxItem) => i.reason === 'approval_needed';
+
 export const inbox = new Inbox();
 
 /** Colour of a reason's marker (the status palette). */
@@ -193,6 +205,8 @@ export function reasonTone(reason: string): string {
 		case 'finished':
 			return 'bg-ok';
 		case 'usage_limit':
+		case 'signed_out':
+		case 'approval_expired':
 			return 'bg-queue';
 		case 'approval_needed':
 			return 'bg-run';

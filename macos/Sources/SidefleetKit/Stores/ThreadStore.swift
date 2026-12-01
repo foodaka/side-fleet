@@ -32,6 +32,13 @@ public final class ThreadStore {
     public var root: Run? { turns.first?.run }
     public var latest: Run? { turns.last?.run }
     public var live: Bool { latest?.status.isLive ?? false }
+    /// Tool calls waiting for someone's OK right now: the header says "Waiting for approval".
+    public var held: Int {
+        guard live else { return 0 }
+        return turns.reduce(0) { n, t in
+            n + t.items.filter { if case .approval(let a) = $0 { return a.status == "pending" } else { return false } }.count
+        }
+    }
     /// The message being worked on: the running one, else the latest (messages can wait behind it).
     public var current: Run? { turns.last { $0.run.status == .running }?.run ?? latest }
     public var branch: String? { turns.first { $0.branch != nil }?.branch }
@@ -252,6 +259,16 @@ public final class ThreadStore {
     public func decide(_ item: ApprovalItem, approve: Bool) async throws {
         let d = try await api.decide(run: item.runID, approval: item.id, approve: approve)
         update(item.runID) { $0.setStatus(item.id, status: d.status, decidedBy: d.decidedBy, message: d.message) }
+    }
+
+    /// Approve a call a policy held and stop asking about exactly this action, in its repo or for its
+    /// agent. Answers with the narrow policy it added.
+    @discardableResult
+    public func alwaysAllow(_ item: ApprovalItem, scope: AlwaysScope) async throws -> PolicyRef? {
+        let r = try await api.alwaysAllow(approval: item.id, scope: scope)
+        let d = r.approval
+        update(item.runID) { $0.setStatus(item.id, status: d?.status ?? "approved", decidedBy: d?.decidedBy, message: d?.message) }
+        return r.policy
     }
 }
 

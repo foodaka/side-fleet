@@ -131,27 +131,40 @@ git clone git@github.com:foodaka/side-fleet.git && sh side-fleet/install.sh
 
 ## Quick start
 
-**1. Start the control plane** on the machine that will host the page. It needs Postgres:
+**1. Start Sidefleet** on the machine that will host the page:
 
 ```bash
-docker run -d --name sidefleet-db --restart unless-stopped \
-  -e POSTGRES_USER=sidefleet -e POSTGRES_PASSWORD=sidefleet -e POSTGRES_DB=sidefleet \
-  -p 5432:5432 -v sidefleet-pgdata:/var/lib/postgresql/data postgres:16-alpine
-sidefleet serve
+sidefleet up
 ```
 
 ```
-Sidefleet control plane is running.
+✓ Database ready (its own, on port 55432; data in ~/.sidefleet/pg)
+✓ Control plane on http://localhost:7373
+✓ This machine connected · Claude Code, Codex
+✓ Found 30 git checkouts · 5 with commits this month
 
-  Open the page:        http://<this-machine>:7373/
-  Developer key:        3f9c…
-  Connect a machine:    sidefleet connect --control http://<this-machine>:7373 --token 7b2e…
+Opening your browser, already signed in.
+Link didn't open? Run `sidefleet open` for a fresh one.
 ```
 
-Keys are saved to `~/.sidefleet/server.env`. If the machine has a coding agent installed, `serve`
-runs a worker on it too, so a single box is one command.
+`up` uses `DATABASE_URL` when it is set; otherwise it starts its own Postgres in Docker on a free
+port, with its files under `~/.sidefleet/pg` (it never touches a Postgres already on 5432). Without
+Docker it says so and stops. It picks another port when 7373 is taken, runs a worker on this
+machine when a coding agent is installed, and opens the page with a one-time sign-in link (it works
+once, for 60 seconds). It only shows a `connect` line for other machines when the server listens
+on an address they can reach. Keys are saved to `~/.sidefleet/server.env`.
 
-**2. Open the page** and paste the developer key.
+**2. Choose how careful agents should be.** The page walks you through signing in, this machine,
+and a safety level, then your first task. The safety level is the control plane's enforcement
+mode: **Watch only** (the default you're offered: nothing is blocked, Sidefleet notes what Balanced
+would have stopped), **Balanced** (destructive actions blocked, production needs your OK) or
+**Strict** (every command outside reading and editing files needs your OK). Change it any time
+under Control plane, Policies. An install that existed before the control plane stays **Off** until
+someone turns it on.
+
+`sidefleet open` opens the page signed in again (a fresh link); `sidefleet key` prints the
+developer key for scripts and the API. To run it the manual way, `sidefleet serve` with your own
+Postgres still works, and prints the key to paste into the page.
 
 **3. Connect more machines.** On any machine with an agent set up (see [Agents](#agents)), run the
 install line, then the connect line the page shows you. The page switches to the compose box as soon as the first
@@ -233,7 +246,11 @@ again" answers go), which the worker copies into each task's worktree while git 
 ## Command line
 
 ```sh
-sidefleet serve                       # control plane on :7373, plus a local worker
+sidefleet up                          # control plane, its own database and a local worker; opens the page signed in
+sidefleet up --service                # the same as a background service
+sidefleet open                        # open the page signed in (a fresh one-time link)
+sidefleet key                         # print the developer key
+sidefleet serve                       # control plane on :7373, plus a local worker (needs Postgres)
 sidefleet serve --no-worker           # control plane only
 sidefleet serve --install-service     # run serve as a background service
 sidefleet connect --control <url> --token <t>   # register this machine, install the service

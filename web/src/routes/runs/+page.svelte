@@ -4,6 +4,7 @@
 	import StatusPill from '#lib/sf/ui/StatusPill.svelte';
 	import StatusDot from '#lib/sf/ui/StatusDot.svelte';
 	import type { RunSummary } from '#lib/sf/types';
+	import PolicyInsight from '#lib/sf/ui/control/PolicyInsight.svelte';
 
 	type F = 'all' | 'running' | 'queued' | 'problems' | 'done';
 	let filter = $state<F>('all');
@@ -40,6 +41,8 @@
 			<p class="mt-1 text-[13px] text-muted-foreground">What the fleet is doing, and every task it has run, newest activity first.</p>
 		</div>
 	</header>
+
+	<PolicyInsight />
 
 	<dl class="grid grid-cols-2 overflow-hidden rounded-xl border bg-card sm:grid-cols-4">
 		<div class="flex flex-col gap-1 border-b p-4 sm:border-r sm:border-b-0">

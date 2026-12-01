@@ -267,6 +267,10 @@ private struct TurnRows: View {
             .font(SF.font(12))
             .foregroundStyle(SF.muted)
             .padding(.bottom, 8)
+        } else if !waiting, turn.activity == "queued", turn.machine == nil, let busy = stores.fleet.runs.first(where: { $0.id == thread.root?.id })?.busy {
+            BusyRow(block: busy)
+        } else if !waiting, turn.activity == "queued", turn.machine == nil, let block = stores.fleet.runs.first(where: { $0.id == thread.root?.id })?.blocked {
+            SuspendedRow(block: block)
         } else if !waiting, run.kind == .agent, (turn.activity == "queued" && turn.machine == nil) || (turn.machine != nil && (relocated || switched)) {
             SetupLine(turn: turn, relocated: relocated)
                 .padding(.bottom, 6)
@@ -283,7 +287,16 @@ private struct TurnRows: View {
             ApprovalCard(item: item, agent: run.agent, live: live, onDecide: theirs ? nil : { item, approve in
                 try await thread.decide(item, approve: approve)
                 await stores.fleet.refresh()
+            }, onAlways: theirs ? nil : { item, scope in
+                if let policy = try await thread.alwaysAllow(item, scope: scope) {
+                    stores.toasts.show("Allowed, and won't ask again", detail: policy.name)
+                }
+                await stores.fleet.refresh()
             })
+        case .policy(let notice):
+            PolicyNoticeRow(notice: notice)
+        case .signedOut(let notice):
+            SignedOutRow(notice: notice)
         case .note(let note):
             NoteRow(note: note)
         case .log(_, let lines):
@@ -302,7 +315,7 @@ private struct TurnRows: View {
                 if let cost = result.cost {
                     Text(String(format: "$%.4f", cost))
                 } else if let tokens = result.tokens {
-                    Text("\(tokens.formatted()) tokens")
+                    Text(Format.plural(tokens, "token"))
                 }
             }
             .font(SF.font(12))
@@ -658,7 +671,7 @@ struct ForkSheet: View {
         for w in m.choices {
             let hint = w.id == m.filesOn ? "Starts with the files as they were after this message"
                 : m.filesOn != nil ? "Starts from \(Format.repoLabel(m.run.repo)) as it is there, without this thread's files"
-                : w.capabilities.slots.map { "\($0.active) of \($0.parallel) slots busy" } ?? "Has the repo"
+                : w.capabilities.slots.map { "\($0.active) of \(Format.plural($0.parallel, "slot")) busy" } ?? "Has the repo"
             out.append(PickerOption(id: w.id, title: w.displayName + (w.online ? "" : " (offline)"), hint: hint))
         }
         return out

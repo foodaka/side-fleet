@@ -14,6 +14,7 @@ sidefleet-core.workspace = true
 anyhow.workspace = true
 gethostname.workspace = true
 nix.workspace = true
+regex.workspace = true
 reqwest.workspace = true
 flate2.workspace = true
 serde.workspace = true

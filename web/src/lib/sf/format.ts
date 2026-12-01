@@ -232,3 +232,13 @@ export function repoCloneCommand(key: string | null | undefined): string {
 	const [first, ...rest] = key.split('/');
 	return rest.length >= 2 && first.includes('.') ? `git clone https://${key}.git` : '';
 }
+
+/** "1 repo", "2 repos", "0 repos": a count with its noun (`many` when it isn't just an added s). */
+export function plural(n: number, one: string, many = `${one}s`): string {
+	return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
+/** The noun alone, for when the number is styled apart: "repo" for 1, else "repos". */
+export function noun(n: number, one: string, many = `${one}s`): string {
+	return n === 1 ? one : many;
+}

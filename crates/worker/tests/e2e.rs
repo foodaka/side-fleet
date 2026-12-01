@@ -968,6 +968,98 @@ async fn ask_me_waits_for_approval_on_the_page() {
     h.teardown().await;
 }
 
+/// The org's policies at the tool-call boundary: the worker asks the control plane about
+/// each call its hook passes on. An allowed call runs, a denied one never does, and one a
+/// policy holds waits until someone approves it on the Approvals page.
+async fn set_mode(h: &Harness, mode: &str) {
+    let r = h.http.put(format!("{}/v1/control/mode", h.env.base_url)).bearer_auth(DEV_KEY).json(&json!({"mode": mode})).send().await.unwrap();
+    assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
+}
+
+/// A tool call's result in the run's events, by its id.
+fn result_of(events: &[(RunEvent, std::time::Instant)], tu: &str) -> serde_json::Value {
+    events.iter().find(|(e, _)| e.kind == "tool_result" && e.payload["tool_use_id"] == tu).unwrap_or_else(|| panic!("{tu}")).0.payload.clone()
+}
+
+/// An org that never turned the control plane on runs exactly as before: no hook, nothing checked.
+#[tokio::test]
+async fn with_the_control_plane_off_runs_get_no_policy_hook() {
+    let h = Harness::start(1).await;
+    let id = h.create("policy check", "demo").await;
+    h.wait_status(id, RunStatus::Succeeded, Duration::from_secs(15)).await;
+    let events = h.sse_collect(id, Duration::from_secs(5)).await;
+    let started = events.iter().find(|(e, _)| e.kind == "started").unwrap();
+    assert!(!started.0.payload["command"].as_str().unwrap().contains("policy-hook"), "{}", started.0.payload);
+    // The fake agent finds no hook to ask, so it reports the calls as unchecked runs.
+    assert_eq!(result_of(&events, "tu_p2")["content"], "ran (no hook)");
+    let act: serde_json::Value = h.dev_get("/v1/activity?type=tool_call").await;
+    assert_eq!(act["events"], json!([]));
+    h.teardown().await;
+}
+
+/// Watch only: every call is checked and recorded, none is held or blocked.
+#[tokio::test]
+async fn in_watch_mode_every_call_runs_and_is_noted() {
+    let h = Harness::start(1).await;
+    set_mode(&h, "watch").await;
+    let id = h.create("policy check", "demo").await;
+    h.wait_status(id, RunStatus::Succeeded, Duration::from_secs(15)).await;
+    let events = h.sse_collect(id, Duration::from_secs(5)).await;
+    for tu in ["tu_p1", "tu_p2", "tu_p3"] {
+        assert_eq!(result_of(&events, tu)["content"], "ran (defer)", "{tu}");
+    }
+    let started = events.iter().find(|(e, _)| e.kind == "started").unwrap();
+    assert!(started.0.payload["command"].as_str().unwrap().contains("--watch"), "{}", started.0.payload);
+    assert!(events.iter().any(|(e, _)| e.kind == "policy_noted" && e.payload["would"] == "deny"));
+    let ins: serde_json::Value = h.dev_get("/v1/control/insight").await;
+    assert_eq!(ins["would_deny"], 1);
+    assert_eq!(ins["would_need_approval"], 1);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn policies_decide_each_tool_call_before_it_runs() {
+    let h = Harness::start(1).await;
+    set_mode(&h, "balanced").await;
+    let id = h.create("policy check", "demo").await;
+    let mut held = None;
+    for _ in 0..100 {
+        let v: serde_json::Value = h.dev_get("/v1/approvals?status=pending").await;
+        if let Some(a) = v["approvals"].as_array().and_then(|l| l.first()).cloned() {
+            held = Some(a);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let held = held.expect("the psql call was held for approval");
+    assert_eq!(held["kind"], "policy");
+    assert_eq!(held["policy"]["name"], "Production data access");
+    assert_eq!(held["runtime"], "Claude Code on Test Worker");
+    // Nothing runs while it waits.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.dev_get::<Run>(&format!("/v1/runs/{id}")).await.status, RunStatus::Running);
+    let r = h.http.post(format!("{}/v1/approvals/{}/approve", h.env.base_url, held["id"].as_str().unwrap())).bearer_auth(DEV_KEY).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    h.wait_status(id, RunStatus::Succeeded, Duration::from_secs(15)).await;
+
+    let events = h.sse_collect(id, Duration::from_secs(5)).await;
+    let result = |tu: &str| events.iter().find(|(e, _)| e.kind == "tool_result" && e.payload["tool_use_id"] == tu).unwrap_or_else(|| panic!("{tu}")).0.payload.clone();
+    assert_eq!(result("tu_p1")["content"], "ran (defer)", "allowed: Claude Code's own mode decides");
+    assert_eq!(result("tu_p2")["is_error"], true);
+    assert!(result("tu_p2")["content"].as_str().unwrap().contains("open a pull request instead"), "{}", result("tu_p2"));
+    assert!(events.iter().any(|(e, _)| e.kind == "policy_denied" && e.payload["policy"]["name"] == "Push to protected branches"));
+    assert_eq!(result("tu_p3")["content"], "ran (allow)", "approved for exactly this call");
+    let started = events.iter().find(|(e, _)| e.kind == "started").unwrap();
+    assert!(started.0.payload["command"].as_str().unwrap().contains("policy-hook --socket"), "{}", started.0.payload);
+
+    let act: serde_json::Value = h.dev_get("/v1/activity").await;
+    let outcomes: Vec<&str> = act["events"].as_array().unwrap().iter().map(|e| e["outcome"].as_str().unwrap()).collect();
+    for want in ["started", "allowed", "denied", "approval_required", "approved", "succeeded"] {
+        assert!(outcomes.contains(&want), "{want} in {outcomes:?}");
+    }
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn an_idle_worker_starts_a_new_task_at_once() {
     let env = TestEnv::start().await;
@@ -1005,6 +1097,185 @@ async fn an_idle_worker_starts_a_new_task_at_once() {
         assert!(asked.elapsed() < Duration::from_secs(1), "still queued after {:?}", asked.elapsed());
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    worker.abort();
+    env.teardown().await;
+}
+
+// ---- an agent whose sign-in expired ----
+
+/// A fake Claude Code that is signed in while `<dir>/signed-in` exists. Signed out, every task
+/// fails at once as an expired sign-in does. `auth status` says which; `auth login` prints a
+/// link, asks for a code and signs in when it's `right-code`.
+fn signed_out_claude(dir: &std::path::Path) -> String {
+    let marker = dir.join("signed-in");
+    let script = format!(
+        r#"#!/bin/sh
+M='{marker}'
+if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code fake)"; exit 0; fi
+if [ "$1 $2" = "auth status" ]; then
+  if [ -f "$M" ]; then echo '{{"loggedIn": true}}'; else echo '{{"loggedIn": false}}'; fi
+  exit 0
+fi
+if [ "$1 $2" = "auth login" ]; then
+  echo "Opening browser to sign in..."
+  echo "If the browser didn't open, visit: https://example.com/oauth/authorize?client=fake&state=xyz"
+  printf 'Paste code here if prompted > '
+  read code
+  if [ "$code" = "right-code" ]; then touch "$M"; echo "Login successful."; exit 0; fi
+  echo "Invalid code."; exit 1
+fi
+if [ -f "$M" ]; then exec '{real}' "$@"; fi
+case " $* " in
+  *" --output-format json "*)
+    printf '%s\n' '{{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: OAuth session expired and could not be refreshed"}}'
+    exit 1;;
+esac
+printf '%s\n' '{{"type":"system","subtype":"init","model":"m","session_id":"s","tools":[],"cwd":"/"}}'
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: OAuth session expired and could not be refreshed","session_id":"s"}}'
+exit 1
+"#,
+        marker = marker.display(),
+        real = fake_bin()
+    );
+    let path = dir.join("claude");
+    std::fs::write(&path, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_string_lossy().to_string()
+}
+
+async fn dev_json(http: &Client, env: &TestEnv, method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> serde_json::Value {
+    let mut r = http.request(method, format!("{}{path}", env.base_url)).bearer_auth(DEV_KEY);
+    if let Some(b) = body {
+        r = r.json(&b);
+    }
+    let r = r.send().await.unwrap();
+    let status = r.status();
+    let v = r.json().await.unwrap_or(serde_json::Value::Null);
+    assert!(status.is_success(), "{path}: {status} {v}");
+    v
+}
+
+/// Wait until `check` holds for the JSON at `path`.
+async fn wait_for(http: &Client, env: &TestEnv, path: &str, what: &str, check: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    for _ in 0..150 {
+        let v = dev_json(http, env, reqwest::Method::GET, path, None).await;
+        if check(&v) {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// A machine whose Claude Code is signed out, with one task that ran into it.
+async fn signed_out_machine(dir: &std::path::Path, env: &TestEnv, http: &Client) -> (tokio::task::JoinHandle<anyhow::Result<()>>, Uuid) {
+    std::fs::create_dir_all(dir.join("demo")).unwrap();
+    git_init(&dir.join("demo"));
+    std::fs::write(dir.join("signed-in"), "").unwrap();
+    let cfg = WorkerConfig { claude_bin: signed_out_claude(dir), approval_exe: None, ..machine(env, "studio", dir, Duration::from_millis(500)) };
+    let worker = tokio::spawn(run_worker(cfg));
+    wait_for(http, env, "/v1/workers", "the machine", |v| v.as_array().is_some_and(|a| !a.is_empty())).await;
+    // Look at the inbox once, so what comes next is new to us.
+    dev_json(http, env, reqwest::Method::GET, "/v1/inbox", None).await;
+    // Its sign-in expires.
+    std::fs::remove_file(dir.join("signed-in")).unwrap();
+    let r = dev_json(http, env, reqwest::Method::POST, "/v1/runs", Some(json!({"task": "say hi", "model": "claude-haiku-5-5", "repo": "demo"}))).await;
+    let id: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+    (worker, id)
+}
+
+/// The task isn't failed: it goes back in the queue, the machine stops taking Claude Code
+/// tasks, and the person is told what to run. A recheck that finds it signed in again
+/// lets the task run.
+#[tokio::test]
+async fn an_expired_sign_in_requeues_the_task_and_a_recheck_resumes_it() {
+    std::env::set_var("SIDEFLEET_SIGNIN_RECHECK_SECS", "1");
+    let env = TestEnv::start().await;
+    let http = Client::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (worker, id) = signed_out_machine(dir.path(), &env, &http).await;
+
+    let run = wait_for(&http, &env, &format!("/v1/runs/{id}"), "the run back in the queue", |r| {
+        r["status"] == "queued" && r["worker_id"].is_null() && r["started_at"].is_null()
+    })
+    .await;
+    assert_eq!(run["status"], "queued", "not failed");
+    let workers = wait_for(&http, &env, "/v1/workers", "the signed-out mark", |v| v[0]["capabilities"]["signed_out"][0]["agent"] == "claude").await;
+    assert!(workers[0]["capabilities"]["signed_out"][0]["message"].as_str().unwrap().contains("OAuth session expired"));
+    let inbox = wait_for(&http, &env, "/v1/inbox", "the bell item", |v| v["items"].as_array().is_some_and(|i| !i.is_empty())).await;
+    let item = &inbox["items"][0];
+    assert_eq!(item["reason"], "signed_out");
+    assert_eq!(item["detail"], "Claude Code on studio is signed out. Run `claude auth login` on studio, then it picks tasks up again.");
+    assert_eq!(item["sign_in"]["worker_id"], "studio");
+    // It stays queued: the machine takes no Claude Code tasks while signed out.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(dev_json(&http, &env, reqwest::Method::GET, &format!("/v1/runs/{id}"), None).await["status"], "queued");
+
+    // Signed in again on the machine: the next recheck clears the mark and the task runs.
+    std::fs::write(dir.path().join("signed-in"), "").unwrap();
+    wait_for(&http, &env, &format!("/v1/runs/{id}"), "the task to run", |r| r["status"] == "succeeded").await;
+    let workers = dev_json(&http, &env, reqwest::Method::GET, "/v1/workers", None).await;
+    assert!(workers[0]["capabilities"]["signed_out"].as_array().is_none_or(|a| a.is_empty()), "{}", workers[0]["capabilities"]["signed_out"]);
+    worker.abort();
+    env.teardown().await;
+}
+
+/// Sign in from the page: the worker runs the agent's own sign-in in a terminal, the page
+/// gets the link and sends the code it asks for, and the queued task resumes.
+#[tokio::test]
+async fn signing_in_from_the_page_relays_the_link_and_the_code() {
+    let env = TestEnv::start().await;
+    let http = Client::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (worker, id) = signed_out_machine(dir.path(), &env, &http).await;
+    wait_for(&http, &env, "/v1/workers", "the signed-out mark", |v| v[0]["capabilities"]["signed_out"][0]["agent"] == "claude").await;
+
+    let started = dev_json(&http, &env, reqwest::Method::POST, "/v1/workers/studio/sign-in", Some(json!({"agent": "claude"}))).await;
+    let sid = started["id"].as_str().unwrap().to_string();
+    assert_eq!(started["manual"], "claude auth login");
+    let s = wait_for(&http, &env, &format!("/v1/sign-ins/{sid}"), "the code prompt", |v| v["state"] == "needs_code").await;
+    assert_eq!(s["link"], "https://example.com/oauth/authorize?client=fake&state=xyz");
+    // A wrong code would fail; the right one signs it in.
+    dev_json(&http, &env, reqwest::Method::POST, &format!("/v1/sign-ins/{sid}/code"), Some(json!({"code": "right-code"}))).await;
+    let done = wait_for(&http, &env, &format!("/v1/sign-ins/{sid}"), "the sign-in to finish", |v| v["state"] == "done" || v["state"] == "failed").await;
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["resumed"], 1);
+    assert!(done["link"].is_null(), "the link is dropped once it's over");
+    assert!(dir.path().join("signed-in").exists());
+    wait_for(&http, &env, &format!("/v1/runs/{id}"), "the task to run", |r| r["status"] == "succeeded").await;
+    worker.abort();
+    env.teardown().await;
+}
+
+/// Signed out from the start: the machine says so in the bell before any task runs into it,
+/// and the item can be dismissed.
+#[tokio::test]
+async fn an_agent_signed_out_at_start_up_shows_in_the_bell() {
+    let env = TestEnv::start().await;
+    let http = Client::new();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("demo")).unwrap();
+    git_init(&dir.path().join("demo"));
+    // Look at the inbox once first, so what comes next is new to us.
+    dev_json(&http, &env, reqwest::Method::GET, "/v1/inbox", None).await;
+    let cfg = WorkerConfig {
+        claude_bin: signed_out_claude(dir.path()),
+        check_sign_in: true,
+        approval_exe: None,
+        ..machine(&env, "studio", dir.path(), Duration::from_millis(500))
+    };
+    let worker = tokio::spawn(run_worker(cfg));
+    let inbox = wait_for(&http, &env, "/v1/inbox", "the machine's bell item", |v| v["items"].as_array().is_some_and(|i| !i.is_empty())).await;
+    let item = &inbox["items"][0];
+    assert_eq!(item["kind"], "machine");
+    assert_eq!(item["reason"], "signed_out");
+    assert_eq!(item["title"], "Claude Code on studio is signed out");
+    assert_eq!(item["sign_in"]["worker_id"], "studio");
+    let id = item["id"].as_str().unwrap().to_string();
+    dev_json(&http, &env, reqwest::Method::POST, &format!("/v1/inbox/{id}/dismiss"), None).await;
+    let after = dev_json(&http, &env, reqwest::Method::GET, "/v1/inbox", None).await;
+    assert_eq!(after["items"], json!([]), "dismissed");
     worker.abort();
     env.teardown().await;
 }

@@ -153,7 +153,7 @@ struct SidebarView: View {
             SectionHeading(matches.isEmpty ? "No matches" : "\(matches.count) match\(matches.count == 1 ? "" : "es")")
             ForEach(matches) { RunRow(run: $0, byProject: byProject, onPick: { picking = $0 }) }
             if matches.isEmpty {
-                Text("Nothing in the latest \(fleet.runs.count) tasks mentions “\(query.trimmingCharacters(in: .whitespaces))”.")
+                Text("Nothing in the latest \(Format.plural(fleet.runs.count, "task")) mentions “\(query.trimmingCharacters(in: .whitespaces))”.")
                     .font(SF.font(12))
                     .foregroundStyle(SF.muted)
                     .padding(.horizontal, 10)
@@ -195,7 +195,7 @@ struct SidebarView: View {
                 }
             }
             if fleet.runs.count >= 100 {
-                Text("Showing the latest \(fleet.runs.count) tasks\(filtering ? " in the team" : "").")
+                Text("Showing the latest \(Format.plural(fleet.runs.count, "task"))\(filtering ? " in the team" : "").")
                     .font(SF.font(11))
                     .foregroundStyle(SF.faint)
                     .padding(.horizontal, 10)
@@ -306,6 +306,8 @@ struct SidebarView: View {
             NavRow(title: "Overview", symbol: "square.grid.2x2", active: stores.route == .overview) { stores.route = .overview }
             NavRow(title: "Pull requests", symbol: "arrow.triangle.pull", active: stores.route == .pullRequests) { stores.route = .pullRequests }
             NavRow(title: "Machines", symbol: "server.rack", active: stores.route == .machines) { stores.route = .machines } trailing: { machineStatus }
+            // Not shown by a control plane from before it.
+            if fleet.control != nil { controlPlane }
             NavRow(title: "Rooms", symbol: "shippingbox", active: inRooms) { stores.route = .rooms }
             if fleet.me?.user != nil {
                 NavRow(title: "Team", symbol: "person.2", active: stores.route == .team) { stores.route = .team }
@@ -315,6 +317,57 @@ struct SidebarView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+    }
+
+    private var controlPage: ControlPage? {
+        if case .control(let p) = stores.route { return p }
+        return nil
+    }
+
+    private var onAgents: Bool {
+        switch controlPage {
+        case .agents, .agent: true
+        default: false
+        }
+    }
+
+    /// The control plane: one row (to what it does while it's off, else the dashboard) until there's
+    /// something in it, then the whole section under its safety level.
+    @ViewBuilder private var controlPlane: some View {
+        if fleet.enforcement == .off || !stores.control.hasActivity {
+            NavRow(title: "Control plane", symbol: "checkmark.shield", active: controlPage != nil) { stores.route = .control(.dashboard) } trailing: { modeChip }
+                .help(fleet.enforcement == .off ? "What the control plane does, and turning it on" : "Agents, approvals, policies and the audit log")
+        } else {
+            HStack {
+                Text("CONTROL PLANE").font(SF.font(11, .semibold)).tracking(0.4).foregroundStyle(SF.muted)
+                Spacer()
+                modeChip
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+            NavRow(title: "Dashboard", symbol: "gauge.with.dots.needle.33percent", active: controlPage == .dashboard) { stores.route = .control(.dashboard) }
+            NavRow(title: "Agents", symbol: "cpu", active: onAgents) {
+                stores.route = .control(.agents)
+            } trailing: {
+                if let n = stores.control.agents?.count { Text("\(n)").font(SF.font(11.5)).foregroundStyle(SF.muted).monospacedDigit() }
+            }
+            NavRow(title: "Activity", symbol: "waveform.path.ecg", active: controlPage == .activity) { stores.route = .control(.activity) }
+            NavRow(title: "Approvals", symbol: "checkmark.shield", active: controlPage == .approvals) { stores.route = .control(.approvals) } trailing: {
+                if let n = fleet.control?.pendingApprovals, n > 0 {
+                    Text("\(n)")
+                        .font(SF.font(11, .semibold))
+                        .foregroundStyle(SF.queueInk)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 20, minHeight: 18)
+                        .background(SF.queueSoft, in: Capsule())
+                        .accessibilityLabel("\(n) waiting")
+                }
+            }
+            NavRow(title: "Policies", symbol: "slider.horizontal.3", active: controlPage == .policies) { stores.route = .control(.policies) }
+            NavRow(title: "Audit log", symbol: "list.bullet.rectangle", active: controlPage == .audit) { stores.route = .control(.audit) }
+                .padding(.bottom, 6)
+        }
     }
 
     private var inRooms: Bool {
@@ -344,6 +397,19 @@ struct SidebarView: View {
             .font(SF.font(11.5))
             .foregroundStyle(SF.muted)
             .help(connLabel)
+        }
+    }
+
+    /// The org's safety level beside Control plane.
+    @ViewBuilder private var modeChip: some View {
+        if fleet.enforcement != .off {
+            Text(fleet.enforcement.chip)
+                .font(SF.font(11, .medium))
+                .foregroundStyle(SF.muted)
+                .padding(.horizontal, 7)
+                .frame(height: 18)
+                .background(SF.fill, in: Capsule())
+                .accessibilityLabel("Safety: \(fleet.enforcement.title)")
         }
     }
 
@@ -603,6 +669,12 @@ struct RunRow: View {
                 }
             } else if let start = run.run.startAt, run.run.isScheduled(now: fleet.now) {
                 withRepo("Scheduled · \(Format.startTime(start, now: fleet.now))")
+            } else if let busy = run.busy {
+                withRepo(busy.short).help(busy.note)
+            } else if let block = run.blocked {
+                withRepo(block.short)
+                    .foregroundStyle(SF.errInk)
+                    .help(block.detail ?? block.note)
             } else {
                 withRepo("Waiting for a machine")
             }
@@ -807,12 +879,24 @@ struct InboxList: View {
                         Button {
                             onOpen()
                             Task { await inbox.dismiss(item.id) }
-                            stores.open(item.id)
+                            if item.isMachine { stores.route = .machines } else { stores.open(item.id) }
                         } label: {
                             let extra = InboxStore.detail(item.detail)
                             row(tone: item.reason.toneColor, title: item.title, detail: item.label + (extra.isEmpty ? "" : " · \(extra)"), repo: Format.repoLabel(item.repo), age: item.since)
                         }
                         .buttonStyle(.plain)
+                        // Waiting on a signed-out agent: sign it in from here.
+                        if let target = item.signIn,
+                           SignInRules.canStart(fleet.workers.first { $0.id == target.workerID }, agent: target.agent, isOrgOwner: fleet.isOwner) {
+                            Button(SignInRules.button(target)) {
+                                onOpen()
+                                stores.signInTarget = target
+                            }
+                            .buttonStyle(SecondaryButtonStyle(height: 26))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 28)
+                            .padding(.bottom, 6)
+                        }
                     }
                     if inbox.items.isEmpty, !fleet.updateNotice {
                         Text(inbox.loaded ? "Nothing is waiting on you." : "Loading…")

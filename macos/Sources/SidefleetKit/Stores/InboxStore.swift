@@ -38,16 +38,17 @@ public final class InboxStore {
         items = []
     }
 
-    /// Seen: out of your inbox until it needs you again. Any run id of the task works.
+    /// Seen: out of your inbox until it needs you again. Any run id of the task works. A task
+    /// holding a command for approval stays until someone answers it, as the control plane keeps it.
     public func dismiss(_ id: String) async {
         let item = item(for: id)
-        if let item { items.removeAll { $0 == item } }
+        if let item, !item.isHeld { items.removeAll { $0 == item } }
         // The stream puts it back if it did not stick.
         try? await api.dismissInbox(item?.id ?? id)
     }
 
     public func clearAll() async {
-        items = []
+        items.removeAll { !$0.isHeld }
         try? await api.dismissAllInbox()
     }
 
@@ -57,7 +58,7 @@ public final class InboxStore {
     public nonisolated static func tone(_ reason: String) -> Tone {
         switch reason {
         case "finished": .ok
-        case "usage_limit": .queue
+        case "usage_limit", "signed_out", "approval_expired": .queue
         case "approval_needed": .run
         default: .err
         }

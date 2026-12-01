@@ -399,7 +399,7 @@ fn agent_name(a: &str) -> &str {
 }
 
 /// `github.com/foodaka/side-fleet` reads as `foodaka/side-fleet`.
-fn repo_label(key: &str) -> String {
+pub(crate) fn repo_label(key: &str) -> String {
     let parts: Vec<&str> = key.split('/').collect();
     if parts.len() >= 3 && parts[0].contains('.') { parts[1..].join("/") } else { key.to_string() }
 }
@@ -590,6 +590,14 @@ fn tool_input(input: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repo_labels_drop_the_host() {
+        assert_eq!(repo_label("github.com/foodaka/side-fleet"), "foodaka/side-fleet");
+        assert_eq!(repo_label("example.invalid/qa/demo-app"), "qa/demo-app");
+        assert_eq!(repo_label("acme/api"), "acme/api");
+        assert_eq!(repo_label("code/side-fleet"), "code/side-fleet");
+    }
 
     fn fleet() -> Value {
         json!([

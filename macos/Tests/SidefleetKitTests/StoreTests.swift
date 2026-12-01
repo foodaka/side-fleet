@@ -107,14 +107,66 @@ final class StoreTests: XCTestCase {
         } catch {}
     }
 
+    /// A thread with a command waiting for someone's OK says so in its header, until it's answered.
+    func testAHeldCommandShowsAsWaitingForApproval() async throws {
+        let api = API(backend: DemoBackend(speed: 50))
+        let thread = ThreadStore(api: api, liveInterval: .milliseconds(1), retryAfter: .milliseconds(50))
+        await thread.load("demo-rate")
+        await eventually("the hold arrives") { thread.held == 1 }
+        let pending = thread.turns.flatMap(\.items).compactMap { if case .approval(let a) = $0, a.status == "pending" { a } else { nil } }.first
+        let item = try XCTUnwrap(pending)
+        try await thread.decide(item, approve: true)
+        await eventually("answered") { thread.held == 0 }
+        let finished = ThreadStore(api: api, liveInterval: .milliseconds(1), retryAfter: .milliseconds(50))
+        await finished.load("demo-checkout")
+        XCTAssertEqual(finished.held, 0, "nothing held in a finished task")
+    }
+
+    func testATaskForASuspendedAgentSaysWhyItWaits() async throws {
+        let (api, fleet, prefs, d) = world()
+        d.set("codex", forKey: "sidefleet_agent")
+        _ = try await api.suspendAgent("ag-mac-codex", reason: "Pushed to main twice", revokeCredentials: false, cancelRunning: false)
+        await fleet.refresh()
+        XCTAssertEqual(fleet.suspendedAgent(on: "mac-mini", kind: .codex)?.id, "ag-mac-codex")
+        XCTAssertNil(fleet.suspendedAgent(on: "mac-mini", kind: .claude), "Claude Code there still works")
+
+        // The composer warns before the task is sent.
+        let model = NewTaskModel(fleet: fleet, prefs: prefs, defaults: d)
+        model.syncSelection()
+        model.pick(repo: "github.com/acme/docs")
+        model.task = "Fix the broken links"
+        XCTAssertEqual(model.suspended?.agent.id, "ag-mac-codex")
+        let warning = try XCTUnwrap(model.explanation(now: Date()).last).map(\.text).joined()
+        XCTAssertEqual(warning, "Codex is suspended on Mac mini by ada, so this task would wait until it's reactivated.")
+        XCTAssertTrue(model.canRun, "it can still be queued")
+
+        // Its row and thread say who suspended it and why.
+        let sent = await model.run()
+        let id = try XCTUnwrap(sent)
+        await fleet.refresh()
+        let block = try XCTUnwrap(fleet.runs.first { $0.id == id }?.blocked)
+        XCTAssertEqual(block.short, "Codex suspended on Mac mini")
+        XCTAssertEqual(block.detail, "Suspended by ada: Pushed to main twice")
+        XCTAssertEqual(block.agentID, "ag-mac-codex")
+
+        // Reactivating it lets the task start.
+        await fleet.reactivate(agentID: "ag-mac-codex", name: "Codex on mac-mini")
+        XCTAssertNil(fleet.suspendedAgent(on: "mac-mini", kind: .codex))
+        XCTAssertNil(model.suspended)
+        await eventually("the task starts") { fleet.runs.first { $0.id == id }?.blocked == nil }
+        let thread = ThreadStore(api: api, liveInterval: .milliseconds(1))
+        await thread.load(id)
+        await eventually("a machine takes it") { thread.turns.first?.run.status != .queued }
+    }
+
     func testFleetLoadsAndDerives() async {
         let (_, fleet, _, _) = world()
         await fleet.refresh()
         XCTAssertEqual(fleet.conn, .ok)
         XCTAssertEqual(fleet.workers.count, 3)
         XCTAssertEqual(fleet.online.count, 2)
-        XCTAssertEqual(fleet.running, 2)
-        XCTAssertEqual(fleet.waitingApprovals, 1)
+        XCTAssertEqual(fleet.running, 3)
+        XCTAssertEqual(fleet.waitingApprovals, 2)
         XCTAssertEqual(fleet.composerRepos, ["github.com/acme/cli", "github.com/acme/docs", "github.com/acme/storefront"])
         XCTAssertEqual(fleet.org?.name, "Acme")
         XCTAssertTrue(fleet.isOwner)
@@ -127,7 +179,8 @@ final class StoreTests: XCTestCase {
         await fleet.refresh()
         let s = SidebarSections(runs: fleet.runs, userID: nil, teamScope: true, filtering: false, now: Date())
         XCTAssertEqual(s.active.first?.id, "demo-rate", "waiting on you comes first")
-        XCTAssertEqual(s.active.map(\.id), ["demo-rate", "demo-guide", "demo-audit"], "then running, then scheduled")
+        // A task back in the queue for a signed-out agent waits with the running ones.
+        XCTAssertEqual(s.active.map(\.id), ["demo-rate", "demo-ledger", "demo-guide", "demo-signin", "demo-audit"], "then running, then scheduled")
         XCTAssertEqual(s.snoozed.map(\.id), ["demo-review"])
         XCTAssertEqual(s.pinned.map(\.id), ["demo-images"], "pinned sits apart, at the top")
         XCTAssertFalse(s.groups.flatMap(\.runs).contains { $0.id == "demo-images" })
@@ -176,7 +229,7 @@ final class StoreTests: XCTestCase {
         guard case .approval(let approval)? = thread.turns[0].items.last else { return XCTFail() }
         XCTAssertEqual(approval.main, "pnpm test src/routes/webhooks.test.ts")
         await fleet.refresh()
-        XCTAssertEqual(fleet.waitingApprovals, 1)
+        XCTAssertEqual(fleet.waitingApprovals, 2, "this one and the policy hold")
 
         try await thread.decide(approval, approve: true)
         await eventually("it finishes") { thread.turns[0].run.status == .succeeded }
@@ -185,8 +238,54 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(thread.changes?.fileCount, 1)
         await eventually("the list hears about it") { ended }
         await fleet.refresh()
-        XCTAssertEqual(fleet.waitingApprovals, 0)
+        XCTAssertEqual(fleet.waitingApprovals, 1)
         thread.dispose()
+    }
+
+    /// A call one of the org's policies held: why, and "Always allow" adds a narrow policy and lets it run.
+    func testAPolicyHoldExplainsItselfAndCanBeAllowedForGood() async throws {
+        let (api, fleet, _, _) = world()
+        let thread = ThreadStore(api: api, liveInterval: .milliseconds(1))
+        await thread.load("demo-ledger")
+        await eventually("the hold arrives") { thread.turns.first?.activity == "Waiting for you to approve" }
+        let items = thread.turns[0].items
+        guard case .policy(let blocked)? = items.first(where: { if case .policy = $0 { true } else { false } }) else { return XCTFail("the blocked push shows") }
+        XCTAssertTrue(blocked.blocked)
+        XCTAssertEqual(blocked.command, "git push origin main")
+        XCTAssertEqual(blocked.headline, "Blocked by the Push to protected branches rule")
+        XCTAssertEqual(blocked.advice, "Pushing to main isn't allowed; open a pull request instead.")
+        guard case .approval(let hold)? = items.last else { return XCTFail() }
+        XCTAssertTrue(hold.isPolicyHold)
+        XCTAssertEqual(hold.policyName, "Production data access")
+        XCTAssertEqual(hold.digest, "sha256:7f3a19c2e4b8d0a5c91e")
+        XCTAssertNotNil(hold.guidance)
+
+        let policy = try await thread.alwaysAllow(hold, scope: .repo)
+        XCTAssertEqual(policy?.name, "Always allow in github.com/acme/storefront")
+        await eventually("it runs and finishes") { thread.turns[0].run.status == .succeeded }
+        guard case .approval(let done)? = thread.turns[0].items.first(where: { if case .approval = $0 { true } else { false } }) else { return XCTFail() }
+        XCTAssertEqual(done.status, "approved")
+        await fleet.refresh()
+        XCTAssertEqual(fleet.waitingApprovals, 1, "the Ask me one is still waiting")
+        thread.dispose()
+    }
+
+    /// The org's enforcement mode: read with the fleet, changed by an owner, and what watch mode saw.
+    func testEnforcementMode() async throws {
+        let (api, fleet, _, _) = world()
+        await fleet.refresh()
+        XCTAssertEqual(fleet.enforcement, .balanced)
+        XCTAssertEqual(fleet.control?.chosen, true)
+        XCTAssertEqual(fleet.enforcement.summary?.lead, "Balanced:")
+        await fleet.setEnforcement(.watch)
+        XCTAssertEqual(fleet.enforcement, .watch)
+        XCTAssertEqual(fleet.control?.skipped.map(\.name), ["Shell in worktree"], "hand-edited policies are left alone and named")
+        XCTAssertEqual(fleet.enforcement.summary?.rest, "nothing is blocked; Sidefleet notes what Balanced would stop.")
+        let insight = try await api.controlInsight()
+        XCTAssertEqual(insight.mode, .watch)
+        XCTAssertEqual(insight.checked, 412)
+        XCTAssertEqual(insight.items.first?.label, "Would be blocked")
+        XCTAssertEqual(insight.items.first?.policy?.name, "Push to protected branches")
     }
 
     func testRunningATaskThenReplying() async throws {
@@ -339,14 +438,72 @@ final class StoreTests: XCTestCase {
         let inbox = InboxStore(api: api)
         inbox.connect()
         await eventually("it loads") { inbox.loaded }
-        XCTAssertEqual(inbox.items.map(\.id), ["demo-checkout", "demo-stripe"])
+        // Tasks holding a command for approval come first.
+        XCTAssertEqual(Set(inbox.items.prefix(2).map(\.id)), ["demo-rate", "demo-ledger"])
+        XCTAssertTrue(inbox.items.prefix(2).allSatisfy(\.isHeld))
+        XCTAssertEqual(inbox.items.filter { !$0.isHeld }.map(\.id), ["demo-checkout", "demo-stripe", "demo-signin"])
         XCTAssertEqual(inbox.item(for: "demo-stripe")?.reason, "failed")
+        XCTAssertEqual(inbox.item(for: "demo-signin")?.reason, "signed_out")
+        XCTAssertEqual(inbox.item(for: "demo-signin")?.signIn?.machine, "Hetzner VPS")
         await inbox.dismiss("demo-checkout")
-        XCTAssertEqual(inbox.items.map(\.id), ["demo-stripe"])
+        XCTAssertEqual(inbox.items.filter { !$0.isHeld }.map(\.id), ["demo-stripe", "demo-signin"])
+        await inbox.dismiss("demo-rate")
+        XCTAssertNotNil(inbox.item(for: "demo-rate"), "a held command waits until someone answers it")
         await inbox.clearAll()
         // A frame from before can still be on its way; the stream settles on the truth.
-        await eventually("it empties") { inbox.items.isEmpty }
+        await eventually("only the held ones are left") { inbox.items.map(\.id).sorted() == ["demo-ledger", "demo-rate"] }
         inbox.disconnect()
+    }
+
+    func testAHeldCommandIsInTheInboxUntilItIsAnswered() async throws {
+        let api = API(backend: DemoBackend(speed: 50))
+        let inbox = InboxStore(api: api)
+        inbox.connect()
+        await eventually("it loads") { inbox.loaded }
+        let before = inbox.items.count
+        XCTAssertEqual(inbox.item(for: "demo-rate")?.reason, "approval_needed")
+        let thread = ThreadStore(api: api, liveInterval: .milliseconds(1), retryAfter: .milliseconds(50))
+        await thread.load("demo-rate")
+        await eventually("the hold arrives") { thread.held == 1 }
+        let pending = thread.turns.flatMap(\.items).compactMap { if case .approval(let a) = $0, a.status == "pending" { a } else { nil } }.first
+        try await thread.decide(try XCTUnwrap(pending), approve: true)
+        await eventually("answered: out of the inbox") { inbox.item(for: "demo-rate") == nil }
+        XCTAssertEqual(inbox.items.count, before - 1)
+        inbox.disconnect()
+    }
+
+    func testAQueuedTaskSaysWhichTaskHoldsTheSlot() throws {
+        func summary(_ blocked: JSONValue) throws -> RunSummary {
+            try JSONDecoder().decode(RunSummary.self, from: JSONEncoder().encode([
+                "id": "t2", "task": "List the files", "repo": "github.com/qa/demo-app", "status": "queued", "agent": "claude", "model": "",
+                "created_at": "2026-11-30T12:00:00Z", "thread_status": "queued", "blocked": blocked,
+            ] as JSONValue))
+        }
+        let s = try summary(["reason": "busy", "machine": "studio", "worker_id": "studio", "busy": 1, "slots": 1, "machines": 1,
+                             "holders": [["task_id": "t1", "title": "Check the database version", "waiting_on_you": true]]])
+        XCTAssertNil(s.blocked, "busy isn't a suspension")
+        let b = try XCTUnwrap(s.busy)
+        XCTAssertEqual(b.short, "Waiting for a free slot on studio")
+        XCTAssertEqual(b.note, "Waiting for a free slot on studio: 1 of 1 busy (a task waiting for your approval).")
+        XCTAssertEqual(b.holders.first?.taskID, "t1")
+        var two = b
+        two.slots = 2
+        two.busy = 2
+        two.holders.append(.init(taskID: "t3", title: "Update the docs", waitingOnYou: false))
+        XCTAssertEqual(two.note, "Waiting for a free slot on studio: 2 of 2 busy (1 running task and 1 waiting for your approval).")
+        let suspended = try summary(["reason": "agent_suspended", "agent": "codex", "machine": "studio", "worker_id": "studio", "agent_id": "ag-1"])
+        XCTAssertNil(suspended.busy)
+        XCTAssertEqual(suspended.blocked?.agent, .codex)
+    }
+
+    func testAnExpiredApprovalReadsAsSuch() throws {
+        let item = try JSONDecoder().decode(InboxItem.self, from: JSONEncoder().encode([
+            "id": "t1", "title": "Check the database version", "reason": "approval_expired", "label": "Approval expired: it went on without it",
+            "detail": "Bash: psql --version", "since": "2026-11-30T12:00:00Z",
+        ] as JSONValue))
+        XCTAssertFalse(item.isHeld, "nothing waits any more: viewing it clears it")
+        XCTAssertEqual(InboxStore.tone(item.reason), .queue)
+        XCTAssertEqual(InboxStore.tone("signed_out"), .queue, "as on the web")
     }
 
     func testNotificationsOnlyForWhatsNew() async throws {

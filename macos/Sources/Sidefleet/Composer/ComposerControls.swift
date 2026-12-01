@@ -192,7 +192,7 @@ struct ComposerOptions: View {
             VStack(alignment: .leading, spacing: 10) {
                 if showMachines {
                     OptionSection(title: "Machine", options: [PickerOption(id: "", title: "Any machine", hint: "The first one with a free slot")] + machines.map { w in
-                        PickerOption(id: w.id, title: w.displayName, hint: w.capabilities.slots.map { "\($0.active) of \($0.parallel) slots busy" })
+                        PickerOption(id: w.id, title: w.displayName, hint: w.capabilities.slots.map { "\($0.active) of \(Format.plural($0.parallel, "slot")) busy" })
                     }, selected: pinned?.id ?? "", onPick: onMachine)
                 }
                 OptionSection(title: "Permissions", options: permOptions, selected: perm, onPick: onPerm)

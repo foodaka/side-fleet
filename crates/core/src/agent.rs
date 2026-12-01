@@ -43,7 +43,47 @@ pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max", "
 /// Codex's `model_reasoning_effort` values.
 pub const CODEX_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
 
+/// What each agent prints when its sign-in is gone (lower case). Kept specific: a task
+/// that fails for another reason must not take the machine off the agent.
+const AUTH_FAILURES: &[(Agent, &str)] = &[
+    (Agent::Claude, "failed to authenticate"),
+    (Agent::Claude, "oauth session expired"),
+    (Agent::Claude, "oauth token has expired"),
+    (Agent::Claude, "invalid api key"),
+    (Agent::Claude, "please run /login"),
+    (Agent::Claude, "not logged in"),
+    (Agent::Claude, "authentication_error"),
+    (Agent::Codex, "not logged in"),
+    (Agent::Codex, "please log in"),
+    (Agent::Codex, "please login"),
+    (Agent::Codex, "token_expired"),
+    (Agent::Codex, "refresh token"),
+    (Agent::Codex, "could not be refreshed"),
+    (Agent::Codex, "401 unauthorized"),
+    (Agent::Opencode, "invalid api key"),
+    (Agent::Opencode, "401 unauthorized"),
+    (Agent::Opencode, "no credentials"),
+];
+
+/// The line of `text` that says `agent`'s sign-in has expired, if one does.
+pub fn auth_failure(agent: Agent, text: &str) -> Option<String> {
+    text.lines().map(str::trim).find(|line| {
+        let l = line.to_lowercase();
+        AUTH_FAILURES.iter().any(|(a, p)| *a == agent && l.contains(p))
+    })
+    .map(|l| crate::redact(l).chars().take(300).collect())
+}
+
 impl Agent {
+    /// The command that signs this agent in, as the person would run it.
+    pub fn sign_in_command(&self) -> &'static str {
+        match self {
+            Agent::Claude => "claude auth login",
+            Agent::Codex => "codex login",
+            Agent::Opencode => "opencode auth login",
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Agent::Claude => "claude",
@@ -307,5 +347,23 @@ mod tests {
         assert_eq!(relative_path("/home/u/app/src/a.rs", "/home/u/app/"), "src/a.rs");
         assert_eq!(relative_path("/etc/hosts", "/home/u/app"), "/etc/hosts");
         assert_eq!(relative_path("/home/u/application/x", "/home/u/app"), "/home/u/application/x");
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+
+    #[test]
+    fn expired_sign_ins_are_recognised_per_agent() {
+        let claude = "Failed to authenticate: OAuth session expired and could not be refreshed";
+        assert_eq!(auth_failure(Agent::Claude, &format!("starting\n{claude}\n")).as_deref(), Some(claude));
+        assert!(auth_failure(Agent::Claude, "API Error: 401 {\"type\":\"authentication_error\"}").is_some());
+        assert!(auth_failure(Agent::Codex, "Error: Not logged in. Run codex login.").is_some());
+        assert!(auth_failure(Agent::Codex, "Your access token could not be refreshed").is_some());
+        // Other failures are just failures.
+        assert!(auth_failure(Agent::Claude, "error: tests failed").is_none());
+        assert!(auth_failure(Agent::Claude, "Error: Not logged in to GitHub").is_some(), "kept simple: says not logged in");
+        assert!(auth_failure(Agent::Codex, "Failed to authenticate").is_none(), "Claude's wording only for Claude");
     }
 }

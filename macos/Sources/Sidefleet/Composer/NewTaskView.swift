@@ -17,6 +17,8 @@ struct NewTaskScreen: View {
                 .frame(maxHeight: .infinity, alignment: .center)
             } else if stores.fleet.myOnline.isEmpty {
                 NoMachinesView()
+            } else if stores.fleet.showsSafetyStep || stores.onboardingPreview == .safety {
+                SafetyStepView()
             } else {
                 NewTaskForm(model: stores.newTask)
             }
@@ -32,6 +34,9 @@ private struct NewTaskForm: View {
     @State private var height: CGFloat = 72
     @State private var focusTick = 1
     @State private var slash = SlashMenuModel()
+
+    /// No task yet (or the tour's look at that): the step strip, recent repos and ideas.
+    private var firstRun: Bool { stores.fleet.runs.isEmpty || stores.onboardingPreview == .firstTask }
 
     private let examples = [
         "Find why the login test is flaky and fix it",
@@ -52,15 +57,23 @@ private struct NewTaskForm: View {
         GeometryReader { geo in
             ScrollView {
                 VStack(spacing: 12) {
-                    if stores.fleet.runs.isEmpty { steps }
+                    if firstRun { StepStrip(current: .firstTask).padding(.bottom, 16) }
                     Text("What should run?")
                         .font(SF.font(28, .medium))
                         .tracking(-0.4)
                         .padding(.bottom, 4)
                     box(maxHeight: geo.size.height * 0.55)
                     explanation
+                    safetyLine
                     statChips
-                    if stores.fleet.runs.isEmpty { exampleChips.padding(.top, 28) }
+                    if firstRun {
+                        if stores.fleet.recentRepos.isEmpty {
+                            exampleChips.padding(.top, 28)
+                        } else {
+                            recentRepoChips.padding(.top, 16)
+                            ideaChips.padding(.top, 20)
+                        }
+                    }
                 }
                 .column()
                 .padding(.horizontal, 24)
@@ -71,7 +84,10 @@ private struct NewTaskForm: View {
         .modifier(DropTarget { attach($0, to: &model.images, toasts: stores.toasts) })
         .onChange(of: stores.fleet.workers) { _, _ in model.syncSelection() }
         .onChange(of: stores.fleet.added) { _, _ in model.syncSelection() }
-        .onAppear { model.syncSelection() }
+        .onAppear {
+            model.syncSelection()
+            pickRecent()
+        }
         .onChange(of: stores.prefs.permission) { _, _ in model.resetFromPrefs() }
         .onChange(of: stores.prefs.workspace) { _, _ in model.resetFromPrefs() }
         .focusedSceneValue(\.focusComposer) { focusTick += 1 }
@@ -167,7 +183,7 @@ private struct NewTaskForm: View {
                          icon: AnyView(ProjectIconView(repo: r, icon: stores.fleet.projects.icon(r), size: 14)))
         }
         options.append(PickerOption(id: "__new__", title: "New project…"))
-        options.append(PickerOption(id: "__pick__", title: model.repos.isEmpty ? "Choose from \(online.count) repos…" : "Add or remove repos…"))
+        options.append(PickerOption(id: "__pick__", title: model.repos.isEmpty ? "Choose from \(Format.plural(online.count, "repo"))…" : "Add or remove repos…"))
         return PickerPill(
             options: options, selected: model.repo, width: 300, accessibility: "Repo: \(Format.repoLabel(model.repo))",
             onPick: { id in
@@ -222,6 +238,21 @@ private struct NewTaskForm: View {
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                         }
+                        if let suspended = model.suspended {
+                            if stores.fleet.isOwner {
+                                Button("Reactivate") {
+                                    Task { await stores.fleet.reactivate(agentID: suspended.agent.id, name: suspended.agent.name) }
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(SF.ink)
+                                .underline()
+                            } else {
+                                Button("See why") { stores.route = .control(.agent(suspended.agent.id)) }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(SF.ink)
+                                    .underline()
+                            }
+                        }
                     }
                 }
             }
@@ -229,6 +260,41 @@ private struct NewTaskForm: View {
         .font(SF.font(12))
         .foregroundStyle(SF.muted)
         .frame(minHeight: 20)
+    }
+
+    /// What a task may do under the org's enforcement mode; nothing when it's off.
+    @ViewBuilder private var safetyLine: some View {
+        if let summary = stores.fleet.enforcement.summary {
+            HStack(spacing: 8) {
+                (Text(summary.lead).font(SF.font(12.5, .semibold)) + Text(" " + summary.rest))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                if stores.fleet.isOwner {
+                    Menu("Change") {
+                        ForEach(EnforcementMode.choices) { mode in
+                            Button {
+                                Task { await stores.fleet.setEnforcement(mode) }
+                            } label: {
+                                if mode == stores.fleet.enforcement {
+                                    Label(mode.title, systemImage: "checkmark")
+                                } else {
+                                    Text(mode.title)
+                                }
+                            }
+                        }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("How careful agents must be: change it for the whole org")
+                }
+            }
+            .font(SF.font(12.5))
+            .foregroundStyle(SF.ink)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(SF.fill, in: Capsule())
+            .accessibilityElement(children: .contain)
+        }
     }
 
     @ViewBuilder private var statChips: some View {
@@ -241,25 +307,60 @@ private struct NewTaskForm: View {
         }
     }
 
-    private var steps: some View {
-        HStack(spacing: 8) {
-            Step(done: true, text: "Signed in")
-            Rectangle().fill(SF.ok.opacity(0.5)).frame(width: 20, height: 1)
-            Step(done: true, text: "\(stores.fleet.myOnline.first?.displayName ?? "Machine") connected")
-            Rectangle().fill(SF.border).frame(width: 20, height: 1)
+    /// First run: start in the repo you committed to most recently.
+    private func pickRecent() {
+        let recent = stores.fleet.recentRepos
+        guard firstRun, let newest = recent.first, !recent.contains(model.repo) else { return }
+        model.compose(in: newest)
+    }
+
+    /// "Repos you committed to this month", the chosen one filled.
+    private var recentRepoChips: some View {
+        VStack(spacing: 8) {
             HStack(spacing: 6) {
-                Text(stores.fleet.setup?.workerToken.isEmpty == false ? "3" : "4")
-                    .font(.system(size: 10))
-                    .monospacedDigit()
-                    .foregroundStyle(SF.background)
-                    .frame(width: 16, height: 16)
-                    .background(SF.ink, in: Circle())
-                Text("Run your first task").font(SF.font(13, .medium))
+                Text("Repos you committed to this month")
+                Button("Change") { stores.repoPickerOpen = true }.buttonStyle(.plain).underline()
+            }
+            .font(SF.font(12.5))
+            .foregroundStyle(SF.muted)
+            HStack(spacing: 6) {
+                ForEach(stores.fleet.recentRepos.prefix(6), id: \.self) { r in
+                    let on = r == model.repo
+                    Button {
+                        model.compose(in: r)
+                    } label: {
+                        Text(Onboarding.shortName(r)).font(SF.mono(12))
+                            .foregroundStyle(on ? SF.inkInverse : SF.ink)
+                            .padding(.horizontal, 10).frame(height: 24)
+                            .background(on ? SF.ink : SF.card, in: Capsule())
+                            .overlay(Capsule().strokeBorder(on ? Color.clear : SF.border))
+                    }
+                    .buttonStyle(.plain)
+                    .help(Format.repoLabel(r))
+                    .accessibilityAddTraits(on ? [.isSelected] : [])
+                }
             }
         }
-        .font(SF.font(13))
-        .foregroundStyle(SF.muted)
-        .padding(.bottom, 16)
+    }
+
+    /// "Ideas for <repo>", and one that shows a policy at work.
+    private var ideaChips: some View {
+        VStack(spacing: 10) {
+            Text("Ideas for \(Onboarding.shortName(model.repo))").font(SF.font(12.5)).foregroundStyle(SF.muted)
+            VStack(spacing: 8) {
+                ForEach(Onboarding.ideas(for: model.repo, mode: stores.fleet.enforcement)) { idea in
+                    Button {
+                        model.task = idea.task
+                        focusTick += 1
+                    } label: {
+                        Text(idea.text).font(SF.font(13)).foregroundStyle(SF.muted).padding(.horizontal, 12).padding(.vertical, 6)
+                            .overlay(Capsule().strokeBorder(SF.border, style: StrokeStyle(lineWidth: 1, dash: idea.policyDemo ? [4, 3] : [])))
+                            .hoverBackground(cornerRadius: 16)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     private var exampleChips: some View {
@@ -287,22 +388,6 @@ private struct ControlRow<Content: View>: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 2) { content() }.frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) { content() }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
-private struct Step: View {
-    var done: Bool
-    var text: String
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "checkmark")
-                .font(.system(size: 8, weight: .heavy))
-                .foregroundStyle(.white)
-                .frame(width: 16, height: 16)
-                .background(SF.ok, in: Circle())
-            Text(text)
         }
     }
 }

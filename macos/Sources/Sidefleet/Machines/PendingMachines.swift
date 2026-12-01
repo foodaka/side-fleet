@@ -86,7 +86,7 @@ struct PendingMachines: View {
                         .foregroundStyle(claude.signedIn == true ? SF.muted : SF.errInk)
                         .help(claude.signedIn == true ? "Signed in; tasks run with this account" : "Not signed in: run `claude` on this machine once")
                     }
-                    Text("\(e.repoCount) repos").monospacedDigit()
+                    Text(Format.plural(e.repoCount, "repo")).monospacedDigit()
                     Text("expires in \(Format.minutesLeft(e.expiresAt, now: fleet.now)) min").monospacedDigit()
                 }
                 .font(SF.font(12))

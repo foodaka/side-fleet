@@ -1039,7 +1039,12 @@ async fn chat_apps_hear_when_their_tasks_finish_or_need_approval() {
     let text = body["text"].as_str().unwrap();
     assert!(text.contains("Fixed: the retry charged twice.") && text.contains("src/pay.rs") && text.contains("open_pull_request"), "{text}");
     assert_eq!(hook.nth(0).await.1["event_type"], "task.needs_approval", "it wants every task");
-    let (kd, body) = hook.nth(1).await;
+    // Hermes approved it, so only the others hear it was answered (and stop asking).
+    let (_, body) = hook.nth(1).await;
+    assert_eq!(body["event_type"], "task.approval_decided");
+    let text = body["text"].as_str().unwrap();
+    assert!(text.contains("`pnpm test`") && text.contains("was approved") && text.contains("no need to ask"), "{text}");
+    let (kd, body) = hook.nth(2).await;
     assert_eq!(body["event_type"], "task.finished");
     assert_eq!(body["task"]["id"], id.as_str());
     assert!(signed_by(&kd, &body, &k_secret));
@@ -1051,7 +1056,7 @@ async fn chat_apps_hear_when_their_tasks_finish_or_need_approval() {
     let pid = r["id"].as_str().unwrap();
     assert_eq!(w.claim("mac", &["shop"]).await.0, StatusCode::OK);
     assert_eq!(w.call(Method::POST, &format!("/v1/worker/runs/{pid}/finish?worker_id=mac"), Some(json!({"status": "failed", "result": {"error": "boom"}}))).await.0, StatusCode::OK);
-    let (_, body) = hook.nth(2).await;
+    let (_, body) = hook.nth(3).await;
     assert_eq!(body["event_type"], "task.failed");
     assert!(body["text"].as_str().unwrap().contains("Error: boom"));
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;

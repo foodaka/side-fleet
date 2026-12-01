@@ -126,7 +126,9 @@ Its tools, each listed only for tokens whose scope allows it:
 
 A connection can have Sidefleet tell its app how tasks go, so the assistant brings it up in the
 chat: when a task finishes (`task.finished`), fails (`task.failed`), waits for approval
-(`task.needs_approval`, with the `approval`) or gets a pull request (`task.pull_request`).
+(`task.needs_approval`, with the `approval`), has that approval answered by someone else
+(`task.approval_decided`, so the assistant stops asking; not sent to the connection that answered
+it) or gets a pull request (`task.pull_request`).
 Updates cover the threads the connection started or sent a message to, or every thread of the org
 with `all_tasks`; a stopped run, or one with a follow-up queued behind it, sends none. Each is
 `{event_type, text, task}`: `text` is written for the assistant (what happened, the agent's last
@@ -158,7 +160,7 @@ go into a path.
 | Method | Path | |
 |---|---|---|
 | `POST` | `/v1/runs` `{task, agent?, model, effort?, repo, permission_mode?, isolation?, worker_id?, failover?, images?, files?, start_at?}` | `202 {id, status}`; agent is `claude` (default), `codex` or `opencode`; for `claude` the model is one of `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, for the others any model id the machine offers, or empty for its default; `effort` (reasoning) is for `claude` one of `low`, `medium`, `high`, `xhigh`, `max` (its `--effort`), `ultrathink` or `ultracode` (keywords added to the message; ultracode also runs at `xhigh`), for `codex` one of `minimal`, `low`, `medium`, `high`, `xhigh` (its `model_reasoning_effort`), absent for the agent's default, and not accepted for `opencode`; mode one of `acceptEdits`, `bypassPermissions`, `plan`, `ask` (Claude Code only; `400` with another agent), `default`, `dontAsk`; isolation `worktree` (default) or `checkout`; `worker_id` pins the run to that machine (any machine with the repo when omitted); `failover: true` moves the run to another machine if its machine drops, pushing checkpoints of its branch to `origin` (see step 4; default false; follow-ups inherit it); `images` is up to 8 `{media_type, data}` (base64 PNG, JPEG, GIF or WebP, 10 MB each) for the agent to look at; the run lists them as `images: [{id, media_type, bytes}]`; `files` is up to 8 `{name, media_type?, data}` (base64, any type such as markdown, text, code or PDF, 10 MB each) for the agent to read; the name keeps only its last path part, and the run lists them as `files: [{id, name, media_type, bytes}]`; `start_at` (RFC 3339) starts the task later: it stays `queued` and no machine claims it before then (at most 30 days ahead, `400` past that or in a room; a time already past means now), and the run lists it as `start_at` |
-| `GET` | `/v1/runs?limit=50` | threads (root runs) with `thread_status`, `follow_ups`, `last_activity_at`; pinned threads first, then by `last_activity_at` |
+| `GET` | `/v1/runs?limit=50` | threads (root runs) with `thread_status`, `follow_ups`, `last_activity_at`; pinned threads first, then by `last_activity_at`. A queued thread that can't start now has `blocked`: every online machine that could run it has the agent suspended (`{reason: "agent_suspended", agent_id, agent, agent_name, machine, worker_id, by, why, at}`), or has all its task slots taken (`{reason: "busy", machine, worker_id, busy, slots, machines, holders: [{task_id, title, waiting_on_you}]}`, the tasks waiting for your approval first) |
 | `GET` | `/v1/runs/:id` | the run |
 | `GET` | `/v1/runs/:id/thread` | all runs in the thread, root first |
 | `GET` | `/v1/runs/:id/summary` | the thread in a few lines, for scripts and chat agents: `status` (of its latest message), `machine`, `reply` (what the agent last said, the end of it when over 4,000 characters), `error`, `changed_files` (`count`, `additions`, `deletions`, up to 30 `files` with their stats), `pending_approvals` (`id`, `tool`, `input`), `pr` and the page's `url` |
@@ -201,7 +203,9 @@ go into a path.
 `finished` (succeeded; waiting for a reply), `failed`, `usage_limit` (failed on the machine's
 usage limit, or queued again until another machine takes it; `detail` says when it resets),
 `machine_lost` (failed because its machine stopped responding, or moved and waiting for another
-machine) or `approval_needed` (reserved for tool approvals). Running, queued replies, stopped
+machine), `approval_needed` (a tool call waits for approval; listed until it's answered, seen or
+not) or `approval_expired` (still running, but its latest held call ran out with nobody answering
+it, so it was denied; `detail` says which). Running, queued replies, stopped
 tasks, finished restores, archived tasks and snoozed ones (until their time, unless they started
 waiting after they were snoozed) are not listed; the stream sends the list again when a snooze ends. `since` is when it started waiting; it
 stays listed until the caller opens or dismisses it after that, or replies. "Seen" is kept per
@@ -242,11 +246,335 @@ call that `acceptEdits` would refuse, instead of refusing it:
    `{"behavior": "deny", "message": …}`. The original input never leaves the machine.
 
 An approval changes once, from `pending` to one of: `approved`, `denied`, `expired` (nobody
-decided within `timeout_secs`, 15 minutes by default, at most 24 hours; a late approve answers
+decided within `timeout_secs`, 15 minutes by default, at most 24 hours (and at most
+`SIDEFLEET_APPROVAL_TIMEOUT` seconds when the control plane sets it, see below); a late approve answers
 `410`), or `cancelled` (the run finished, was stopped or was lost first). Anything that goes wrong
 on the way, such as the control plane being unreachable, denies the tool call.
 
+**How long approvals wait.** `SIDEFLEET_APPROVAL_TIMEOUT` (seconds) on `sidefleet serve` (and
+`sidefleet up`) caps every approval's wait, whatever the asker's `timeout_secs`: Ask me,
+policy holds and custom agents alike. Unset, it's the asker's, 15 minutes by default. The
+built-in worker reads the same variable. Set it low (`SIDEFLEET_APPROVAL_TIMEOUT=60`) to see an
+approval expire in a test or QA run: the call is denied, the agent gets
+`Nobody approved this… so it was denied`, the thread shows "Denied: nobody answered in time", the
+Approvals page lists it as `expired`, and the task's inbox item says `approval_expired`.
+
+## Control plane: agents, policies, approvals, audit
+
+Every route here is scoped to the caller's org, like the rest of the developer API. Reads are open
+to every member. Changing policies, suspending and reactivating need an org owner (the developer
+key counts as one). Approvals are decided by an org owner or the agent's owner. Anything else
+answers `403`. No API token scope covers these routes yet, so tokens get `403` too.
+
+### Enforcement modes
+
+Each org has an enforcement mode, and nothing changes for an org until someone picks one:
+
+| Mode | What happens |
+|---|---|
+| `off` | The default, and what every org that existed before the control plane has. Runs get no policy hook, no policies are seeded and the page shows a single Control plane entry that explains the feature. |
+| `watch` | Every Claude Code tool call is checked and recorded, but nothing is enforced: the decision is stored as "would allow", "would need approval" or "would deny" and the call always goes ahead. No approvals are created, and an unreachable control plane never blocks a call. A new org lands here when it finishes the onboarding's safety step with the recommended choice. |
+| `balanced` | Policies are enforced with the defaults below. Writes outside the worktree and MCP tool calls are allowed (and recorded), so ordinary unattended tasks keep working. |
+| `strict` | Like `balanced`, but every shell command and every MCP tool call needs approval. Reading and editing files in the worktree stays allowed. |
+
+Watch evaluates with the `balanced` rules, so it shows what `balanced` would stop. Choosing a mode
+rewrites the seeded policies to that preset. Policies someone edited by hand are left as they are
+and listed in the answer. Suspension is separate from the mode: a suspended agent is blocked in
+every mode except `off`, where nothing is checked.
+
+| Method | Path | |
+|---|---|---|
+| `GET` | `/v1/control/mode` | `{mode, chosen, chosen_at, edited, decisions, pending_approvals}`. `chosen` says whether the org has been through the safety step; `edited` lists `{id, name}` of seeded policies changed by hand; `decisions` counts the tool calls checked so far |
+| `PUT` | `/v1/control/mode` `{mode}` | org owners. Sets the mode (marking the safety step done), applies the preset and answers like `GET`, plus `skipped`: the hand-edited policies the preset left alone. Audited as `enforcement.changed` |
+| `GET` | `/v1/control/insight` | what watch mode saw since the mode was chosen: `{mode, since, tasks, checked, would_need_approval, would_deny, items}`, where each item is `{outcome, command, tool, task, run_id, policy}` for a call that would have needed approval or been blocked, newest first (at most 10) |
+
+### Agents
+
+An agent is something that runs work: a Claude Code, Codex or opencode install on a Sidefleet
+machine, or a custom agent that registered itself. Sidefleet-run agents are **discovered**: one per
+org, machine and agent kind (`claude on build-02`), created when the machine registers or claims a
+run, with no owner until someone claims it. Others are **registered** with `POST /v1/agents` and
+get an agent key (`sfk_…`) for the gateway routes below.
+
+An agent as the API returns it:
+
+```json
+{
+  "id": "…", "name": "claude on build-02", "description": "", "kind": "claude",
+  "provider": "Anthropic", "model": "claude-opus-5-5", "runtime": "Sidefleet worker",
+  "host": "build-02", "worker_id": "build-02", "environment": "", "team": "",
+  "owner": {"id": "…", "login": "riley"}, "risk": "unknown", "source": "discovered",
+  "status": "running", "pending_approvals": 0, "credentials": [], "can_cancel": true,
+  "suspension": null, "created_at": "…", "last_active_at": "…"
+}
+```
+
+`status` is `suspended`, else `waiting` (a pending approval), else `running` (a running task, or a
+registered agent that reported `task_started` in the last 10 minutes), else `idle`. `risk` is
+`low`, `medium`, `high` or `unknown`. `credentials` names the Sidefleet-managed credentials the
+agent holds (only registered agents' keys, for now). `can_cancel` says whether a suspension can
+stop its running task: true on a Sidefleet worker, false for a registered agent, whose process
+Sidefleet does not run. `suspension` is `{at, by, reason}` while suspended.
+
+| Method | Path | |
+|---|---|---|
+| `GET` | `/v1/agents` | every agent in the org, most recently active first |
+| `POST` | `/v1/agents` `{name, description?, kind?, provider?, model?, runtime?, host?, environment?, team?, risk?, owner_id?}` | register a custom agent (`kind` defaults to `custom`, the owner to the caller). `201 {agent, key}`: the key is shown this once and only its SHA-256 is stored |
+| `GET` | `/v1/agents/:id` | `{agent, permissions, policies, incidents}`: what it may do now (one row per action category with the decision and the policy that made it), the active policies that apply to it, and its suspensions |
+| `PATCH` | `/v1/agents/:id` `{name?, description?, team?, environment?, risk?, owner_id?, owner_name?}` | by an org owner or the agent's owner. Changing the team changes which team policies apply and is audited as `permission.changed`. Only org owners give an agent to someone else: `owner_id` for a member, or `owner_name` for someone without an account here (a single-user install has no members), never both; the agent's `owner` is then `{id: null, login: <the name>}`. A new owner is audited as `agent.owner_assigned` |
+| `POST` | `/v1/agents/:id/claim` `{name?}` | become the owner of an agent nobody owns (`409` when someone does). The developer key isn't a person, so with it `name` says who is claiming (`400` without one) |
+| `POST` | `/v1/agents/:id/suspend` `{reason, revoke_credentials?, cancel_running?}` | org owners. Blocks new tasks (the agent's machine no longer claims runs for that agent kind) and every tool call at the gateway, cancels its pending approvals, revokes its agent key when `revoke_credentials` (default true), and stops its running tasks when `cancel_running` (default true) and the runtime supports it. `{agent, incident}`; `incident.not_stopped` explains when a running process could not be stopped |
+| `POST` | `/v1/agents/:id/reactivate` | org owners. Revoked keys stay revoked |
+| `POST` | `/v1/agents/:id/key` | issue a new agent key for a registered agent (org owner or its owner; not while suspended). `{key}` once |
+
+### Activity
+
+`GET /v1/activity` lists agent events, newest first. Filters: `agent`, `owner` (a member's user id, the name of an owner without an account, or `unassigned`), `team`,
+`type`, `outcome`, `since`, `until` (RFC 3339), `limit` (default 100, at most 500) and `before`
+(an event id, for the next page). The answer is `{events, counts}`; `counts` is the number of
+events per outcome under the same filters without `outcome`.
+
+```json
+{
+  "id": "…", "at": "…", "agent": {"id": "…", "name": "…"}, "owner": {"id": "…", "login": "…"},
+  "team": "", "run_id": "…", "type": "tool_call", "tool": "shell.exec", "action": "pnpm test",
+  "context": {"task": "…", "repo": "…", "branch": "…"}, "outcome": "allowed",
+  "policy": {"id": "…", "name": "Shell in worktree"}, "decision": "allow", "metadata": {}
+}
+```
+
+`type` is one of `task_started`, `task_completed`, `execution_failure`, `tool_call`,
+`permission_request`, `approval_approved`, `approval_rejected`, `approval_expired`,
+`approval_cancelled`, `agent_suspended`, `agent_reactivated`. `outcome` is one of `started`,
+`succeeded`, `failed`, `stopped`, `allowed`, `approval_required`, `denied`, `approved`,
+`rejected`, `expired`, `cancelled`, `suspended`, `reactivated`, and in `watch` mode
+`would_allow`, `would_need_approval` and `would_deny` (`decision` keeps what the policy said). Actions and inputs go through the
+same redaction as run events before they are stored.
+
+### Policies
+
+A policy says what happens when an agent tries a matching action:
+
+```json
+{
+  "id": "…", "name": "Production data access", "description": "…", "scope": "org",
+  "applies_to": "", "tools": ["database.query", "shell.exec: psql, mysql"],
+  "category": "Access production database", "decision": "require_approval",
+  "priority": 10, "active": true, "builtin": false, "edited": false,
+  "guidance": "Ask someone to approve it on the Approvals page.",
+  "updated_at": "…", "updated_by": "riley"
+}
+```
+
+`guidance` is the one sentence the agent and the task thread get when the policy holds or blocks a
+call, with what to do instead ("pushing to main isn't allowed; open a pull request instead").
+`edited` is true once someone changes a seeded policy by hand, so presets leave it alone.
+
+`scope` is `org` (every agent), `team` (`applies_to` is a team name), `agent` (`applies_to` is
+an agent id) or `repo` (`applies_to` is a project, as tasks name it: calls made by tasks in that
+repo). `decision` is `allow`, `require_approval` or `deny`. Each `tools` entry is a tool
+pattern, optionally followed by `:` and comma-separated arguments: `shell.exec`, `deploy.*`,
+`git.push: main, release/*`, `database.write: DELETE, DROP`. A pattern with arguments matches
+when the action (or one of the shell command's parts) starts with one of them, word for word, or
+matches it as a glob.
+
+Tool calls are turned into actions before they are checked. Claude Code's `Read`, `Glob`, `Grep`
+are `fs.read`; `Write`, `Edit`, `MultiEdit`, `NotebookEdit` are `fs.write` inside the task's
+worktree and `fs.write.outside` elsewhere; `Bash` is `shell.exec`, plus `git.push` (with the
+branch it pushes to), `database.query` and `database.write` (`psql`, `mysql` and similar, with
+any `DELETE`, `DROP`, `TRUNCATE`), `secrets.read` (secret-looking environment variables and
+secret manager commands) and `deploy.*` (`kubectl apply`, `helm upgrade`, `terraform apply`, …)
+when the command does those; `WebFetch` and `WebSearch` are `net.fetch`; to-do lists, subagents
+and plans are `agent.*`; MCP tools are `mcp.<server>.<tool>`. Custom agents name the action
+themselves.
+
+For each action the matching active policy with the lowest priority number decides; nothing
+matching means deny. A tool call that is several actions gets the strictest of their decisions.
+A suspended agent gets deny for everything. An org gets these policies when it first picks a
+mode other than `off`, all editable (the `balanced` preset; `strict` differs where noted):
+Destructive production ops (deny, 1), Push to protected branches (deny, 5), Production data
+access (approval, 10), External credentials (approval, 15), Production deploys (approval, 20),
+Push task branches (allow, 60), Shell in worktree (allow, 90; `strict`: approval), Agent
+housekeeping (allow, 95), Web access (allow, 96), MCP tools (allow, 97; `strict`: approval),
+Project workspace (allow, 100), Temporary files (allow, 105), Writes outside the worktree (allow,
+110; `strict`: off) and Default deny (deny, 1000).
+
+| Method | Path | |
+|---|---|---|
+| `GET` | `/v1/policies` | every policy, lowest priority first |
+| `POST` | `/v1/policies` `{name, description?, scope, applies_to?, tools, category?, decision, priority, active?}` | org owners; `201` with the policy |
+| `PATCH` | `/v1/policies/:id` | org owners; any of the fields above. Audited as `policy.updated`, or `policy.activated` / `policy.deactivated` |
+| `DELETE` | `/v1/policies/:id` | org owners; the Default deny policy can be turned off but not deleted |
+| `POST` | `/v1/policy/evaluate` `{agent_id?, repo?, tool, action}` or `{agent_id?, repo?, tool_name, input, workdir?}` | the decision the gateway would make for a task of that agent in that repo, without acting on it (the gateway's own evaluator, so the two agree): `{decision, policy, overridden, actions, reason, elapsed_ms, repo, agent_id, unchecked}`. `policy` (`{id, name, priority, scope}`, or null for the built-in fallback) decided; `overridden` lists the other policies that matched, with their decisions; `unchecked` lists the active repo rules left out for want of a `repo`, and the agent and team rules left out for want of an `agent_id` (`{id, name, priority, scope, applies_to}`) |
+
+### Approvals
+
+Approvals are the "Ask me" approvals above plus the ones a `require_approval` policy creates.
+A policy approval is bound to the exact action: it stores `digest`, the SHA-256 of the tool name
+and its (redacted) input, and the gateway only lets through the call with that digest. A changed
+call needs a new approval.
+
+| Method | Path | |
+|---|---|---|
+| `GET` | `/v1/approvals?status=pending\|resolved` | `{approvals, counts: {pending, resolved}}`, newest first. Each has the `command`, the `task_id` of the task (thread) it belongs to, and once decided `decided_by` and `how` it ended in a sentence (`Approved once`, `Approved, and allowed from now on by the rule “…”.`, `Denied: <reason>`, `Nobody answered within 15 minutes, so it was denied`) |
+| `POST` | `/v1/approvals/:id/approve` `{message?}` | approve once |
+| `POST` | `/v1/approvals/:id/reject` `{message?}` | reject; the message is what the agent is told |
+| `POST` | `/v1/approvals/:id/always` `{scope: "repo" \| "agent"}` | approve once and stop asking: adds a narrow `allow` policy for exactly this action, either for tasks in this repo or for this agent, one priority number ahead of the policy that held it. `{approval, policy}`; audited as `policy.created` |
+
+Each approval has `id`, `kind` (`policy` or `ask`), `status` (`pending`, `approved`, `denied`
+(shown as rejected), `expired`, `cancelled`), `agent`, `owner`, `runtime` (`Claude Code on
+build-02`), `run_id`, `title`, `tool` (the action, `shell.exec`), `tool_name`, `command` (what the
+agent wants to run, redacted), `digest`, `context` `{task, repo, branch}`, `policy`
+`{id, name, scope, applies_to, priority}` (null for "Ask me"), `message`, `decided_by`, `created_at`,
+`expires_at`, `decided_at` and `can_decide` (whether the caller may decide it). Suspending the
+agent cancels its pending approvals.
+
+### Audit log
+
+An append-only record of agent registration and changes, policy changes, permission changes,
+approval requests and decisions, denied actions, task cancellations, suspensions, credential
+revocations and reactivations. The database refuses to update or delete a record. Each record
+stores the SHA-256 of the record before it in the org (`prev_hash`) and its own `hash` over its
+contents and `prev_hash`, so changing or removing one breaks the chain from there on.
+
+```json
+{
+  "id": "…", "seq": 42, "at": "…", "actor": "riley", "actor_kind": "admin",
+  "event": "agent.suspended", "agent_id": "…", "target": "claude on build-02",
+  "detail": "Unexpected writes to the ledger table",
+  "data": {"what": "…", "agent": "…", "owner": "…", "permissions": "…", "policy": "…",
+           "approval": "…", "decided_by": "…", "outcome": "…"},
+  "prev_hash": "…", "hash": "…"
+}
+```
+
+`actor_kind` is `admin` (org owner), `member`, `agent`, `api_key` or `system`.
+
+| Method | Path | |
+|---|---|---|
+| `GET` | `/v1/audit` | `{records, total}`, newest first. Filters: `q` (searches actor, event, target and detail), `event`, `agent`, `since`, `until`, `limit` (default 100, at most 500), `before` (a `seq`) |
+| `GET` | `/v1/audit/verify` | walks the whole chain: `{intact, records, broken_at, head, verified_at}`; `broken_at` is the `seq` of the first record that does not fit |
+| `GET` | `/v1/audit/export?format=csv\|jsonl` | the records under the same filters, oldest first, as a download |
+
+### Dashboard
+
+`GET /v1/control/summary` gives the dashboard its numbers: `agents` `{total, teams, unowned,
+running, waiting, suspended}`, `approvals` `{pending, soonest_expiry}`, `decisions_24h` `{total,
+allowed, approval, denied, hours: [{hour, allowed, approval, denied}]}` (24 hourly buckets, oldest
+first), `governed_7d` `{total, governed, no_policy, unattributed}` (tool calls checked against a
+policy other than the default deny and made by an owned agent; matched only the fallback; made by
+an agent without an owner), and `engine` `{p95_ms}`.
+
+### The execution gateway
+
+Policies are enforced where tool calls run, not on the page.
+
+**Claude Code on a Sidefleet machine.** In an org whose mode isn't `off`, every Claude Code run
+gets a `PreToolUse` hook (through `--settings`) that runs `sidefleet policy-hook --socket <path>`
+before each tool call. The worker learns the mode from the claimed run's `enforcement` field; a
+control plane that doesn't send one (from before the control plane) means `off`, and so does a
+`404` from the policy route. The hook
+passes the call over the run's Unix socket to the worker, which asks
+`POST /v1/worker/runs/:id/policy?worker_id=…` `{tool_name, input, tool_use_id?, workdir?,
+timeout_secs?}` (input redacted). The control plane evaluates the call for the run's agent,
+records the decision, and answers `{decision, would, mode, policy, reason, digest, approval}`:
+
+- `deny`: the hook blocks the call and the agent is told why.
+- `require_approval`: `approval` is a new pending approval. The worker waits for it like an
+  "Ask me" approval; approved (with the same digest) lets the call run, anything else blocks it.
+- `allow`: the hook steps aside and Claude Code's own permission mode applies as before.
+
+In `watch` the answer is always `allow`, with what enforcing would have done in `would`. `reason`
+is the one sentence the agent is told: the policy's `guidance` when it has one.
+
+A held call appends `approval_requested` to the run (with `kind: "policy"`, `policy {id, name}`,
+`digest`, `command` and `guidance`), and a blocked one appends `policy_denied` `{tool_name,
+tool_use_id, command, policy, reason, guidance}`, so the task thread can say what happened and what
+to do. In `watch`, a call that would have been held or blocked appends `policy_noted` `{would,
+tool_name, tool_use_id, command, policy, guidance}` instead.
+
+If the control plane cannot be reached, or the answer is unreadable, an enforcing mode lets only
+reads (`fs.read`) and agent housekeeping (`agent.*`) go ahead: everything else is denied. In
+`watch` the call goes ahead. Codex and opencode have no
+hook Sidefleet can use yet, so their tool calls are not checked; a suspension still stops their
+new tasks and running ones.
+
+**Custom agents** call the gateway themselves with their agent key, `Bearer sfk_…`:
+
+| Method | Path | |
+|---|---|---|
+| `POST` | `/v1/gateway/evaluate` `{tool, action}` or `{tool_name, input}`, plus `context?` `{task, repo, branch}` and `timeout_secs?` | `{decision, policy, reason, digest, approval}`, recorded like any tool call. For `require_approval`, poll the approval |
+| `GET` | `/v1/gateway/approvals/:id` | `{id, status, message, digest, expires_at}`; expires once past its deadline |
+| `POST` | `/v1/gateway/events` `{type, tool?, action?, outcome?, context?, metadata?}` | report `task_started`, `task_completed`, `execution_failure` or a `tool_call`; `204` |
+
+A suspended agent's key is revoked (`401` from then on) unless the suspension kept it; with a kept
+key every evaluation answers `deny` with the reason "agent suspended".
+
+## Agents whose sign-in expired
+
+Coding agents' sign-ins expire now and then. When an agent fails before doing anything with an
+authentication error (Claude Code's "Failed to authenticate: OAuth session expired…", Codex's "Not
+logged in" and the like), the worker treats it as "this machine's agent is signed out", not as a
+task failure:
+
+- It finishes the run with `signed_out` (the agent's words, one line) in
+  `POST /v1/worker/runs/:id/finish`. The control plane puts the run back in the queue with a
+  `status` event `{status: "queued", reason: "signed out", agent, worker_id, machine, message,
+  elsewhere, note}`; `elsewhere` says whether another machine can take it now. Otherwise it waits.
+- The machine's `capabilities.signed_out` lists `{agent, since, message}` for each signed-out
+  agent. It gets no tasks for them, and the page doesn't offer an agent that is signed out on every
+  machine. The worker rechecks every three minutes with the agent's own status command (`claude
+  auth status`, `codex login status`; no prompt is run) and on restart, and clears the mark as
+  soon as it is signed in again.
+- The task's inbox item has `reason: "signed_out"`, a `detail` saying what to run ("Claude Code on
+  studio is signed out. Run `claude auth login` on studio, then it picks tasks up again.") and
+  `sign_in` `{worker_id, machine, agent}`. It is pushed like other waiting tasks, and chat apps get
+  `task.agent_signed_out`. An agent that is signed out before any task runs into it (found by the
+  worker's start-up check) gets an inbox item of its own with `kind: "machine"`, for the machine's
+  owner: its `id` is not a task (dismiss it the same way; the page opens Machines for it), and it is
+  pushed once.
+
+The machine's owner can sign it in from the page (on a machine nobody owns, an org owner). The
+worker runs the agent's own sign-in (`claude auth login`; `codex login --device-auth`) in a
+pseudo-terminal and relays it: the link it prints, a code to type on the sign-in page (Codex), and,
+when the CLI asks for one, the code the sign-in page shows, pasted on the page and typed in by the
+worker. Sidefleet never reads or writes the agent's credential files. The link and the code are
+kept in memory only, shown only to the person who started the sign-in, never logged, and dropped as
+soon as it ends. If the agent turns out to be signed in already, the worker says so and runs no
+sign-in: starting one can drop the login an agent has (Codex's does). opencode can't be signed in
+from the page (its sign-in asks for a provider first).
+
+| Method | Path | |
+|---|---|---|
+| `POST` | `/v1/workers/:id/sign-in` `{agent}` | the machine's owner: `201` with the sign-in (below). `409` for a machine whose Sidefleet can't sign in yet (`capabilities.can_sign_in`) |
+| `GET` | `/v1/sign-ins/:id` | `{id, agent, machine, worker_id, state, link, user_code, message, resumed, manual}`. `state` goes `waiting` → `starting` → `link` (open `link`; type `user_code` there if set) → `needs_code` → `working` → `done` or `failed` (`message` says why). `resumed` counts the tasks that waited for this agent. `manual` is the command to run on the machine instead |
+| `POST` | `/v1/sign-ins/:id/code` `{code}` | the code the sign-in page shows |
+| `POST` | `/v1/sign-ins/:id/cancel` | give up |
+
+A sign-in nobody finishes ends after five minutes. Workers pick sign-ins up from their held claim
+(they send `sign_in` in `kinds` and may get `202 {sign_ins: [{id, agent}]}`) or the heartbeat's
+`sign_ins`, report with `POST /v1/worker/sign-ins/:id` `{state, link?, user_code?, message?}` and read
+a pasted code (handed over once) or a cancel from `GET /v1/worker/sign-ins/:id`.
+
+## Signing in on this machine
+
+`sidefleet up` starts the control plane, a worker and (unless `DATABASE_URL` is set) its own
+Postgres in Docker, and opens the page signed in; `sidefleet open` opens it signed in again for
+whatever `up` or `serve` runs on this machine; `sidefleet key` prints the developer key for
+scripts and this API. `up` and `open` sign the page in with a one-time link. The link puts a
+random token in the URL fragment (`/#/signin/<token>`), which browsers never send to the server or
+write to its logs. The page swaps it for the developer key, once:
+
+| Method | Path | |
+|---|---|---|
+| `POST` | `/v1/auth/links` | developer key only (not a session or API token): `201 {token, path, expires_at}`. The token is good for one swap within 60 seconds; only its SHA-256 is stored |
+| `POST` | `/v1/auth/links/redeem` `{token}` | public: `{key}`, the developer key, the first time; `401` for an unknown, used or expired token |
+
 ## Worker endpoints
+
+Each checkout in a worker's `capabilities.repos` may carry `last_commit_at`, when it last had a
+commit (read from its reflog); the first-task screen picks repos worked on in the last 30 days.
+
 
 Bearer one of `SIDEFLEET_WORKER_TOKENS` (comma-separated, one per machine if you want to revoke
 individually; compared as SHA-256 digests in constant time and never logged), acting in the

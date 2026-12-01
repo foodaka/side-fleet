@@ -166,6 +166,38 @@ final class TurnTests: XCTestCase {
         XCTAssertEqual(after.outcome, "Not answered: the run ended")
     }
 
+    /// Holds, blocks and watch notes from the org's policies, and what an older control plane sends.
+    func testPolicyEventsInTheThread() throws {
+        var t = Turn(run: try run(["status": "running"]))
+        t.apply(ev(0, "approval_requested", ["id": "h", "kind": "policy", "tool_name": "Bash", "input": ["command": "psql $PROD_DB"], "summary": "psql",
+                                             "policy": ["id": "p1", "name": "Production data access"], "digest": "sha256:ab", "guidance": "Ask first.", "command": "psql $PROD_DB"]))
+        guard case .approval(let hold)? = t.items.last else { return XCTFail() }
+        XCTAssertTrue(hold.isPolicyHold)
+        XCTAssertEqual(hold.policyID, "p1")
+        XCTAssertEqual(hold.policyName, "Production data access")
+        XCTAssertEqual(hold.digest, "sha256:ab")
+        XCTAssertEqual(hold.guidance, "Ask first.")
+        t.apply(ev(1, "policy_denied", ["tool_name": "Bash", "tool_use_id": "tu", "command": "git push origin main", "policy": ["id": "p2", "name": "Push to protected branches"],
+                                        "reason": "Blocked.", "guidance": "Open a pull request instead."]))
+        t.apply(ev(2, "policy_noted", ["would": "require_approval", "tool_name": "mcp__linear__create_issue", "command": "linear.create_issue", "policy": ["id": "p3", "name": "MCP tools"]]))
+        t.apply(ev(3, "policy_noted", ["would": "deny", "tool_name": "Bash", "command": "rm -rf /", "reason": "No policy allows this."]))
+        let notices = t.groups.compactMap { if case .policy(let p) = $0 { p } else { nil } }
+        XCTAssertEqual(notices.count, 3)
+        XCTAssertEqual(notices[0].headline, "Blocked by the Push to protected branches rule")
+        XCTAssertEqual(notices[0].advice, "Open a pull request instead.")
+        XCTAssertEqual(notices[1].headline, "Noted: Balanced would ask you first (the MCP tools rule)")
+        XCTAssertEqual(notices[2].headline, "Noted: Balanced would block this (Sidefleet's policies)")
+        XCTAssertEqual(notices[2].advice, "No policy allows this.", "the reason stands in for missing guidance")
+
+        // "Ask me" approvals from before policies existed have none of it.
+        t.apply(ev(4, "approval_requested", ["id": "a", "tool_name": "Bash", "input": ["command": "ls"]]))
+        guard case .approval(let ask)? = t.items.last else { return XCTFail() }
+        XCTAssertFalse(ask.isPolicyHold)
+        XCTAssertNil(ask.policyName)
+        XCTAssertNil(EnforcementMode.off.summary)
+        XCTAssertEqual(EnforcementMode.strict.chip, "Strict")
+    }
+
     func testApprovalWording() throws {
         func item(_ name: String, _ input: JSONValue = .object([:])) -> ApprovalItem {
             ApprovalItem(key: "k", id: "i", runID: "r", name: name, summary: "", input: input, status: "pending", at: Date())
@@ -424,5 +456,16 @@ final class SVGPathTests: XCTestCase {
         }
         XCTAssertEqual(BrandPaths.strands.count, 6)
         XCTAssertEqual(SVGPath.parse(BrandPaths.strands[0].path).first, .move(6, 16))
+    }
+}
+
+final class PluralTests: XCTestCase {
+    func testCountsReadInSingularAndPlural() {
+        XCTAssertEqual(Format.plural(1, "repo"), "1 repo")
+        XCTAssertEqual(Format.plural(0, "repo"), "0 repos")
+        XCTAssertEqual(Format.plural(2, "heartbeat"), "2 heartbeats")
+        XCTAssertEqual(Format.plural(1, "task slot"), "1 task slot")
+        XCTAssertEqual(Format.noun(1, "heartbeat"), "heartbeat")
+        XCTAssertEqual(Format.plural(3, "policy", "policies"), "3 policies")
     }
 }

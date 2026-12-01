@@ -69,6 +69,14 @@ public final class FleetStore {
     public private(set) var recentEvents: [FleetEvent] = []
     public private(set) var eventCounter = 0
     public private(set) var updatesCleared: String
+    /// The org's enforcement mode, as the control plane last said; nil until it has (or when it's too old to say).
+    public private(set) var control: ControlMode?
+    /// Agents suspended on a machine: they take no new tasks there, whatever the mode.
+    public private(set) var suspendedAgents: [ControlAgent] = []
+    /// What the policies saw while only watching (watch mode only).
+    public private(set) var insight: ControlInsight?
+    /// Bumped when "Keep watching" hides the insight card, so views re-read it.
+    public private(set) var insightTick = 0
 
     public let api: API
     public let toasts: ToastCenter
@@ -76,7 +84,7 @@ public final class FleetStore {
     public let projects: ProjectsStore
     /// After each refresh that worked: the app keeps its badge, read marks and notifications up to date from here.
     @ObservationIgnored public var onRefreshed: (@MainActor () -> Void)?
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored public let defaults: UserDefaults
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var active = true
     @ObservationIgnored private var membersFor = ""
@@ -88,6 +96,7 @@ public final class FleetStore {
 
     private static let orgKey = "sidefleet_org"
     private static let clearedKey = "sf.updatesCleared"
+    private static let insightKey = "sf.insightDismissed."
 
     public init(api: API, toasts: ToastCenter, defaults: UserDefaults = .standard) {
         self.api = api
@@ -113,8 +122,47 @@ public final class FleetStore {
     /// The org the app acts in.
     public var org: Org? { me?.orgs.first { $0.id == orgID } ?? me?.orgs.first }
     public var isOwner: Bool { org?.role == "owner" }
+
+    /// The suspended agent of this kind on that machine, if any.
+    public func suspendedAgent(on workerID: String?, kind: AgentID) -> ControlAgent? {
+        guard let workerID else { return nil }
+        return suspendedAgents.first { $0.workerID == workerID && $0.kind == kind.rawValue }
+    }
+
+    /// Reactivate a suspended agent from a task that waits for it (org owners only).
+    public func reactivate(agentID: String, name: String) async {
+        do {
+            try await api.reactivateAgent(agentID)
+            toasts.show("\(name) is active again")
+            await refresh(retry: false)
+        } catch {
+            toasts.error("Could not reactivate", error)
+        }
+    }
     public var running: Int { runs.filter { $0.threadStatus == .running }.count }
     public var waitingApprovals: Int { runs.filter { $0.isLive }.reduce(0) { $0 + $1.pendingApprovals } }
+    /// How hard the org's policies bite: off when the control plane doesn't say.
+    public var enforcement: EnforcementMode { control?.mode ?? .off }
+    /// "How careful should agents be?", once, before the first task.
+    public var showsSafetyStep: Bool {
+        Onboarding.showsSafetyStep(control: control, isOwner: isOwner, machineOnline: !myOnline.isEmpty, hasTasks: !runs.isEmpty)
+    }
+    /// Repos on your machines with a commit in the last 30 days, the most recent first.
+    public var recentRepos: [String] { Onboarding.recentRepos(myOnline, now: now) }
+    /// "What your policies saw" on Overview: watching, a command flagged (or a few checked), and not put away.
+    public var showsInsight: Bool {
+        guard insightWanted, let insight, insight.worthShowing else { return false }
+        return true
+    }
+    /// Watching, with nothing to show yet: Overview says when the card will appear.
+    public var insightPending: Bool {
+        guard insightWanted, let insight else { return false }
+        return !insight.worthShowing
+    }
+    private var insightWanted: Bool {
+        _ = insightTick
+        return enforcement == .watch && !defaults.bool(forKey: Self.insightKey + (org?.id ?? orgID))
+    }
 
     /// A machine is updated by its owner; org owners only step in for one nobody owns.
     public func canUpdate(_ w: Worker) -> Bool { w.mine || (w.owner == nil && isOwner) }
@@ -211,6 +259,10 @@ public final class FleetStore {
             now = Date()
             ingest(w, r)
             if setup == nil { setup = try? await api.setup() }
+            // An older control plane has no modes, which is the same as off.
+            control = try? await api.controlMode()
+            suspendedAgents = control == nil ? [] : ((try? await api.controlAgents()) ?? []).filter { $0.suspension != nil }
+            insight = control?.mode == .watch ? try? await api.controlInsight() : nil
             await loadMembers()
             conn = .ok
             loaded = true
@@ -262,6 +314,30 @@ public final class FleetStore {
         primed = true
         recentEvents = events
         if !events.isEmpty { eventCounter += events.count }
+    }
+
+    // MARK: Control plane
+
+    /// Org owners: pick how hard the policies bite. `quiet`: no toast (the safety step moves on by itself,
+    /// and a first pick has no hand-edited policies to report).
+    public func setEnforcement(_ mode: EnforcementMode, quiet: Bool = false) async {
+        do {
+            let answer = try await api.setControlMode(mode)
+            control = answer
+            insight = mode == .watch ? try? await api.controlInsight() : nil
+            let kept = answer.skipped.map(\.name)
+            if !quiet {
+                toasts.show("Safety: \(mode.title)", detail: kept.isEmpty ? nil : "Left as you edited them: \(kept.joined(separator: ", "))")
+            }
+        } catch {
+            toasts.error("Could not change the safety level", error)
+        }
+    }
+
+    /// "Keep watching": put the insight card away for this org.
+    public func dismissInsight() {
+        defaults.set(true, forKey: Self.insightKey + (org?.id ?? orgID))
+        insightTick += 1
     }
 
     // MARK: Lists

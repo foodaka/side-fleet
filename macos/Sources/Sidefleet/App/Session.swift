@@ -16,6 +16,9 @@ enum Route: Hashable {
     /// An invite link, opened in the app.
     case join(String)
     case thread(String)
+    /// The control plane's pages: the dashboard (or, while it's off, what it does), agents,
+    /// activity, approvals, policies and the audit log.
+    case control(ControlPage)
 }
 
 /// Everything for one signed-in control plane.
@@ -44,11 +47,17 @@ final class Stores {
     /// The New project sheet's form, kept while it's shut so a clone in flight isn't lost.
     let newProject: NewProjectModel
     var addMachineOpen = false
+    /// The screenshot tour's look at the first run in an org that has already done it.
+    var onboardingPreview: OnboardingPreview?
     /// The same for the sheets the org switcher and the Settings menu open.
     var machinesOpen = false
     var renameOrgOpen = false
     var newOrgOpen = false
     var feedbackOpen = false
+    /// The agent whose Suspend sheet is open.
+    var suspendAgent: String?
+    /// A machine's signed-out agent being signed in (its sheet is open).
+    var signInTarget: SignInTarget?
     /// Signing out ends the session this belongs to, so the session does it.
     @ObservationIgnored var onSignOut: (@MainActor () -> Void)?
     /// A thread whose screen should open its fork sheet (asked from the sidebar).
@@ -72,6 +81,7 @@ final class Stores {
         pullRequests = PullRequestsStore(api: api)
         team = TeamStore(fleet: fleet)
         chatApps = ChatAppsStore(fleet: fleet)
+        control = ControlStore(fleet: fleet)
         self.controlURL = controlURL
         self.isDemo = isDemo
     }
@@ -114,6 +124,9 @@ final class Stores {
     private func inboxChanged(_ items: [InboxItem]) {
         lookedAtThread()
         updateBadge()
+        // Something started or stopped waiting (an approval asked for or decided): the sidebar's
+        // "Waiting on you" and the Approvals badge follow now, not on the next poll.
+        Task { await fleet.refresh() }
         post(planner.inboxChanged(items, visible: visibleThreadID))
     }
 
@@ -128,7 +141,8 @@ final class Stores {
     private func lookedAtThread() {
         guard let id = visibleThreadID else { return }
         if let r = fleet.runs.first(where: { $0.id == id }) { seen.mark(r) }
-        if inbox.item(for: id) != nil { Task { await inbox.dismiss(id) } }
+        // One holding a command for approval stays in the inbox until someone answers it.
+        if let item = inbox.item(for: id), !item.isHeld { Task { await inbox.dismiss(id) } }
     }
 
     private func updateBadge() {
@@ -157,6 +171,7 @@ final class Stores {
         pullRequests.reset()
         team.reset()
         chatApps.reset()
+        control.reset()
         fleet.switchOrg(id)
         inbox.connect()
     }
@@ -168,6 +183,8 @@ final class Stores {
     let pullRequests: PullRequestsStore
     let team: TeamStore
     let chatApps: ChatAppsStore
+    /// The control plane's pages.
+    let control: ControlStore
 }
 
 /// Signed in or out, and to where.
@@ -220,4 +237,9 @@ final class AppSession {
         stores = nil
         Keychain.clear()
     }
+}
+
+/// A first-run screen to show whatever the org's state (the screenshot tour).
+enum OnboardingPreview {
+    case safety, firstTask
 }

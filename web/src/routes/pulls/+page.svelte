@@ -16,7 +16,7 @@
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 	import { api } from '#lib/sf/api';
 	import { fleet } from '#lib/sf/state.svelte';
-	import { rel } from '#lib/sf/format';
+	import { rel, plural } from '#lib/sf/format';
 	import type { AuthoredPr, PullRequestsPage } from '#lib/sf/types';
 	import PrIcon from '#lib/sf/ui/PrIcon.svelte';
 	import { cn } from '#lib/utils';
@@ -118,8 +118,8 @@
 
 	function checksTitle(c: NonNullable<AuthoredPr['checks']>) {
 		const total = c.passed + c.failed + c.pending;
-		if (c.failed) return `${c.failed} of ${total} checks failed${c.failing?.length ? ': ' + c.failing.map((f) => f.name).join(', ') : ''}`;
-		if (c.pending) return `${c.pending} of ${total} checks still running`;
+		if (c.failed) return `${c.failed} of ${plural(total, 'check')} failed${c.failing?.length ? ': ' + c.failing.map((f) => f.name).join(', ') : ''}`;
+		if (c.pending) return `${c.pending} of ${plural(total, 'check')} still running`;
 		return total === 1 ? 'The check passed' : `All ${total} checks passed`;
 	}
 	const num = (n?: number) => (n ?? 0).toLocaleString();

@@ -63,9 +63,16 @@ private actor DemoWorld {
     private var booted = false
     /// Worktree cleanup, by machine: what's left on disk, the latest preview and the latest cleanup.
     private var team = DemoTeam(now: Date())
+    /// Agents, activity, approvals, policies and the audit log.
+    private var control = DemoControl(now: Date())
     private var worktrees: [String: [JSONValue]] = [:]
     private var previews: [String: JSONValue] = [:]
     private var cleanups: [String: JSONValue] = [:]
+    /// Sign-ins asked for, by id: the machine, the agent, when, and whether a code came.
+    private var signIns: [String: (worker: String, machine: String, agent: String, started: Date, coded: Date?)] = [:]
+    /// The org's enforcement mode, and when the safety step picked it.
+    private var mode = "balanced"
+    private var modeChosenAt = Date().addingTimeInterval(-3 * 86_400)
 
     /// The totals of a machine's last cleanup, as everyone polling the list sees them.
     private func withCleanup(_ w: JSONValue) -> JSONValue {
@@ -134,6 +141,10 @@ private actor DemoWorld {
         }
         team.tick(now: now)
         if let data = try team.handle(method, seg, query: query, body: body, now: now) { return data }
+        if let data = try control.handle(method, seg, query: query, body: body, now: now, mode: mode) {
+            if method == "POST", seg.count == 4, seg[1] == "agents", seg[3] == "reactivate" { startUnblocked() }
+            return data
+        }
 
         switch (method, seg.count > 1 ? seg[1] : "") {
         case ("GET", "me") where seg.count == 2:
@@ -168,6 +179,25 @@ private actor DemoWorld {
             return Data()
         case ("POST", "workers") where seg.last == "new-repos" && seg.count == 4:
             return try encode(makeNewRepo(worker: seg[2].removingPercentEncoding ?? seg[2], body: body))
+        case ("POST", "workers") where seg.last == "sign-in" && seg.count == 4:
+            let worker = seg[2].removingPercentEncoding ?? seg[2]
+            let agent = body?["agent"]?.string ?? "claude"
+            guard let w = workers.first(where: { $0["id"]?.string == worker }) else { throw APIError.status(404, "machine not found") }
+            if agent == "opencode" { throw APIError.status(400, "opencode can't be signed in from the page; run `opencode auth login` on the machine") }
+            nextID += 1
+            let id = "signin-\(nextID)"
+            signIns[id] = (worker, w["display_name"]?.string ?? worker, agent, now, nil)
+            return try encode(signInJSON(id, now: now))
+        case ("GET", "sign-ins") where seg.count == 3:
+            guard signIns[seg[2]] != nil else { throw APIError.status(404, "sign-in not found") }
+            return try encode(signInJSON(seg[2], now: now))
+        case ("POST", "sign-ins") where seg.count == 4 && seg[3] == "code":
+            guard signIns[seg[2]] != nil else { throw APIError.status(404, "sign-in not found") }
+            signIns[seg[2]]?.coded = now
+            return try encode(signInJSON(seg[2], now: now))
+        case ("POST", "sign-ins") where seg.count == 4 && seg[3] == "cancel":
+            signIns[seg[2]] = nil
+            return Data()
         case ("GET", "new-repos") where seg.count == 3:
             guard let s = newRepos[seg[2]] else { throw APIError.status(404, "no such request") }
             return try encode(s)
@@ -218,6 +248,28 @@ private actor DemoWorld {
             return try encode(DemoData.pullRequests(now: now))
         case ("POST", "pull-requests"):
             return try encode(["asked": true])
+        case ("GET", "control") where seg.last == "mode":
+            return try encode(controlMode(skipped: []))
+        case ("PUT", "control") where seg.last == "mode":
+            guard let m = body?["mode"]?.string, ["off", "watch", "balanced", "strict"].contains(m) else {
+                throw APIError.status(400, "mode must be off, watch, balanced or strict")
+            }
+            mode = m
+            modeChosenAt = now
+            return try encode(controlMode(skipped: [["id": "pol-shell", "name": "Shell in worktree"]]))
+        case ("GET", "control") where seg.last == "insight":
+            return try encode(DemoData.insight(mode: mode, since: modeChosenAt))
+        case ("POST", "approvals") where seg.count == 4 && seg[3] == "always":
+            guard let runID = runs.values.first(where: { r in r.events.contains { $0.kind == "approval_requested" && $0.payload["id"]?.string == seg[2] } })?.id else {
+                throw APIError.status(404, "approval not found")
+            }
+            let scope = body?["scope"]?.string == "agent" ? "agent" : "repo"
+            let decision: JSONValue = ["id": .string(seg[2]), "status": "approved", "decided_by": "you", "message": .null, "tool_name": "Bash"]
+            append(runID, "approval_decided", decision, now: now)
+            runs[runID]?.waitingOnApproval = false
+            play(runID, script: DemoData.afterApproval(run: runID, approved: true))
+            let name = scope == "repo" ? "Always allow in github.com/acme/storefront" : "Always allow for Claude Code on mac-mini"
+            return try encode(["approval": decision, "policy": ["id": .string("pol-always-\(nextID)"), "name": .string(name)]])
         case ("GET", "runs") where seg.count == 2:
             return try encode(.array(summaries(archived: query.contains("archived=true"), now: now)))
         case ("POST", "runs") where seg.count == 2:
@@ -227,6 +279,50 @@ private actor DemoWorld {
         default:
             throw APIError.status(404, "Not in the demo")
         }
+    }
+
+    /// A sign-in as a machine would relay it: the link after a moment, then the code prompt; a
+    /// moment after the code, signed in again, and the task that waited for it starts.
+    private func signInJSON(_ id: String, now: Date) -> JSONValue {
+        guard let s = signIns[id] else { return .null }
+        let since = now.timeIntervalSince(s.started) * speed
+        var state = since < 0.8 ? "starting" : since < 1.6 ? "link" : "needs_code"
+        if let coded = s.coded { state = now.timeIntervalSince(coded) * speed < 1 ? "working" : "done" }
+        var resumed = 0
+        if state == "done" { resumed = signedIn(worker: s.worker, agent: s.agent, now: now) }
+        let live = state == "link" || state == "needs_code"
+        return [
+            "id": .string(id), "agent": .string(s.agent), "machine": .string(s.machine), "worker_id": .string(s.worker), "state": .string(state),
+            "link": live ? "https://claude.ai/oauth/authorize?client=sidefleet-demo" : .null, "user_code": .null, "message": .null,
+            "resumed": .number(Double(resumed)), "manual": s.agent == "codex" ? "codex login" : "claude auth login",
+        ]
+    }
+
+    /// Clear the machine's mark, start what waited for it, and say how many.
+    private var resumedBySignIn: [String: Int] = [:]
+    private func signedIn(worker: String, agent: String, now: Date) -> Int {
+        let key = worker + "/" + agent
+        if let n = resumedBySignIn[key] { return n }
+        workers = workers.map { w in
+            guard w["id"]?.string == worker, case .object(var o) = w, case .object(var caps)? = o["capabilities"] else { return w }
+            caps["signed_out"] = .array((caps["signed_out"]?.array ?? []).filter { $0["agent"]?.string != agent })
+            o["capabilities"] = .object(caps)
+            return .object(o)
+        }
+        let waiting = runs.values.filter { r in
+            r.json["status"]?.string == "queued" && (r.json["agent"]?.string ?? "claude") == agent
+                && r.events.last.map { $0.kind == "status" && $0.payload["reason"]?.string == "signed out" } == true
+        }.map(\.id)
+        for id in waiting {
+            runs[id]?.json["status"] = "running"
+            runs[id]?.json["worker_id"] = .string(worker)
+            runs[id]?.json["started_at"] = .string(Timestamp.format(now))
+            append(id, "status", ["status": "running", "worker_id": .string(worker)], now: now)
+        }
+        inbox.removeAll { item in waiting.contains(item["id"]?.string ?? "") }
+        broadcastInbox()
+        resumedBySignIn[key] = waiting.count
+        return waiting.count
     }
 
     private func handleRun(_ method: String, id: String, rest: [String], body: JSONValue?, now: Date) throws -> Data {
@@ -325,7 +421,7 @@ private actor DemoWorld {
             let decision: JSONValue = ["id": .string(approvalID), "status": approve ? "approved" : "denied", "decided_by": "you", "message": .null, "tool_name": "Bash"]
             append(id, "approval_decided", decision, now: now)
             runs[id]?.waitingOnApproval = false
-            play(id, script: DemoData.afterApproval(approved: approve))
+            play(id, script: DemoData.afterApproval(run: id, approved: approve))
             return try encode(decision)
         default:
             throw APIError.status(404, "Not in the demo")
@@ -333,6 +429,11 @@ private actor DemoWorld {
     }
 
     private var pendingAfter: [String: [String]] = [:]
+
+    private func controlMode(skipped: [JSONValue]) -> JSONValue {
+        ["mode": .string(mode), "chosen": true, "chosen_at": .string(Timestamp.format(modeChosenAt)), "edited": .array([]),
+         "decisions": 412, "pending_approvals": .number(Double(runs.values.filter(\.waitingOnApproval).count)), "skipped": .array(skipped)]
+    }
 
     // MARK: Building runs
 
@@ -394,8 +495,35 @@ private actor DemoWorld {
         let run = DemoRun(json: json)
         runs[run.id] = run
         threads.insert([run.id], at: 0)
-        if json["start_at"]?.string == nil { play(run.id, script: DemoData.followUpScript(machine: worker)) }
+        // A task for an agent suspended on its machine waits, as it does on the control plane.
+        if json["start_at"]?.string == nil, control.suspended(worker: worker, kind: json["agent"]?.string ?? "claude") == nil {
+            play(run.id, script: DemoData.followUpScript(machine: worker))
+        }
         return run.id
+    }
+
+    /// Why a queued message can't start: its agent is suspended on the machine it would run on.
+    private func blocked(_ run: DemoRun) -> JSONValue? {
+        guard run.json["status"]?.string == "queued", run.json["start_at"]?.string == nil else { return nil }
+        let worker = run.json["pinned_worker_id"]?.string ?? "mac-mini"
+        guard let a = control.suspended(worker: worker, kind: run.json["agent"]?.string ?? "claude") else { return nil }
+        return [
+            "reason": "agent_suspended", "agent_id": a["id"] ?? .null, "agent": a["kind"] ?? "claude", "agent_name": a["name"] ?? .null,
+            "machine": workers.first { $0["id"]?.string == worker }?["display_name"] ?? .string(worker), "worker_id": .string(worker), "by": a["suspension"]?["by"] ?? .null,
+            "why": a["suspension"]?["reason"] ?? .null, "at": a["suspension"]?["at"] ?? .null,
+        ]
+    }
+
+    /// After a reactivation: the tasks that waited for the agent start.
+    private func startUnblocked() {
+        for t in threads {
+            guard let id = t.first, let run = runs[id], t.count == 1, run.json["status"]?.string == "queued", run.json["start_at"]?.string == nil,
+                  scripted[id] == nil else { continue }
+            let worker = run.json["pinned_worker_id"]?.string ?? "mac-mini"
+            if control.suspended(worker: worker, kind: run.json["agent"]?.string ?? "claude") == nil {
+                play(id, script: DemoData.followUpScript(machine: worker))
+            }
+        }
     }
 
     private func summaries(archived: Bool, now: Date) -> [JSONValue] {
@@ -420,6 +548,7 @@ private actor DemoWorld {
             json["latest_model"] = latest.json["model"] ?? ""
             json["latest_effort"] = latest.json["effort"] ?? .null
             json["latest_worker_id"] = latest.json["worker_id"] ?? .null
+            if let b = blocked(latest) { json["blocked"] = b }
             // A list row reports the running message's machine.
             json["worker_id"] = latest.json["worker_id"] ?? .null
             if latest.json["status"]?.string == "running" { json["started_at"] = latest.json["started_at"] ?? .null }
@@ -520,8 +649,21 @@ private actor DemoWorld {
     }
 
     private func inboxFrame() -> SSEFrame {
-        let data = (try? JSONEncoder().encode(JSONValue.object(["items": .array(inbox)]))).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let data = (try? JSONEncoder().encode(JSONValue.object(["items": .array(inboxItems())]))).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         return SSEFrame(event: "inbox", data: data)
+    }
+
+    /// As the control plane lists it: a task holding a command for approval comes first and stays
+    /// until the command is answered, whatever was dismissed; then the rest.
+    private func inboxItems() -> [JSONValue] {
+        let held: [JSONValue] = threads.compactMap { t in
+            guard let rootID = t.first, let root = runs[rootID], t.contains(where: { runs[$0]?.waitingOnApproval == true }) else { return nil }
+            let at = t.compactMap { runs[$0]?.events.last { $0.kind == "approval_requested" }?.at }.max() ?? Date()
+            return ["id": .string(rootID), "run_id": .string(t.last ?? rootID), "title": root.json["task"] ?? "", "repo": root.json["repo"] ?? "",
+                    "agent": root.json["agent"] ?? "claude", "reason": "approval_needed", "label": "Needs your approval", "since": .string(Timestamp.format(at))]
+        }
+        let ids = Set(held.compactMap { $0["id"]?.string })
+        return held + inbox.filter { !ids.contains($0["id"]?.string ?? "") }
     }
 
     private func broadcastInbox() {
@@ -548,8 +690,10 @@ private actor DemoWorld {
         if kind == "agent_init", let s = payload["session_id"] { runs[id]!.json["session_id"] = s }
         if kind == "result", let s = payload["session_id"] { runs[id]!.json["session_id"] = s }
         if kind == "approval_requested" { runs[id]!.waitingOnApproval = true }
+        if kind == "approval_decided" { runs[id]!.waitingOnApproval = false }
         let f = frame(id, seq, kind, payload, now)
         subscribers[id]?.values.forEach { $0.yield(f) }
+        if kind == "approval_requested" || kind == "approval_decided" { broadcastInbox() }
         if kind == "status", let s = payload["status"]?.string, !["running", "queued"].contains(s) { finishRun(id, status: s, now: now) }
     }
 

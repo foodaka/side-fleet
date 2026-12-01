@@ -385,7 +385,33 @@ pub const HOME_SCAN_DEPTH: usize = 3;
 pub fn repo_info(root: &Path, dir: &Path) -> RepoInfo {
     let name = if dir == root { ".".to_string() } else { dir.strip_prefix(root).unwrap_or(dir).to_string_lossy().to_string() };
     let id = origin_url(dir).and_then(|u| identity_for(&u)).unwrap_or_else(|| name.clone());
-    RepoInfo { name, path: dir.to_string_lossy().to_string(), id, commands: crate::commands::project_commands(dir) }
+    RepoInfo { name, path: dir.to_string_lossy().to_string(), id, commands: crate::commands::project_commands(dir), last_commit_at: last_commit_at(dir) }
+}
+
+/// When `dir`'s checkout last had a commit, read from the tail of its HEAD reflog: cheap
+/// enough for every heartbeat's rescan. Checkouts whose `.git` is a file (worktrees,
+/// submodules) and empty reflogs give None.
+pub fn last_commit_at(dir: &Path) -> Option<chrono::DateTime<chrono::Utc>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(dir.join(".git").join("logs").join("HEAD")).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(64 * 1024);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = String::new();
+    f.take(64 * 1024).read_to_string(&mut tail).ok()?;
+    last_commit_in_reflog(&tail)
+}
+
+/// The newest entry made by a commit in reflog text: `<old> <new> Name <email> <secs> <tz>\t<message>`.
+pub fn last_commit_in_reflog(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    text.lines().rev().find_map(|line| {
+        let (head, message) = line.split_once('\t')?;
+        if !message.starts_with("commit") {
+            return None;
+        }
+        let secs: i64 = head.split_whitespace().rev().nth(1)?.parse().ok()?;
+        chrono::DateTime::from_timestamp(secs, 0)
+    })
 }
 
 pub fn scan_repos(root: &Path, max_depth: usize) -> Vec<RepoInfo> {
@@ -468,6 +494,8 @@ pub async fn detect_all(opts: &DetectOptions) -> Capabilities {
         can_hand_off_files: true,
         can_manage_prs: true,
         new_repos_root: Some(opts.repos_root.to_string_lossy().to_string()),
+        signed_out: vec![],
+        can_sign_in: true,
         agents: Agents { claude, codex, opencode, ollama },
         repos: scan_repos(&opts.repos_root, opts.scan_depth),
         hostname: gethostname::gethostname().to_string_lossy().to_string(),
@@ -573,6 +601,16 @@ mod tests {
         assert_eq!(version_from("codex-cli 0.42.0"), "0.42.0");
         assert_eq!(version_from("ollama version is 0.5.7"), "0.5.7");
         assert_eq!(version_from("1.19.3"), "1.19.3");
+    }
+
+    #[test]
+    fn reads_the_last_commit_from_the_reflog() {
+        let log = "0000 aaaa Ann <a@x> 1700000000 +0000\tcommit (initial): first\n\
+                   aaaa bbbb Ann <a@x> 1700000500 +0100\tcommit: second\n\
+                   bbbb bbbb Ann <a@x> 1700009999 +0000\tcheckout: moving from main to topic\n";
+        assert_eq!(last_commit_in_reflog(log).map(|t| t.timestamp()), Some(1700000500));
+        assert_eq!(last_commit_in_reflog("aaaa bbbb Ann <a@x> 1 +0000\tcheckout: x\n"), None);
+        assert_eq!(last_commit_in_reflog(""), None);
     }
 
     #[test]

@@ -21,6 +21,7 @@ use crate::client::{Backoff, Claimed, ClientError, ControlClient, Rejected};
 use crate::diff;
 use crate::handoff;
 use crate::setup;
+use crate::signin;
 use crate::snapshot;
 use crate::detect::{self, DetectOptions};
 
@@ -141,6 +142,16 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
     tracing::info!(worker = %cfg.worker_id, repos_root = %cfg.repos_root.display(), "detecting capabilities");
     let mut caps = detect::detect_all(&detect_opts).await;
     caps.slots = Some(Slots { parallel: cfg.parallel.max(1), active: 0 });
+    caps.can_sign_in = true;
+    // An agent whose start-up sign-in check failed on an expired sign-in takes no tasks.
+    if let Some(c) = &caps.agents.claude {
+        if let Some(msg) = c.sign_in_error.as_deref().and_then(|e| sidefleet_core::auth_failure(Agent::Claude, e)) {
+            signin::mark(&mut caps, Agent::Claude, &msg);
+        }
+    }
+    if caps.agents.codex.as_ref().is_some_and(|c| c.signed_in == Some(false)) {
+        signin::mark(&mut caps, Agent::Codex, "Not logged in");
+    }
     caps.version = cfg.version.clone();
     log_caps(&caps);
     let caps = Arc::new(Mutex::new(caps));
@@ -149,6 +160,8 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
     // control plane can fail runs we no longer execute; also keeps in-place runs one per repo.
     let active: ActiveRuns = Arc::new(Mutex::new(HashMap::new()));
     let running: RunningMap = Arc::default();
+    // Wakes a claim held while every agent was signed out, when a recheck finds one signed in.
+    let signed_in_again = Arc::new(tokio::sync::Notify::new());
 
     register_with_backoff(&client, &cfg, &caps, &active).await;
     // What the control plane takes, before the first run posts anything (the heartbeat
@@ -171,16 +184,26 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
         let active_count = active_count.clone();
         let active = active.clone();
         let running = running.clone();
+        let signed_in_again = signed_in_again.clone();
         // A worktree cleanup in progress, and its report until the control plane has it.
         let cleaning = Arc::new(AtomicBool::new(false));
         let cleaned = Arc::new(Mutex::new(None));
         tokio::spawn(async move {
             let mut agents_checked = Instant::now();
+            let mut sign_ins_checked = Instant::now();
             // Claude Code's commands as the control plane has them (register sent them): a long
             // list that changes rarely, so heartbeats leave it out until it does.
             let mut sent_commands = claude_commands(&*caps.lock().await);
             loop {
                 tokio::time::sleep(interval).await;
+                // A signed-out agent: ask its CLI, cheaply, whether it is signed in again.
+                if sign_ins_checked.elapsed() >= signin::recheck_every() && !caps.lock().await.signed_out.is_empty() {
+                    sign_ins_checked = Instant::now();
+                    let bins = (detect_opts.claude_bin.as_str(), detect_opts.codex_bin.as_str(), detect_opts.opencode_bin.as_str());
+                    if signin::recheck(&caps, bins).await {
+                        signed_in_again.notify_waiters();
+                    }
+                }
                 // Agents installed after start-up show up without a restart.
                 if agents_checked.elapsed() >= AGENT_RECHECK {
                     agents_checked = Instant::now();
@@ -245,6 +268,9 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                         }
                         if !resp.new_repos.is_empty() {
                             make_new_repos(client.clone(), cfg2.repos_root.clone(), caps.clone(), resp.new_repos);
+                        }
+                        if !resp.sign_ins.is_empty() {
+                            start_sign_ins(&client, &cfg2, &caps, resp.sign_ins, &signed_in_again);
                         }
                         if let Some(request) = resp.worktree_cleanup.filter(|_| !cleaning.swap(true, Ordering::SeqCst)) {
                             let (dir, active, cleaned) = (cfg2.worktrees_dir.clone(), active.clone(), cleaned.clone());
@@ -319,10 +345,28 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
             v.dedup();
             v
         };
-        // Only ask for tasks of agents installed here.
-        let agents: Vec<String> = caps.lock().await.agents.runnable().iter().map(|a| a.as_str().to_string()).collect();
+        // Only ask for tasks of agents installed and signed in here.
+        let agents: Vec<String> = caps.lock().await.claimable().iter().map(|a| a.as_str().to_string()).collect();
         if agents.is_empty() {
             drop(permit);
+            // Every agent here is signed out: hold a claim for no repo anyway, so a sign-in
+            // asked for on the page starts at once, and the claim ends (and tasks resume) as
+            // soon as one is signed in again.
+            let signed_out: Vec<String> = caps.lock().await.signed_out.iter().map(|s| s.agent.as_str().to_string()).collect();
+            if !signed_out.is_empty() {
+                let slots = Slots { parallel: cfg.parallel.max(1), active: active_count.load(Ordering::Relaxed) };
+                let claimed = tokio::select! {
+                    c = client.claim(&[], &[], &signed_out, &slots, CLAIM_WAIT) => c,
+                    _ = signed_in_again.notified() => continue,
+                };
+                match claimed {
+                    Ok(Claimed::SignIns(jobs)) => start_sign_ins(&client, &cfg, &caps, jobs, &signed_in_again),
+                    Ok(Claimed::NewRepos(jobs)) => make_new_repos(client.clone(), cfg.repos_root.clone(), caps.clone(), jobs),
+                    Ok(_) => {}
+                    Err(_) => tokio::time::sleep(cfg.poll_interval.max(Duration::from_secs(10))).await,
+                }
+                continue;
+            }
             tokio::time::sleep(cfg.poll_interval.max(Duration::from_secs(10))).await;
             continue;
         }
@@ -346,6 +390,11 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 backoff.reset();
                 make_new_repos(client.clone(), cfg.repos_root.clone(), caps.clone(), jobs);
             }
+            Ok(Claimed::SignIns(jobs)) => {
+                drop(permit);
+                backoff.reset();
+                start_sign_ins(&client, &cfg, &caps, jobs, &signed_in_again);
+            }
             Ok(Claimed::Run(run)) => {
                 let run = *run;
                 backoff.reset();
@@ -358,11 +407,12 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 let client = client.clone();
                 let cfg = cfg.clone();
                 let stop = stop_tx.clone();
+                let caps = caps.clone();
                 // Held across the spawn, so a run that ends at once is removed after it is added.
                 let mut map = running.lock().unwrap_or_else(|e| e.into_inner());
                 let task = tokio::spawn(async move {
                     let _slot = slot;
-                    execute_run(&client, &cfg, run, repo_path, stop).await;
+                    execute_run(&client, &cfg, run, repo_path, stop, &caps).await;
                 });
                 map.insert(id, Running { stop: stop_tx, task: task.abort_handle(), ending: false });
             }
@@ -691,7 +741,7 @@ fn attachment_file_name(name: &str, n: usize, taken: &[PathBuf]) -> String {
 
 /// Execute one claimed run: forward events as they arrive, poll for stop, report the outcome.
 /// `stop_tx` stops the agent; the heartbeat sends on it for a run the control plane already ended.
-async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_path: Option<PathBuf>, stop_tx: watch::Sender<bool>) {
+async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_path: Option<PathBuf>, stop_tx: watch::Sender<bool>, caps: &Mutex<Capabilities>) {
     let run_id = run.id;
     tracing::info!(run_id = %run_id, repo = %run.repo, agent = %run.agent, model = %run.model, isolation = %run.isolation, "executing run");
     let claimed_at = std::time::Instant::now();
@@ -699,7 +749,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
     let Some(repo_dir) = repo_path else {
         let msg = format!("repo {} is no longer present under {}", run.repo, cfg.repos_root.display());
         let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
-        let _ = client.finish(run_id, RunStatus::Failed, Some(json!({"error": msg})), None).await;
+        let _ = client.finish(run_id, RunStatus::Failed, Some(json!({"error": msg})), None, None).await;
         return;
     };
 
@@ -713,7 +763,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, json!({"error": msg}))
             }
         };
-        report_finish(client, run_id, status, result, None).await;
+        report_finish(client, run_id, status, result, None, None).await;
         return;
     }
 
@@ -774,7 +824,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 let msg = format!("could not set up the forked worktree: {e:#}");
                 pre_events.push(NewEvent { kind: "error".into(), payload: json!({"message": msg}) });
                 let _ = client.post_events(run_id, pre_events).await;
-                report_finish(client, run_id, RunStatus::Failed, json!({"error": msg}), None).await;
+                report_finish(client, run_id, RunStatus::Failed, json!({"error": msg}), None, None).await;
                 return;
             }
             Err(e) => {
@@ -808,7 +858,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, json!({"error": msg}))
             }
         };
-        report_finish(client, run_id, status, result, None).await;
+        report_finish(client, run_id, status, result, None, None).await;
         return;
     }
 
@@ -821,7 +871,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, json!({"error": msg}))
             }
         };
-        report_finish(client, run_id, status, result, None).await;
+        report_finish(client, run_id, status, result, None, None).await;
         return;
     }
 
@@ -834,7 +884,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, json!({"error": msg}))
             }
         };
-        report_finish(client, run_id, status, result, None).await;
+        report_finish(client, run_id, status, result, None, None).await;
         return;
     }
 
@@ -851,7 +901,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, result)
             }
         };
-        report_finish(client, run_id, status, result, None).await;
+        report_finish(client, run_id, status, result, None, None).await;
         return;
     }
 
@@ -904,20 +954,46 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
     let permission_mode = run.permission_mode.clone().unwrap_or_else(|| cfg.permission_mode.clone());
     let stop_rx = stop_tx.subscribe();
 
-    // "Ask me": Claude Code's permission prompts come to us over a socket and go to the page.
+    // The org's enforcement mode, from the claim. A control plane that doesn't say (one
+    // from before the control plane) checks nothing: the same as `off`.
+    let enforcement = run.enforcement.as_deref().unwrap_or("off");
+    let checked = run.agent == Agent::Claude && matches!(enforcement, "watch" | "balanced" | "strict");
+    let watch_only = enforcement == "watch";
+
+    // Claude Code's tool calls come to us over a socket: each one from the policy hook (the
+    // org's policies, checked with the control plane) and, with "Ask me", its permission
+    // prompts, which go to the page.
     let mut bridge = None;
-    if run.agent == Agent::Claude && permission_mode == ASK_MODE {
-        match start_approvals(client, cfg, run_id, &stop_tx) {
+    if run.agent == Agent::Claude && cfg.approval_exe.is_some() && (checked || permission_mode == ASK_MODE) {
+        match start_approvals(client, cfg, run_id, &stop_tx, &cwd, !watch_only) {
             Ok(b) => bridge = Some(b),
             Err(e) => {
-                let msg = format!("could not set up \"Ask me\" ({e:#}); tool calls that need approval are refused, as with Read & edit files");
+                let what = if permission_mode == ASK_MODE { "\"Ask me\" or the policy check" } else { "the policy check" };
+                let msg = if checked && !watch_only {
+                    format!("could not set up {what} ({e:#}); only reads go ahead, other tool calls are refused")
+                } else {
+                    format!("could not set up {what} ({e:#}); tool calls that need approval are refused, as with Read & edit files")
+                };
                 tracing::warn!(run_id = %run_id, "{msg}");
                 let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
             }
         }
     }
     let approval = match (&bridge, &cfg.approval_exe) {
-        (Some(b), Some(exe)) => Some(ApprovalHook { exe: exe.clone(), socket: b.socket.clone(), timeout: cfg.approval_timeout }),
+        (Some(b), Some(exe)) if permission_mode == ASK_MODE => {
+            Some(ApprovalHook { exe: exe.clone(), socket: b.socket.clone(), timeout: cfg.approval_timeout, watch: false })
+        }
+        _ => None,
+    };
+    // Without a bridge the hook finds no worker on the socket: it fails closed when the org
+    // enforces, and lets everything through when it only watches.
+    let policy_hook = match (checked, &cfg.approval_exe) {
+        (true, Some(exe)) => Some(ApprovalHook {
+            exe: exe.clone(),
+            socket: bridge.as_ref().map_or_else(|| approval::socket_dir(run_id).join("a.sock"), |b| b.socket.clone()),
+            timeout: cfg.approval_timeout,
+            watch: watch_only,
+        }),
         _ => None,
     };
 
@@ -942,6 +1018,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         images,
         files,
         approval,
+        policy_hook,
     };
 
     let (event_tx, mut event_rx) = mpsc::channel::<NewEvent>(256);
@@ -1054,7 +1131,26 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         }
     }
 
-    report_finish(client, run_id, outcome.status, outcome.result, outcome.usage_limit).await;
+    // Its sign-in is gone: take no more tasks for it here, and give this one back.
+    if let Some(msg) = &outcome.signed_out {
+        signin::mark(&mut *caps.lock().await, run.agent, msg);
+    }
+    report_finish(client, run_id, outcome.status, outcome.result, outcome.usage_limit, outcome.signed_out).await;
+}
+
+/// Sign agents in, as the page asked. `signed_in` is told when one is, so a claim held
+/// while every agent was signed out ends and tasks resume at once.
+fn start_sign_ins(client: &ControlClient, cfg: &WorkerConfig, caps: &Arc<Mutex<Capabilities>>, jobs: Vec<sidefleet_core::SignInJob>, signed_in: &Arc<tokio::sync::Notify>) {
+    for job in jobs {
+        let bin = signin::bin_for(job.agent, &cfg.claude_bin, &cfg.codex_bin, &cfg.opencode_bin).to_string();
+        tracing::info!(agent = %job.agent, "signing in, as asked on the page");
+        let (client, caps, signed_in) = (client.clone(), caps.clone(), signed_in.clone());
+        tokio::spawn(async move {
+            if signin::run(client, job, bin, caps).await {
+                signed_in.notify_waiters();
+            }
+        });
+    }
 }
 
 /// How long snapshotting and diffing a finished turn may take before the run is
@@ -1242,12 +1338,20 @@ impl LiveText {
     }
 }
 
-fn start_approvals(client: &ControlClient, cfg: &WorkerConfig, run_id: Uuid, stop: &watch::Sender<bool>) -> Result<Bridge> {
+/// `enforcing`: the org enforces its policies, so a call that can't be checked is refused.
+fn start_approvals(client: &ControlClient, cfg: &WorkerConfig, run_id: Uuid, stop: &watch::Sender<bool>, workdir: &Path, enforcing: bool) -> Result<Bridge> {
     anyhow::ensure!(cfg.approval_exe.is_some(), "this worker does not know its own executable");
     let (client, timeout, stop) = (client.clone(), cfg.approval_timeout, stop.subscribe());
+    let workdir = workdir.to_string_lossy().to_string();
     let bridge = Bridge::start(approval::socket_dir(run_id), move |ask| {
-        let (client, stop) = (client.clone(), stop.clone());
-        async move { approval::ask_page(&client, run_id, &ask, timeout, stop).await }
+        let (client, stop, workdir) = (client.clone(), stop.clone(), workdir.clone());
+        async move {
+            if ask.kind.as_deref() == Some(approval::POLICY_KIND) {
+                approval::check_policy(&client, run_id, &ask, Some(&workdir), timeout, enforcing, stop).await
+            } else {
+                approval::ask_page(&client, run_id, &ask, timeout, stop).await
+            }
+        }
     })
     .context("listening for permission prompts")?;
     Ok(bridge)
@@ -1345,10 +1449,17 @@ async fn check_prs(client: ControlClient, dir: PathBuf, checks: Vec<PrCheck>) {
     }
 }
 
-async fn report_finish(client: &ControlClient, run_id: Uuid, status: RunStatus, result: serde_json::Value, usage_limit: Option<sidefleet_core::UsageLimit>) {
+async fn report_finish(
+    client: &ControlClient,
+    run_id: Uuid,
+    status: RunStatus,
+    result: serde_json::Value,
+    usage_limit: Option<sidefleet_core::UsageLimit>,
+    signed_out: Option<String>,
+) {
     let mut backoff = Backoff::new(Duration::from_secs(30));
     for attempt in 1..=10 {
-        match client.finish(run_id, status, Some(result.clone()), usage_limit.clone()).await {
+        match client.finish(run_id, status, Some(result.clone()), usage_limit.clone(), signed_out.clone()).await {
             Ok(r) => {
                 tracing::info!(run_id = %run_id, status = r.status.as_str(), "run finished");
                 return;
@@ -1449,7 +1560,7 @@ mod tests {
     }
 
     fn r(name: &str, id: &str) -> RepoInfo {
-        RepoInfo { name: name.into(), path: format!("/home/u/{name}"), id: id.into(), commands: vec![] }
+        RepoInfo { name: name.into(), path: format!("/home/u/{name}"), id: id.into(), commands: vec![], last_commit_at: None }
     }
 
     #[test]

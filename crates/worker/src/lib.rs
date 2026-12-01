@@ -16,6 +16,7 @@ pub mod new_repo;
 pub mod pr;
 pub mod pr_text;
 pub mod setup;
+pub mod signin;
 pub mod snapshot;
 pub mod updater;
 pub mod worker;

@@ -2236,6 +2236,7 @@ dependencies = [
  "clap",
  "dotenvy",
  "rand 0.8.8",
+ "reqwest",
  "serde_json",
  "sidefleet-core",
  "sidefleet-server",
@@ -2253,6 +2254,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "uuid",
 ]
 
@@ -2299,6 +2301,7 @@ dependencies = [
  "futures",
  "gethostname",
  "nix",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

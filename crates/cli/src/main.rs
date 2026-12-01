@@ -1,5 +1,8 @@
 //! `sidefleet`: one binary for both halves.
 //!
+//! * `sidefleet up`         the control plane and a worker on this machine, with its own database, signed in
+//! * `sidefleet open`       open the page signed in (a fresh one-time link)
+//! * `sidefleet key`        print the developer key
 //! * `sidefleet serve`      run the control plane (web page + API); needs Postgres
 //! * `sidefleet connect`    make this machine a worker: validate, save settings, install a service
 //! * `sidefleet run`        run the worker in the foreground (what the service runs)
@@ -17,6 +20,8 @@ use rand::RngCore;
 use sidefleet_server::{connect_and_migrate, AppState, Config};
 use sidefleet_worker::worker::{default_worker_id, WorkerConfig};
 use tracing_subscriber::EnvFilter;
+
+mod up;
 
 const DEFAULT_DB: &str = "postgres://sidefleet:sidefleet@localhost:5432/sidefleet";
 
@@ -55,6 +60,29 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Start Sidefleet on this machine and open the page, signed in: the control plane, a
+    /// worker, and its own database in Docker unless DATABASE_URL is set.
+    Up {
+        /// Address to listen on; a free port is picked when this one is taken.
+        #[arg(long, env = "SIDEFLEET_BIND", default_value = "0.0.0.0:7373")]
+        bind: String,
+        /// Folder with this machine's git checkouts (default: your home folder, scanned 3 levels deep).
+        #[arg(long, env = "SIDEFLEET_REPOS", default_value = "~")]
+        repos: String,
+        /// How many tasks may run at the same time on this machine.
+        #[arg(long, env = "SIDEFLEET_PARALLEL", default_value_t = 3)]
+        parallel: usize,
+        /// Don't open the browser.
+        #[arg(long)]
+        no_open: bool,
+        /// Install `up` as a background service (launchd / systemd user), start it and open the page.
+        #[arg(long)]
+        service: bool,
+    },
+    /// Open the page of the Sidefleet running on this machine, signed in, with a fresh one-time link.
+    Open,
+    /// Print the developer key, for scripts and the API.
+    Key,
     /// Run the control plane: the web page and API that workers connect to. Needs Postgres.
     Serve {
         /// Address to listen on.
@@ -169,6 +197,17 @@ enum Cmd {
         /// The worker's socket for this run.
         #[arg(long)]
         socket: PathBuf,
+    },
+    /// Internal: the `PreToolUse` hook Claude Code runs before each tool call, which checks it
+    /// against the org's policies through the worker.
+    #[command(hide = true)]
+    PolicyHook {
+        /// The worker's socket for this run.
+        #[arg(long)]
+        socket: PathBuf,
+        /// The org only watches: never block a call that can't be checked.
+        #[arg(long)]
+        watch: bool,
     },
     /// Show the saved worker settings and whether the background service is running.
     Status,
@@ -314,9 +353,52 @@ async fn main() -> Result<()> {
     if let Cmd::ApprovalMcp { socket } = &cli.cmd {
         return Ok(sidefleet_worker::approval::serve_mcp_stdio(socket)?);
     }
+    // Claude Code reads its answer from stdout and stderr: no logging.
+    if let Cmd::PolicyHook { socket, watch } = &cli.cmd {
+        std::process::exit(sidefleet_worker::approval::serve_hook_stdio(socket, *watch));
+    }
     init_logging();
 
     match cli.cmd {
+        Cmd::Up { bind, repos, parallel, no_open, service } => {
+            if service {
+                let args = vec!["up".to_string(), "--no-open".into(), "--bind".into(), bind, "--parallel".into(), parallel.to_string(), "--repos".into(), repos];
+                let exe = std::env::current_exe()?;
+                std::fs::create_dir_all(log_dir())?;
+                println!("{}", install_named_service("up", &exe, &args, &log_dir().join("up.log"))?);
+                // Give it a moment to start (a first start creates the database), then sign in.
+                for _ in 0..90 {
+                    if up::open().await.is_ok() {
+                        return Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                println!("It's starting in the background; run `sidefleet open` in a moment. Logs: {}", log_dir().join("up.log").display());
+                return Ok(());
+            }
+            let (database_url, db_note) = match up::database().await {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("{e:#}");
+                    std::process::exit(2);
+                }
+            };
+            serve(ServeOpts {
+                bind,
+                database_url,
+                // Saved by an earlier start (server.env is loaded into the environment).
+                dev_key: std::env::var("SIDEFLEET_DEV_KEY").ok().filter(|k| !k.trim().is_empty()),
+                worker_tokens: std::env::var("SIDEFLEET_WORKER_TOKENS").ok().filter(|k| !k.trim().is_empty()),
+                no_worker: false,
+                repos: expand_home(&repos),
+                permission_mode: "acceptEdits".into(),
+                parallel,
+                up: Some(UpOpts { open: !no_open, db_note }),
+            })
+            .await
+        }
+        Cmd::Open => up::open().await,
+        Cmd::Key => up::key(),
         Cmd::Serve { bind, database_url, dev_key, worker_tokens, no_worker, repos, permission_mode, parallel, install_service } => {
             if install_service {
                 let mut args = vec!["serve".to_string(), "--bind".into(), bind.clone(), "--parallel".into(), parallel.to_string(), "--permission-mode".into(), permission_mode.clone()];
@@ -328,7 +410,7 @@ async fn main() -> Result<()> {
                 println!("Keys live in {}; `sidefleet update` restarts this service after an update.", server_env_path().display());
                 return Ok(());
             }
-            serve(ServeOpts { bind, database_url, dev_key, worker_tokens, no_worker, repos: expand_home(&repos), permission_mode, parallel }).await
+            serve(ServeOpts { bind, database_url, dev_key, worker_tokens, no_worker, repos: expand_home(&repos), permission_mode, parallel, up: None }).await
         }
         Cmd::Update { no_restart } => {
             println!("Updating sidefleet {}…", version_string());
@@ -380,7 +462,7 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::ApprovalMcp { .. } => unreachable!("handled before logging starts"),
+        Cmd::ApprovalMcp { .. } | Cmd::PolicyHook { .. } => unreachable!("handled before logging starts"),
         Cmd::Status => status(),
         Cmd::Disconnect => disconnect(),
         Cmd::Detect { repos, claude_bin, codex_bin, opencode_bin, skip_sign_in_check, scan_depth } => {
@@ -410,10 +492,18 @@ struct ServeOpts {
     repos: PathBuf,
     permission_mode: String,
     parallel: usize,
+    /// Started by `sidefleet up`: pick a free port, print its banner, open the page.
+    up: Option<UpOpts>,
+}
+
+struct UpOpts {
+    open: bool,
+    /// What the banner says about the database.
+    db_note: String,
 }
 
 async fn serve(opts: ServeOpts) -> Result<()> {
-    let ServeOpts { bind, database_url, dev_key, worker_tokens, no_worker, repos, permission_mode, parallel } = opts;
+    let ServeOpts { bind, database_url, dev_key, worker_tokens, no_worker, repos, permission_mode, parallel, up } = opts;
     // Hosted (GitHub sign-in configured): people sign in and bring their own
     // tokens, so nothing is generated; a key or static tokens given are still honoured.
     let hosted = ["SIDEFLEET_GITHUB_CLIENT_ID", "GITHUB_CLIENT_ID"].iter().any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()));
@@ -424,7 +514,9 @@ async fn serve(opts: ServeOpts) -> Result<()> {
         (d, w) => {
             let d = d.unwrap_or_else(random_token);
             let w = w.unwrap_or_else(random_token);
-            write_private(&server_env_path(), &format!("SIDEFLEET_DEV_KEY={d}\nSIDEFLEET_WORKER_TOKENS={w}\n"))?;
+            // Kept beside anything else saved there (`up` keeps its database's address too).
+            up::set_private_var(&server_env_path(), "SIDEFLEET_DEV_KEY", &d)?;
+            up::set_private_var(&server_env_path(), "SIDEFLEET_WORKER_TOKENS", &w)?;
             (d, w, true)
         }
     };
@@ -462,6 +554,17 @@ async fn serve(opts: ServeOpts) -> Result<()> {
     };
     let state = AppState::new(pool, config);
     tokio::spawn(sidefleet_server::reaper(state.clone()));
+    // `up` moves to a free port when the one asked for is taken.
+    let bind = match (&up, bind.rsplit_once(':')) {
+        (Some(_), Some((host, port))) => {
+            let preferred: u16 = port.parse().unwrap_or(up::DEFAULT_PORT);
+            match up::free_port(host, preferred, &[]) {
+                Some(p) => format!("{host}:{p}"),
+                None => bind,
+            }
+        }
+        _ => bind,
+    };
     let listener = match tokio::net::TcpListener::bind(&bind).await {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
@@ -472,12 +575,31 @@ async fn serve(opts: ServeOpts) -> Result<()> {
         }
         Err(e) => return Err(e).with_context(|| format!("binding {bind}")),
     };
-    let port = listener.local_addr()?.port();
+    let bound = listener.local_addr()?;
+    let port = bound.port();
+    // What `sidefleet open` uses on this machine.
+    let local_url = if bound.ip().is_unspecified() { format!("http://127.0.0.1:{port}") } else { format!("http://{}", bound) };
+    up::write_state(&local_url);
+    if let Some(u) = &up {
+        print_up_banner(&state, u, bound, &repos, no_worker, &worker_tokens);
+        if u.open {
+            let (pool, url) = (state.pool.clone(), local_url.clone());
+            tokio::spawn(async move {
+                // The listener is bound, so the page loads as soon as the browser asks.
+                match sidefleet_server::signin::issue(&pool).await {
+                    Ok((token, _)) if up::open_browser(&format!("{url}/#/signin/{token}")) => {}
+                    Ok(_) => println!("Couldn't open a browser here. Open {url}/ and sign in with the key from `sidefleet key`."),
+                    Err(e) => tracing::warn!(error = %e, "could not make a sign-in link"),
+                }
+            });
+        }
+    }
     let lan = lan_ip().unwrap_or_else(|| "127.0.0.1".into());
     let ts = tailscale_ip();
     // Prefer the Tailscale address: it works from anywhere the user's devices are.
     let ip = ts.clone().unwrap_or_else(|| lan.clone());
 
+    if up.is_none() {
     println!();
     println!("Sidefleet control plane {} is running.", version_string());
     println!();
@@ -506,6 +628,7 @@ async fn serve(opts: ServeOpts) -> Result<()> {
         None => println!("  Other machines must be able to reach this address (same LAN). For access from anywhere, install Tailscale on both ends and restart serve."),
     }
     println!();
+    }
 
     // This machine is a worker too when it has any coding agent, so one box is one command.
     let agents: Vec<&str> = [("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "opencode")]
@@ -513,16 +636,17 @@ async fn serve(opts: ServeOpts) -> Result<()> {
         .filter(|(bin, _)| which(bin))
         .map(|(_, name)| *name)
         .collect();
+    let quiet = up.is_some();
     if no_worker {
-        println!("  Built-in worker: off (--no-worker).");
+        if !quiet { println!("  Built-in worker: off (--no-worker)."); }
     } else if worker_tokens.is_empty() {
-        println!("  Built-in worker: off (no static worker token in hosted mode).");
+        if !quiet { println!("  Built-in worker: off (no static worker token in hosted mode)."); }
     } else if agents.is_empty() {
-        println!("  Built-in worker: off, no coding agent found here (claude, codex or opencode). Connect machines that have one.");
+        if !quiet { println!("  Built-in worker: off, no coding agent found here (claude, codex or opencode). Connect machines that have one."); }
     } else if !repos.is_dir() {
-        println!("  Built-in worker: off, {} does not exist. Pass --repos <folder with your git checkouts>.", repos.display());
+        if !quiet { println!("  Built-in worker: off, {} does not exist. Pass --repos <folder with your git checkouts>.", repos.display()); }
     } else {
-        println!("  Built-in worker: on ({} found). Up to {parallel} tasks at a time, each in its own git worktree under {}.", agents.join(", "), worktrees_dir().display());
+        if !quiet { println!("  Built-in worker: on ({} found). Up to {} at a time, each in its own git worktree under {}.", agents.join(", "), sidefleet_core::plural(parallel as u64, "task"), worktrees_dir().display()); }
         let id = default_worker_id();
         let cfg = WorkerConfig {
             control_url: format!("http://127.0.0.1:{port}"),
@@ -546,7 +670,10 @@ async fn serve(opts: ServeOpts) -> Result<()> {
             version: version_string().to_string(),
             allow_remote_update: true,
             approval_exe: std::env::current_exe().ok(),
-            approval_timeout: Duration::from_secs(sidefleet_core::DEFAULT_APPROVAL_TIMEOUT_SECS),
+            // The control plane's own wait (SIDEFLEET_APPROVAL_TIMEOUT), so the two agree.
+            approval_timeout: Duration::from_secs(
+                std::env::var("SIDEFLEET_APPROVAL_TIMEOUT").ok().and_then(|v| v.trim().parse().ok()).filter(|s: &u64| *s >= 1).unwrap_or(sidefleet_core::DEFAULT_APPROVAL_TIMEOUT_SECS),
+            ),
         };
         tokio::spawn(async move {
             if let Err(e) = sidefleet_worker::worker::run(cfg).await {
@@ -554,7 +681,7 @@ async fn serve(opts: ServeOpts) -> Result<()> {
             }
         });
     }
-    println!();
+    if !quiet { println!(); }
 
     let claims = state.claims.clone();
     axum::serve(listener, sidefleet_server::router(state))
@@ -569,6 +696,45 @@ async fn serve(opts: ServeOpts) -> Result<()> {
         })
         .await?;
     Ok(())
+}
+
+/// What `sidefleet up` prints: short, and only what's true here.
+fn print_up_banner(state: &AppState, u: &UpOpts, bound: std::net::SocketAddr, repos: &Path, no_worker: bool, worker_tokens: &str) {
+    let _ = state;
+    let port = bound.port();
+    println!();
+    println!("✓ Database ready ({})", u.db_note);
+    println!("✓ Control plane on http://localhost:{port}");
+    let agents: Vec<&str> = [("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "opencode")].iter().filter(|(b, _)| which(b)).map(|(_, n)| *n).collect();
+    if !no_worker && !worker_tokens.is_empty() && !agents.is_empty() && repos.is_dir() {
+        println!("✓ This machine connected · {}", agents.join(", "));
+        let found = sidefleet_worker::detect::scan_repos(repos, 3);
+        let month = chrono_now_secs() - 30 * 86_400;
+        let recent = found.iter().filter(|r| r.last_commit_at.is_some_and(|t| t.timestamp() >= month)).count();
+        println!("✓ Found {} git checkouts · {recent} with commits this month", found.len());
+    } else if agents.is_empty() {
+        println!("  No coding agent here (claude, codex or opencode): connect a machine that has one.");
+    } else if !repos.is_dir() {
+        println!("  {} doesn't exist: pass --repos <folder with your git checkouts>.", repos.display());
+    }
+    println!();
+    if u.open {
+        println!("Opening your browser, already signed in.");
+        println!("Link didn't open? Run `sidefleet open` for a fresh one.");
+    } else {
+        println!("Open the page signed in with `sidefleet open`.");
+    }
+    if let Some(addr) = up::advertised(bound, tailscale_ip().or_else(lan_ip)) {
+        println!();
+        println!("Other machines: sidefleet connect --control http://{addr}:{port}");
+        println!("and approve them on the page.");
+    }
+    println!("Stop with Ctrl-C; run in the background with `sidefleet up --service`.");
+    println!();
+}
+
+fn chrono_now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// Ctrl-C or SIGTERM (what launchd/systemd send on stop).
@@ -658,16 +824,16 @@ async fn connect(control: String, token: Option<String>, repos: String, name: Op
     }
     match &caps.agents.codex {
         Some(c) if c.signed_in == Some(false) => println!("  Codex {}: NOT signed in. Run `codex login` once; Codex tasks will fail until then.", c.version),
-        Some(c) => println!("  Codex {}: signed in, {} models", c.version, c.models.len()),
+        Some(c) => println!("  Codex {}: signed in, {}", c.version, sidefleet_core::plural(c.models.len() as u64, "model")),
         None => println!("  Codex: not found"),
     }
     match &caps.agents.opencode {
         Some(o) if o.models_total == 0 => println!("  opencode {}: no providers set up. Run `opencode auth login` (e.g. OpenRouter) so it has models.", o.version),
-        Some(o) => println!("  opencode {}: {} models", o.version, o.models_total),
+        Some(o) => println!("  opencode {}: {}", o.version, sidefleet_core::plural(o.models_total as u64, "model")),
         None => println!("  opencode: not found"),
     }
     if let Some(o) = &caps.agents.ollama {
-        println!("  Ollama {} ({} models; add it as an opencode provider to run tasks with them)", o.version, o.models.len());
+        println!("  Ollama {} ({}; add it as an opencode provider to run tasks with them)", o.version, sidefleet_core::plural(o.models.len() as u64, "model"));
     }
     if caps.agents.runnable().is_empty() {
         println!("  No coding agent found. Install Claude Code, Codex or opencode and sign in, then run connect again; until then this machine takes no tasks.");

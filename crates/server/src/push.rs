@@ -134,12 +134,14 @@ pub async fn delete(pool: &PgPool, viewer: Uuid, endpoint: &str) -> sqlx::Result
 
 /// Browsers of everyone who can see `root` (in `org`) and has not looked at it
 /// since `since`: org members, and the developer key's viewer in the default org.
-pub async fn recipients(pool: &PgPool, org: Uuid, root: Uuid, since: chrono::DateTime<chrono::Utc>) -> sqlx::Result<Vec<Subscription>> {
+/// `held`: the task waits for a command to be approved. That stays in the inbox until someone
+/// answers it, whatever was seen or cleared, so it is pushed the same way.
+pub async fn recipients(pool: &PgPool, org: Uuid, root: Uuid, since: chrono::DateTime<chrono::Utc>, held: bool) -> sqlx::Result<Vec<Subscription>> {
     let rows = sqlx::query(
         "SELECT p.endpoint, p.p256dh, p.auth FROM push_subscriptions p
          WHERE (p.viewer_id IN (SELECT user_id FROM org_members WHERE org_id = $1) OR (p.viewer_id = $4 AND $1 = $5))
-           AND NOT EXISTS (SELECT 1 FROM inbox_seen s WHERE s.viewer_id = p.viewer_id AND s.root_id = $2 AND s.seen_at >= $3)
-           AND NOT EXISTS (SELECT 1 FROM inbox_cleared c WHERE c.viewer_id = p.viewer_id AND c.org_id = $1 AND c.cleared_at >= $3)
+           AND ($6 OR NOT EXISTS (SELECT 1 FROM inbox_seen s WHERE s.viewer_id = p.viewer_id AND s.root_id = $2 AND s.seen_at >= $3))
+           AND ($6 OR NOT EXISTS (SELECT 1 FROM inbox_cleared c WHERE c.viewer_id = p.viewer_id AND c.org_id = $1 AND c.cleared_at >= $3))
            -- A task waits on whoever started it, not on the whole team.
            AND COALESCE((SELECT r.created_by FROM runs r WHERE r.id = $2), p.viewer_id) = p.viewer_id",
     )
@@ -148,6 +150,31 @@ pub async fn recipients(pool: &PgPool, org: Uuid, root: Uuid, since: chrono::Dat
     .bind(since)
     .bind(Uuid::nil())
     .bind(DEFAULT_ORG)
+    .bind(held)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| Subscription { endpoint: r.get("endpoint"), keys: SubscriptionKeys { p256dh: r.get("p256dh"), auth: r.get("auth") } })
+        .collect())
+}
+
+/// Who to push an inbox item that isn't a task to: `owner` (everyone in the org when None),
+/// unless they've seen it or cleared their inbox since.
+pub async fn recipients_for(pool: &PgPool, org: Uuid, owner: Option<Uuid>, item: Uuid, since: chrono::DateTime<chrono::Utc>) -> sqlx::Result<Vec<Subscription>> {
+    let rows = sqlx::query(
+        "SELECT p.endpoint, p.p256dh, p.auth FROM push_subscriptions p
+         WHERE (p.viewer_id IN (SELECT user_id FROM org_members WHERE org_id = $1) OR (p.viewer_id = $4 AND $1 = $5))
+           AND ($6::uuid IS NULL OR p.viewer_id = $6)
+           AND NOT EXISTS (SELECT 1 FROM inbox_seen_items s WHERE s.viewer_id = p.viewer_id AND s.item_id = $2 AND s.seen_at >= $3)
+           AND NOT EXISTS (SELECT 1 FROM inbox_cleared c WHERE c.viewer_id = p.viewer_id AND c.org_id = $1 AND c.cleared_at >= $3)",
+    )
+    .bind(org)
+    .bind(item)
+    .bind(since)
+    .bind(Uuid::nil())
+    .bind(DEFAULT_ORG)
+    .bind(owner)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -203,12 +230,17 @@ pub async fn send(http: &reqwest::Client, vapid: &Vapid, sub: &Subscription, pay
 
 /// What a notification says: the task's title and why it waits, nothing else.
 pub fn payload(root: Uuid, title: &str, reason: crate::attention::Reason) -> Vec<u8> {
+    payload_to(root, title, reason, &format!("/#/runs/{root}"))
+}
+
+/// A push that opens `url` when clicked.
+pub fn payload_to(id: Uuid, title: &str, reason: crate::attention::Reason, url: &str) -> Vec<u8> {
     json!({
-        "id": root,
+        "id": id,
         "title": clip(title, 120),
         "reason": reason,
         "label": reason.label(),
-        "url": format!("/#/runs/{root}"),
+        "url": url,
     })
     .to_string()
     .into_bytes()

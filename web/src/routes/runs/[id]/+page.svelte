@@ -95,6 +95,8 @@
 	const machineOnline = $derived(!!fleet.workers.find((w) => w.id === thread?.machine)?.online);
 	// The thread's pull request: the list's copy is re-checked by the machine, the thread's is set the moment one opens.
 	const pr = $derived(fleet.runs.find((r) => r.id === root?.id)?.pr ?? root?.pr ?? null);
+	/** Why the queued message can't start, when its agent is suspended on every machine that could run it. */
+	const blocked = $derived(fleet.runs.find((r) => r.id === root?.id)?.blocked ?? null);
 	const prLabel = { open: 'Open', merged: 'Merged', closed: 'Closed' };
 
 	// The review panel: everything the thread changed, or one message's changes.
@@ -305,7 +307,12 @@
 					{#if latest.start_at && scheduled(latest, fleet.now)}
 						<StatusPill status="queued" label="Scheduled" extra={startTime(latest.start_at, fleet.now)} />
 					{:else}
-						<StatusPill status={latest.status} extra={latest.status === 'running' ? duration(latest.started_at, null, fleet.now) : ''} />
+						{#if thread?.held}
+							<!-- A command waits for someone's OK: say so, not "Running". -->
+							<StatusPill status="queued" label="Waiting for approval" extra={thread.held > 1 ? `${thread.held} commands` : ''} />
+						{:else}
+							<StatusPill status={latest.status} extra={latest.status === 'running' ? duration(latest.started_at, null, fleet.now) : ''} />
+						{/if}
 					{/if}
 					{#if fleet.multi && root.created_by}
 						<span class="inline-flex items-center gap-1.5" title={theirs ? `Started by @${ownerLogin ?? 'a teammate'}; it runs on their machine` : 'Your task'}>
@@ -388,6 +395,7 @@
 							prev={thread.turns.slice(0, i).findLast((t) => t.run.kind === 'agent')}
 							live={turn.run.id === thread.current?.id && live}
 							waiting={thread.waiting(turn.run.id)}
+							{blocked}
 							onsendnow={sendNow}
 							oncancel={() => cancel(turn.run.id)}
 							onstartnow={theirs ? undefined : () => startNow(turn.run.id)}

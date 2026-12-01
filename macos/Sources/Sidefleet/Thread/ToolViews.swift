@@ -284,8 +284,12 @@ struct ApprovalCard: View {
     var live: Bool
     /// Nil when it's someone else's task: only its owner can answer.
     var onDecide: ((ApprovalItem, Bool) async throws -> Void)?
+    /// A policy's hold only: approve and stop asking about this exact action.
+    var onAlways: ((ApprovalItem, AlwaysScope) async throws -> Void)?
     @Environment(Stores.self) private var stores
-    @State private var busy: Bool?
+    @State private var choosing: ApprovalChoice?
+    /// The one-line explainer shows until the first hold is answered.
+    @AppStorage("sf.policyHoldExplained") private var explained = false
 
     var body: some View {
         if item.status == "pending", live {
@@ -298,8 +302,19 @@ struct ApprovalCard: View {
     private var pending: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "questionmark.diamond").font(.system(size: 14)).foregroundStyle(SF.queueInk)
+                Image(systemName: item.isPolicyHold ? "hand.raised" : "questionmark.diamond").font(.system(size: 14)).foregroundStyle(SF.queueInk)
                 Text("\(Format.agentName(agent)) wants to \(item.ask)").font(SF.font(13.5, .medium))
+            }
+            if item.isPolicyHold {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Held by the \(item.policyName ?? "org's") rule").font(SF.font(12.5, .medium)).foregroundStyle(SF.queueInk)
+                    if let guidance = item.guidance { Text(guidance).font(SF.font(12.5)).foregroundStyle(SF.muted) }
+                    if !explained {
+                        Text("Sidefleet checks each command against your org's rules before it runs. Nothing runs while this waits.")
+                            .font(SF.font(12))
+                            .foregroundStyle(SF.faint)
+                    }
+                }
             }
             let shown = item.main ?? item.detail
             if let shown {
@@ -318,28 +333,16 @@ struct ApprovalCard: View {
                 .background(SF.code, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
             if let note = item.note { Text(note).font(SF.font(12.5)).foregroundStyle(SF.muted) }
-            HStack(spacing: 8) {
-                if onDecide != nil {
-                    Button { decide(true) } label: {
-                        Label(busy == true ? "Approving…" : "Approve", systemImage: "checkmark").frame(minWidth: 72)
-                    }
-                    .buttonStyle(PrimaryButtonStyle(height: 34))
-                    .disabled(busy != nil)
-                    Button { decide(false) } label: {
-                        Label(busy == false ? "Denying…" : "Deny", systemImage: "xmark").frame(minWidth: 72)
-                    }
-                    .buttonStyle(SecondaryButtonStyle(height: 34))
-                    .disabled(busy != nil)
-                } else {
-                    Text("Only the task's owner can answer: it runs on their machine.").font(SF.font(12.5)).foregroundStyle(SF.muted)
+            // The choices and the time left on one line when they fit; else the time under them.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    choiceRow
+                    Spacer()
+                    timeLeft
                 }
-                Spacer()
-                LiveText { now in
-                    Label(item.timeLeft(now: now), systemImage: "clock")
-                        .font(SF.font(11.5))
-                        .monospacedDigit()
-                        .foregroundStyle(SF.muted)
-                        .help("Denied automatically when the time runs out")
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) { choiceRow }
+                    timeLeft
                 }
             }
             .padding(.top, 4)
@@ -350,6 +353,26 @@ struct ApprovalCard: View {
         .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(Format.agentName(agent)) asks to \(item.ask)")
+    }
+
+    @ViewBuilder private var choiceRow: some View {
+        if onDecide != nil {
+            // The same choices as the Approvals page.
+            ApprovalChoiceButtons(choices: ApprovalChoice.choices(held: item.isPolicyHold, repo: onAlways != nil, agent: onAlways != nil),
+                                  held: item.isPolicyHold, busy: choosing, choose: choose)
+        } else {
+            Text("Only the task's owner can answer: it runs on their machine.").font(SF.font(12.5)).foregroundStyle(SF.muted)
+        }
+    }
+
+    private var timeLeft: some View {
+        LiveText { now in
+            Label(item.timeLeft(now: now), systemImage: "clock")
+                .font(SF.font(11.5))
+                .monospacedDigit()
+                .foregroundStyle(SF.muted)
+                .help("Denied automatically when the time runs out")
+        }
     }
 
     private var decided: some View {
@@ -373,16 +396,71 @@ struct ApprovalCard: View {
         .padding(.vertical, 4)
     }
 
-    private func decide(_ approve: Bool) {
-        guard let onDecide, busy == nil else { return }
-        busy = approve
+    private func choose(_ c: ApprovalChoice) {
+        guard choosing == nil else { return }
+        choosing = c
         Task {
             do {
-                try await onDecide(item, approve)
+                switch c {
+                case .approve: try await onDecide?(item, true)
+                case .deny: try await onDecide?(item, false)
+                case .always(let scope): try await onAlways?(item, scope)
+                }
+                if item.isPolicyHold { explained = true }
             } catch {
-                stores.toasts.error(approve ? "Could not approve" : "Could not deny", error)
+                switch c {
+                case .always: stores.toasts.error("Could not allow it", error)
+                case .approve: stores.toasts.error("Could not approve", error)
+                case .deny: stores.toasts.error("Could not deny", error)
+                }
             }
-            busy = nil
+            choosing = nil
+        }
+    }
+}
+
+/// A call one of the org's policies blocked, with what to do instead; or, while only watching, a
+/// quiet line saying what Balanced would have done.
+struct PolicyNoticeRow: View {
+    var notice: PolicyNotice
+
+    var body: some View {
+        if notice.blocked {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Image(systemName: "nosign").font(.system(size: 12, weight: .medium)).foregroundStyle(SF.errInk)
+                    Text(notice.headline).font(SF.font(13, .medium)).foregroundStyle(SF.errInk)
+                }
+                if !notice.command.isEmpty {
+                    Text(notice.command)
+                        .font(SF.mono(12))
+                        .foregroundStyle(SF.ink.opacity(0.85))
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                if let advice = notice.advice { Text(advice).font(SF.font(12.5)).foregroundStyle(SF.muted) }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(SF.errSoft.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .combine)
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: "eye").font(.system(size: 11))
+                Text(notice.headline).fixedSize()
+                Text(notice.command)
+                    .font(SF.mono(12))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .font(SF.font(12.5))
+            .foregroundStyle(SF.muted)
+            .padding(.vertical, 3)
+            .help(notice.advice ?? "")
+            .accessibilityElement(children: .combine)
         }
     }
 }

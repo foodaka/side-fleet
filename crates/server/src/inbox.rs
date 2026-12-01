@@ -78,6 +78,12 @@ pub struct InboxItem {
     /// The task is snoozed: until when, and when it was snoozed.
     #[serde(skip)]
     pub snoozed: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    /// Waiting on a signed-out agent: `{worker_id, machine, agent}`, for a Sign in button.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<serde_json::Value>,
+    /// `machine` for an item about a machine rather than a task (its `id` is not a run).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
 }
 
 impl InboxItem {
@@ -184,6 +190,33 @@ pub async fn pending_approvals(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap
         .collect())
 }
 
+/// Approvals of a task's latest run that ran out with nobody answering, per task: when the
+/// latest one did, and what for. Only the latest approval counts (a newer answered or waiting
+/// one replaces it); one past its deadline still marked pending counts too.
+async fn expired_approvals(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap<Uuid, (DateTime<Utc>, String)>> {
+    let rows = sqlx::query(
+        "SELECT * FROM (
+             SELECT DISTINCT ON (r.id) coalesce(r.parent_id, r.id) AS root_id, a.status, a.expires_at, a.tool_name, a.input
+               FROM approvals a JOIN runs r ON r.id = a.run_id
+              WHERE a.org_id = $1 AND r.org_id = $1 AND r.status = 'running' AND a.created_at > now() - make_interval(days => $2)
+              ORDER BY r.id, a.created_at DESC) latest
+          WHERE latest.status = 'expired' OR (latest.status = 'pending' AND latest.expires_at <= now())",
+    )
+    .bind(org)
+    .bind(WINDOW_DAYS)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let tool: String = r.get("tool_name");
+            let summary = summarize_tool_input(&tool, &r.get::<serde_json::Value, _>("input"));
+            let what = if summary.is_empty() { tool } else { format!("{tool}: {summary}") };
+            (r.get("root_id"), (r.get("expires_at"), what))
+        })
+        .collect())
+}
+
 /// Every task of `org` (or just `root`) that waits on someone: those waiting for
 /// an approval first, then newest first.
 async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<Vec<InboxItem>> {
@@ -191,6 +224,7 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
         "SELECT root.id AS root_id, root.task AS title, root.repo, root.created_by, root.snoozed_until, root.snoozed_at, l.id AS run_id, l.agent, l.status, l.kind,
                 (l.moved_from IS NOT NULL) AS moved,
                 se.payload->>'reason' AS status_reason, coalesce(se.at, l.created_at) AS status_at,
+                se.payload->>'machine' AS so_machine, se.payload->>'worker_id' AS so_worker,
                 ul.payload->>'until' AS limit_until
          FROM runs root
          CROSS JOIN LATERAL (
@@ -215,6 +249,7 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
     .fetch_all(pool)
     .await?;
     let mut approvals = pending_approvals(pool, org).await?;
+    let mut expired = expired_approvals(pool, org).await?;
     let mut out = Vec::new();
     for r in rows {
         let root_id: Uuid = r.get("root_id");
@@ -230,7 +265,13 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
                 .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
                 .map(|t| t.with_timezone(&Utc)),
             approval: approvals.remove(&root_id),
+            expired: expired.remove(&root_id),
+            signed_out: r
+                .get::<Option<String>, _>("so_machine")
+                .and_then(|m| sidefleet_core::Agent::parse(r.get::<&str, _>("agent")).map(|a| (a, m))),
         };
+        let sign_in = (facts.status_reason.as_deref() == Some("signed out"))
+            .then(|| json!({"worker_id": r.get::<Option<String>, _>("so_worker"), "machine": r.get::<Option<String>, _>("so_machine"), "agent": r.get::<String, _>("agent")}));
         if let Some(Attention { reason, since, detail }) = attention::compute(&facts) {
             out.push(InboxItem {
                 id: root_id,
@@ -244,12 +285,99 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
                 since,
                 owner: r.get("created_by"),
                 snoozed: r.get::<Option<DateTime<Utc>>, _>("snoozed_until").zip(r.get::<Option<DateTime<Utc>>, _>("snoozed_at")),
+                sign_in,
+                kind: None,
             });
+        }
+    }
+    // A machine's agent that is signed out with no task waiting on it yet.
+    if root.is_none() {
+        for m in machine_items(pool, org).await? {
+            let covered = out.iter().any(|i| i.sign_in.as_ref().is_some_and(|s| s["worker_id"] == m.sign_in.as_ref().unwrap()["worker_id"] && s["agent"] == m.sign_in.as_ref().unwrap()["agent"]));
+            if !covered {
+                out.push(m);
+            }
         }
     }
     // An agent blocked on a tool call comes before everything else, then newest first.
     out.sort_by_key(|i| std::cmp::Reverse((i.reason == Reason::ApprovalNeeded, i.since)));
     Ok(out)
+}
+
+/// The id of the inbox item for `agent` signed out on machine `worker` (stable, so it can be
+/// dismissed and pushed once).
+pub fn machine_item_id(org: Uuid, worker: &str, agent: &str) -> Uuid {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(format!("signed-out:{org}:{worker}:{agent}").as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&d[..16]);
+    uuid::Builder::from_random_bytes(b).into_uuid()
+}
+
+/// Online machines' signed-out agents, as inbox items for their owners (everyone, on a
+/// machine nobody owns).
+async fn machine_items(pool: &PgPool, org: Uuid) -> sqlx::Result<Vec<InboxItem>> {
+    let rows = sqlx::query(
+        "SELECT w.id, w.display_name, w.owner_id, e->>'agent' AS agent, e->>'since' AS since
+           FROM workers w, jsonb_array_elements(COALESCE(w.capabilities->'signed_out', '[]'::jsonb)) e
+          WHERE w.org_id = $1 AND w.last_heartbeat_at > now() - interval '45 seconds'",
+    )
+    .bind(org)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            let agent = sidefleet_core::Agent::parse(r.get::<Option<&str>, _>("agent")?)?;
+            let worker: String = r.get("id");
+            let machine: String = r.get("display_name");
+            let since = r
+                .get::<Option<String>, _>("since")
+                .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                .map(|t| t.with_timezone(&Utc))
+                .unwrap_or_else(Utc::now);
+            let id = machine_item_id(org, &worker, agent.as_str());
+            Some(InboxItem {
+                id,
+                run_id: id,
+                title: format!("{} on {machine} is signed out", agent.display_name()),
+                repo: String::new(),
+                agent: agent.as_str().to_string(),
+                reason: Reason::SignedOut,
+                label: Reason::SignedOut.label(),
+                detail: Some(format!(
+                    "{} on {machine} is signed out. Run `{}` on {machine}, then it picks tasks up again.",
+                    agent.display_name(),
+                    agent.sign_in_command()
+                )),
+                since,
+                owner: r.get("owner_id"),
+                snoozed: None,
+                sign_in: Some(json!({"worker_id": worker, "machine": machine, "agent": agent.as_str()})),
+                kind: Some("machine"),
+            })
+        })
+        .collect())
+}
+
+/// A machine's signed-out agents may have changed: refresh the org's pages, and push a newly
+/// signed-out one to whoever it waits on, once.
+pub async fn machines_changed(state: &AppState, org: Uuid) -> sqlx::Result<()> {
+    state.inbox.signal(org);
+    let Some(vapid) = state.config.vapid.clone() else { return Ok(()) };
+    for m in machine_items(&state.pool, org).await? {
+        if Utc::now() - m.since > chrono::Duration::seconds(PUSH_FRESH_SECS) || !state.inbox.mark_pushed(m.id, (m.reason, m.since)) {
+            continue;
+        }
+        let subs = push::recipients_for(&state.pool, org, m.owner, m.id, m.since).await?;
+        let body = push::payload_to(m.id, &m.title, m.reason, "/#/machines");
+        for sub in subs {
+            if let push::Delivery::Gone = push::send(&state.inbox.inner.http, &vapid, &sub, &body).await {
+                let _ = push::forget_endpoint(&state.pool, &sub.endpoint).await;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Give a viewer new to this org an empty inbox: what waited before they arrived is not theirs.
@@ -276,7 +404,10 @@ async fn list_and_next_wake(pool: &PgPool, org: Uuid, viewer: Uuid) -> sqlx::Res
         return Ok((Vec::new(), next_wake));
     }
     let ids: Vec<Uuid> = all.iter().map(|i| i.id).collect();
-    let seen: HashMap<Uuid, DateTime<Utc>> = sqlx::query("SELECT root_id, seen_at FROM inbox_seen WHERE viewer_id = $1 AND root_id = ANY($2)")
+    let seen: HashMap<Uuid, DateTime<Utc>> = sqlx::query(
+        "SELECT root_id, seen_at FROM inbox_seen WHERE viewer_id = $1 AND root_id = ANY($2)
+         UNION ALL SELECT item_id, seen_at FROM inbox_seen_items WHERE viewer_id = $1 AND item_id = ANY($2)",
+    )
         .bind(viewer)
         .bind(&ids)
         .fetch_all(pool)
@@ -294,6 +425,10 @@ async fn list_and_next_wake(pool: &PgPool, org: Uuid, viewer: Uuid) -> sqlx::Res
         .into_iter()
         .filter(|i| i.owner.is_none_or(|o| o == viewer))
         .filter(|i| {
+            // A held command waits on you until someone answers it, even while you look at it.
+            if i.reason == Reason::ApprovalNeeded {
+                return true;
+            }
             let a = Attention { reason: i.reason, since: i.since, detail: None };
             attention::unseen(&a, seen.get(&i.id).copied().max(cleared))
         })
@@ -315,7 +450,23 @@ pub async fn dismiss(pool: &PgPool, org: Uuid, viewer: Uuid, id: Uuid) -> sqlx::
     .bind(org)
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|r| r.get("root_id")))
+    if let Some(r) = row {
+        return Ok(Some(r.get("root_id")));
+    }
+    // Not a task: a machine's item.
+    if !machine_items(pool, org).await?.iter().any(|m| m.id == id) {
+        return Ok(None);
+    }
+    sqlx::query(
+        "INSERT INTO inbox_seen_items (viewer_id, org_id, item_id, seen_at) VALUES ($1, $2, $3, now())
+         ON CONFLICT (viewer_id, item_id) DO UPDATE SET seen_at = EXCLUDED.seen_at",
+    )
+    .bind(viewer)
+    .bind(org)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(Some(id))
 }
 
 pub async fn dismiss_all(pool: &PgPool, org: Uuid, viewer: Uuid) -> sqlx::Result<()> {
@@ -395,7 +546,7 @@ pub async fn touch(state: &AppState, org: Uuid, root: Uuid) -> sqlx::Result<()> 
         if !state.inbox.mark_pushed(root, key) {
             return;
         }
-        let subs = match push::recipients(&state.pool, org, root, item.since).await {
+        let subs = match push::recipients(&state.pool, org, root, item.since, item.reason == Reason::ApprovalNeeded).await {
             Ok(s) => s,
             Err(e) => return tracing::warn!(error = %e, "push recipients failed"),
         };

@@ -115,6 +115,8 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::prefs::router())
         .merge(crate::projects::router())
         .merge(crate::new_repos::router())
+        .merge(crate::control::router())
+        .merge(crate::signins::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_dev));
 
     let worker = Router::new()
@@ -124,12 +126,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/worker/worktree-cleanup", post(worktree_cleanup_done))
         .route("/v1/worker/claim", post(claim_run))
         .merge(crate::new_repos::worker_router())
+        .merge(crate::signins::worker_router())
         // Events can carry screenshots (base64), well past axum's 2 MB default.
         .route("/v1/worker/runs/{id}/events", post(post_events).layer(DefaultBodyLimit::max(MAX_EVENTS_BODY_BYTES)))
         .route("/v1/worker/runs/{id}/live", post(post_live_text))
         .route("/v1/worker/runs/{id}/control", get(run_control))
         .route("/v1/worker/runs/{id}/approvals", post(request_approval))
         .route("/v1/worker/runs/{id}/approvals/{approval}", get(poll_approval))
+        .route("/v1/worker/runs/{id}/policy", post(check_policy))
         .route("/v1/worker/images/{id}", get(worker_get_image))
         .route("/v1/worker/files/{id}", get(worker_get_file))
         .route("/v1/worker/runs/{id}/finish", post(finish_run))
@@ -162,8 +166,10 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/enroll", post(enroll))
         .route("/v1/enroll/{id}", get(enroll_poll))
         .merge(crate::team::public_router())
+        .merge(crate::signin::router())
         .merge(dev)
         .merge(worker)
+        .merge(crate::control::gateway_router(state.clone()))
         .layer(CorsLayer::permissive())
         // gzip/brotli for the page, assets and JSON; the default predicate skips SSE.
         .layer(tower_http::compression::CompressionLayer::new())
@@ -257,7 +263,7 @@ fn over_limit(caller_plan: &str, what: String) -> ApiError {
 async fn check_run_limit(state: &AppState, caller: &Caller) -> Result<(), ApiError> {
     if let Some(l) = caller.org.limits {
         if db::count_active_runs(&state.pool, caller.org_id()).await? >= l.parallel_runs {
-            return Err(over_limit(&caller.org.plan, format!("{} runs can be queued or running at once", l.parallel_runs)));
+            return Err(over_limit(&caller.org.plan, format!("{} can be queued or running at once", sidefleet_core::plural(l.parallel_runs as u64, "run"))));
         }
     }
     Ok(())
@@ -1199,19 +1205,30 @@ async fn decide_tool(
     body: axum::body::Bytes,
     approve: bool,
 ) -> Result<Json<Approval>, ApiError> {
-    // The tool call runs on the creator's machine, so only they decide it.
-    own_thread(&state, &caller, id).await?;
+    // A policy's approval is decided by those with approval rights (org owners, the agent's
+    // owner); an "Ask me" one by the thread's creator, whose machine runs the tool call.
+    match crate::approvals::get_org(&state.pool, caller.org_id(), approval).await? {
+        Some(a) if a.kind == "policy" => {
+            if !a.decidable_by(caller.user_id(), caller.is_owner()) {
+                return Err(forbidden("only org owners and the agent's owner can decide what a policy holds for approval"));
+            }
+        }
+        _ => {
+            own_thread(&state, &caller, id).await?;
+        }
+    }
     let req: DecideApprovalRequest = if body.iter().all(u8::is_ascii_whitespace) {
         DecideApprovalRequest::default()
     } else {
         serde_json::from_slice(&body).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("invalid body: {e}")))?
     };
-    let by = caller.user.as_ref().map_or_else(|| "developer key".to_string(), |u| u.login.clone());
+    let by = crate::control::audit::Actor::caller(&caller);
     let outcome = crate::approvals::decide(&state.pool, caller.org_id(), id, approval, approve, &by, req.message.as_deref()).await?;
     let (status, msg) = match outcome {
         DecideOutcome::Decided(a, ev) => {
             state.events.publish(ev);
             tracing::info!(run_id = %id, approval = %approval, tool = %a.tool_name, approved = approve, "tool call decided");
+            crate::chat_updates::approval_decided(&state, caller.org_id(), &a, caller.token);
             return Ok(Json(a));
         }
         DecideOutcome::NotFound => return Err(ApiError(StatusCode::NOT_FOUND, "approval not found".into())),
@@ -1223,6 +1240,10 @@ async fn decide_tool(
         DecideOutcome::RunEnded(_, ev) => {
             ev.into_iter().for_each(|e| state.events.publish(e));
             (StatusCode::CONFLICT, "the run is no longer running".to_string())
+        }
+        // Only approvals without a run end these ways, and this route is a run's.
+        DecideOutcome::DecidedDetached | DecideOutcome::AlreadyDecidedDetached(_) | DecideOutcome::ExpiredDetached => {
+            return Err(ApiError(StatusCode::NOT_FOUND, "approval not found".into()));
         }
     };
     Err(ApiError(status, msg))
@@ -1446,7 +1467,7 @@ async fn register_worker(
         if !db::worker_exists(&state.pool, auth.org, &req.id).await? && db::count_workers(&state.pool, auth.org).await? >= l.machines {
             return Err(ApiError(
                 StatusCode::PAYMENT_REQUIRED,
-                format!("this org's plan allows {} machines; remove one on the Machines page or upgrade", l.machines),
+                format!("this org's plan allows {}; remove one on the Machines page or upgrade", sidefleet_core::plural(l.machines as u64, "machine")),
             ));
         }
     }
@@ -1455,6 +1476,14 @@ async fn register_worker(
     };
     let serves = db::sync_worker(&state.pool, auth.org, &auth.orgs, &req.id, &auth.token_hash, true).await?;
     tracing::info!(worker = %w.id, org = %auth.org, also_in = serves, repos = w.capabilities.repos.len(), "worker registered");
+    // Its agents join the inventory of each org it serves.
+    crate::control::agents::discover_machine(&state.pool, &auth.orgs, &req.id, &req.capabilities).await?;
+    // An agent signed out from the start: the bell says so before any task runs into it.
+    if !req.capabilities.signed_out.is_empty() {
+        for org in &auth.orgs {
+            crate::inbox::machines_changed(&state, *org).await?;
+        }
+    }
     for org in &auth.orgs {
         for ev in db::reconcile_worker_runs(&state.pool, *org, &req.id, &req.active_runs).await? {
             tracing::warn!(run_id = %ev.run_id, worker = %req.id, "run lost by worker restart; marked finished");
@@ -1469,7 +1498,18 @@ async fn heartbeat(
     Extension(auth): Extension<WorkerAuth>,
     Json(req): Json<HeartbeatRequest>,
 ) -> Result<Json<HeartbeatResponse>, ApiError> {
+    // Whether its signed-out agents change with this beat (a recheck found one signed in).
+    let before = db::signed_out_agents(&state.pool, auth.org, &req.id).await?;
     if db::heartbeat(&state.pool, auth.org, &req.id, &auth.token_hash, &req.capabilities).await? {
+        let mut now: Vec<String> = req.capabilities.signed_out.iter().map(|s| s.agent.as_str().to_string()).collect();
+        let mut was = before;
+        now.sort();
+        was.sort();
+        if now != was {
+            for org in &auth.orgs {
+                crate::inbox::machines_changed(&state, *org).await?;
+            }
+        }
         // Its owner's other orgs see it too (and pick it up in an org they've just joined).
         db::sync_worker(&state.pool, auth.org, &auth.orgs, &req.id, &auth.token_hash, false).await?;
         for org in &auth.orgs {
@@ -1497,6 +1537,7 @@ async fn heartbeat(
             } else {
                 vec![]
             },
+            sign_ins: if req.capabilities.can_sign_in { state.sign_ins.take_jobs(&auth.orgs, &req.id) } else { vec![] },
         }))
     } else {
         // Unknown worker (e.g. control plane restarted with a fresh DB): tell it to re-register.
@@ -1518,7 +1559,9 @@ async fn claim_run(
     }
     // Workers that make new projects take them here too: at once, when they are waiting for work.
     let takes_new_repos = req.kinds.iter().any(|k| k == NEW_REPO_KIND);
-    if req.repos.is_empty() && !takes_new_repos {
+    // And sign-ins the page asked for.
+    let takes_sign_ins = req.kinds.iter().any(|k| k == "sign_in");
+    if req.repos.is_empty() && !takes_new_repos && !takes_sign_ins {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     // Workers from before multi-agent support only run Claude Code.
@@ -1531,6 +1574,12 @@ async fn claim_run(
     // It serves its owner's tasks in each of their orgs: wake on any of them.
     let mut wakes: Vec<_> = auth.orgs.iter().map(|o| state.claims.subscribe(*o)).collect();
     loop {
+        if takes_sign_ins && state.sign_ins.has_jobs(&auth.orgs, &req.worker_id) {
+            let jobs = state.sign_ins.take_jobs(&auth.orgs, &req.worker_id);
+            if !jobs.is_empty() {
+                return Ok((StatusCode::ACCEPTED, Json(json!({ "sign_ins": jobs }))).into_response());
+            }
+        }
         if takes_new_repos {
             let jobs = crate::new_repos::take(&state.pool, &auth.orgs, &req.worker_id).await?;
             if !jobs.is_empty() {
@@ -1542,16 +1591,26 @@ async fn claim_run(
                 break;
             }
             let max_running = tenancy::org_limits(&state.pool, *org).await?.map(|l| l.parallel_runs);
+            // A suspended agent gets no new tasks, nor one whose sign-in expired here.
+            let suspended = crate::control::agents::suspended_kinds(&state.pool, *org, &req.worker_id).await?;
+            let signed_out = db::signed_out_agents(&state.pool, *org, &req.worker_id).await?;
+            let org_agents: Vec<String> = agents.iter().filter(|a| !suspended.contains(a) && !signed_out.contains(a)).cloned().collect();
+            if org_agents.is_empty() {
+                continue;
+            }
             let claimed =
-                db::claim_run(&state.pool, *org, &req.worker_id, &req.repos, &req.busy_repos, &agents, req.slots.as_ref(), &kinds, max_running)
+                db::claim_run(&state.pool, *org, &req.worker_id, &req.repos, &req.busy_repos, &org_agents, req.slots.as_ref(), &kinds, max_running)
                     .await?;
             for ev in claimed.failed {
                 tracing::warn!(run_id = %ev.run_id, "queued message had no session to continue; failed");
                 state.events.publish(ev);
             }
-            if let Some((run, ev)) = claimed.run {
+            if let Some((mut run, ev)) = claimed.run {
                 state.events.publish(ev);
                 tracing::info!(run_id = %run.id, worker = %req.worker_id, org = %org, "run claimed");
+                run_started(&state, *org, &req.worker_id, &run).await;
+                // Whether the worker checks this run's tool calls, and how.
+                run.enforcement = Some(crate::control::mode::get(&state.pool, *org).await?.as_str().to_string());
                 return Ok(Json(run).into_response());
             }
         }
@@ -1721,14 +1780,23 @@ async fn request_approval(
     Extension(auth): Extension<WorkerAuth>,
     Path(id): Path<Uuid>,
     Query(q): Query<WorkerQuery>,
-    Json(req): Json<ApprovalRequest>,
+    Json(mut req): Json<ApprovalRequest>,
 ) -> Result<(StatusCode, Json<Approval>), ApiError> {
+    req.timeout_secs = Some(state.config.approval_wait(req.timeout_secs));
     if req.tool_name.trim().is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "tool_name must not be empty".into()));
     }
     worker_is(&state, &auth, &q.worker_id).await?;
     let org = run_org(&state, &auth, id).await?;
-    match crate::approvals::request(&state.pool, org, id, &q.worker_id, &req).await? {
+    let run = db::get_run(&state.pool, org, id).await?.ok_or_else(not_found)?;
+    let agent = crate::control::agents::ensure_discovered(&state.pool, org, &q.worker_id, run.agent, &run.model).await?;
+    let hold = crate::approvals::Hold {
+        kind: "ask",
+        agent_id: Some(agent),
+        context: crate::control::gateway::run_context(&run),
+        ..Default::default()
+    };
+    match crate::approvals::request(&state.pool, org, id, &q.worker_id, &req, &hold).await? {
         RequestOutcome::Created(a, ev) => {
             state.events.publish(ev);
             tracing::info!(run_id = %id, approval = %a.id, tool = %a.tool_name, "tool call waiting for approval");
@@ -1756,6 +1824,92 @@ async fn poll_approval(
     Ok(Json(a))
 }
 
+/// A run started on a machine: its agent is in the inventory and active.
+async fn run_started(state: &AppState, org: Uuid, worker_id: &str, run: &Run) {
+    let agent = match crate::control::agents::ensure_discovered(&state.pool, org, worker_id, run.agent, &run.model).await {
+        Ok(a) => a,
+        Err(e) => return tracing::warn!(error = %e, "recording the run's agent failed"),
+    };
+    let _ = crate::control::agents::touch(&state.pool, agent).await;
+    crate::control::activity::record_quietly(
+        &state.pool,
+        org,
+        crate::control::activity::NewEvent {
+            agent_id: Some(agent),
+            run_id: Some(run.id),
+            kind: "task_started",
+            tool: "task".into(),
+            action: run.task.lines().next().unwrap_or_default().chars().take(300).collect(),
+            context: crate::control::gateway::run_context(run),
+            outcome: "started",
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+async fn run_ended(state: &AppState, org: Uuid, worker_id: &str, run: &Run) {
+    let Ok(Some(agent)) = crate::control::agents::discovered(&state.pool, org, worker_id, run.agent).await else { return };
+    let (kind, outcome) = match run.status {
+        RunStatus::Succeeded => ("task_completed", "succeeded"),
+        RunStatus::Failed => ("execution_failure", "failed"),
+        _ => ("task_completed", "stopped"),
+    };
+    let error = run.result.as_ref().and_then(|r| r.get("error")).and_then(|e| e.as_str()).map(str::to_string);
+    let _ = crate::control::agents::touch(&state.pool, agent.id).await;
+    crate::control::activity::record_quietly(
+        &state.pool,
+        org,
+        crate::control::activity::NewEvent {
+            agent_id: Some(agent.id),
+            run_id: Some(run.id),
+            kind,
+            tool: "task".into(),
+            action: error.unwrap_or_else(|| run.task.lines().next().unwrap_or_default().chars().take(300).collect()),
+            context: crate::control::gateway::run_context(run),
+            outcome,
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+/// The execution gateway for a run's tool call (the worker's `PreToolUse` hook): decide it
+/// under the org's policies for the run's agent, record it, and hold it for approval when
+/// a policy says so.
+async fn check_policy(
+    State(state): State<AppState>,
+    Extension(auth): Extension<WorkerAuth>,
+    Path(id): Path<Uuid>,
+    Query(q): Query<WorkerQuery>,
+    Json(req): Json<crate::control::gateway::CheckRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    worker_is(&state, &auth, &q.worker_id).await?;
+    let org = run_org(&state, &auth, id).await?;
+    let run = db::get_run(&state.pool, org, id).await?.ok_or_else(not_found)?;
+    if run.worker_id.as_deref() != Some(q.worker_id.as_str()) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "run belongs to another worker".into()));
+    }
+    if run.status != RunStatus::Running || run.stop_requested {
+        return Err(ApiError(StatusCode::CONFLICT, "the run is not running".into()));
+    }
+    let agent_id = crate::control::agents::ensure_discovered(&state.pool, org, &q.worker_id, run.agent, &run.model).await?;
+    let agent = crate::control::agents::get(&state.pool, org, agent_id).await?.ok_or_else(not_found)?;
+    let mut req = req;
+    req.timeout_secs = Some(state.config.approval_wait(req.timeout_secs));
+    let checked = crate::control::gateway::check(&state.pool, org, &agent, Some((&run, q.worker_id.as_str())), &req)
+        .await?
+        .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "tool_name must not be empty".into()))?;
+    for ev in checked.events {
+        state.events.publish(ev);
+    }
+    // A held command waits on someone: chat apps hear it as they do for "Ask me".
+    if let Ok(a) = serde_json::from_value::<Approval>(checked.body["approval"].clone()) {
+        crate::chat_updates::approval_requested(&state, org, &a);
+    }
+    Ok(Json(checked.body))
+}
+
 async fn finish_run(
     State(state): State<AppState>,
     Extension(auth): Extension<WorkerAuth>,
@@ -1768,7 +1922,7 @@ async fn finish_run(
     }
     worker_is(&state, &auth, &q.worker_id).await?;
     let org = run_org(&state, &auth, id).await?;
-    match db::finish_run(&state.pool, org, id, &q.worker_id, req.status, req.result, req.usage_limit.as_ref()).await? {
+    match db::finish_run(&state.pool, org, id, &q.worker_id, req.status, req.result, req.usage_limit.as_ref(), req.signed_out.as_deref()).await? {
         FinishOutcome::Finished(run, evs) => {
             for ev in evs {
                 state.events.publish(ev);
@@ -1778,13 +1932,22 @@ async fn finish_run(
             }
             tracing::info!(run_id = %id, status = run.status.as_str(), "run finished");
             crate::chat_updates::run_finished(&state, org, &run);
+            run_ended(&state, org, &q.worker_id, &run).await;
             Ok(Json(run))
         }
         FinishOutcome::Requeued(run, evs) => {
             for ev in evs {
                 state.events.publish(ev);
             }
-            tracing::warn!(run_id = %id, worker = %q.worker_id, agent = %run.agent, "usage limit hit; run re-queued for another machine");
+            if req.signed_out.is_some() {
+                tracing::warn!(run_id = %id, worker = %q.worker_id, agent = %run.agent, "the agent is signed out on this machine; run back in the queue");
+                for o in &auth.orgs {
+                    state.claims.signal(*o);
+                }
+                crate::chat_updates::agent_signed_out(&state, org, &run, &q.worker_id);
+            } else {
+                tracing::warn!(run_id = %id, worker = %q.worker_id, agent = %run.agent, "usage limit hit; run re-queued for another machine");
+            }
             Ok(Json(run))
         }
         FinishOutcome::NotFound => Err(not_found()),
@@ -2107,7 +2270,7 @@ async fn lookup_enrollment(State(state): State<AppState>, Extension(caller): Ext
 async fn approve_enrollment(State(state): State<AppState>, Extension(caller): Extension<Caller>, Path(id): Path<Uuid>, Json(req): Json<CodeReq>) -> Result<Json<serde_json::Value>, ApiError> {
     if let Some(l) = caller.org.limits {
         if db::count_workers(&state.pool, caller.org_id()).await? >= l.machines {
-            return Err(over_limit(&caller.org.plan, format!("{} machines are allowed", l.machines)));
+            return Err(over_limit(&caller.org.plan, format!("{} allowed", match l.machines { 1 => "1 machine is".to_string(), n => format!("{n} machines are") })));
         }
     }
     decide(&state, &caller, id, req.code.as_deref(), true).await

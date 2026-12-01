@@ -30,19 +30,32 @@ enum DemoData {
     private static func iso(_ d: Date) -> JSONValue { .string(Timestamp.format(d)) }
 
     static func workers(now: Date) -> [JSONValue] {
+        // Storefront and the CLI had commits this month; the docs haven't for a while.
+        func lastCommit(_ repo: String) -> JSONValue {
+            switch repo {
+            case "acme/storefront": iso(now.addingTimeInterval(-3 * 3600))
+            case "acme/cli": iso(now.addingTimeInterval(-6 * 86_400))
+            default: iso(now.addingTimeInterval(-45 * 86_400))
+            }
+        }
         func worker(_ id: String, _ name: String, os: String, cores: Int, cpu: Double, memUsed: Double, memTotal: Double, diskFree: Double, diskTotal: Double, up: Int, parallel: Int, online: Bool, agents: JSONValue, repos: [String], seen: Date) -> JSONValue {
             [
                 "id": .string(id), "display_name": .string(name), "online": .bool(online), "update_requested": false, "outdated": false,
                 "last_heartbeat_at": iso(seen), "limited_until": .object([:]), "owner": .null, "mine": true, "guest": false,
                 "capabilities": [
                     "hostname": .string(id + ".local"), "os": .string(os), "version": "0.1.0 (2026-11-06 9fa511c59)", "agents": agents,
-                    "repos": .array(repos.map { ["name": .string(String($0.split(separator: "/").last ?? "")), "path": .string("/home/dev/" + $0), "id": .string("github.com/" + $0)] }),
+                    "repos": .array(repos.map { ["name": .string(String($0.split(separator: "/").last ?? "")), "path": .string("/home/dev/" + $0), "id": .string("github.com/" + $0), "last_commit_at": lastCommit($0)] }),
                     "system": ["cpu_cores": .number(Double(cores)), "cpu_percent": .number(cpu), "load_avg_1m": 1.2, "mem_total_mb": .number(memTotal * 1024), "mem_used_mb": .number(memUsed * 1024), "disk_total_gb": .number(diskTotal), "disk_free_gb": .number(diskFree), "uptime_secs": .number(Double(up))],
                     "slots": ["parallel": .number(Double(parallel)), "active": 0],
                     // The MacBook runs an older build, which can't clean up its worktrees.
                     "can_clean_worktrees": .bool(id != "macbook-pro"),
                     "can_manage_prs": .bool(id != "macbook-pro"),
                     "new_repos_root": id == "macbook-pro" ? .null : .string("/home/dev/code"),
+                    "can_sign_in": .bool(id != "macbook-pro"),
+                    // Claude Code's sign-in on the VPS expired: it takes no Claude Code tasks.
+                    "signed_out": id == "hetzner-vps"
+                        ? [["agent": "claude", "since": iso(now.addingTimeInterval(-6 * 60)), "message": "Failed to authenticate: OAuth session expired and could not be refreshed"]]
+                        : [],
                 ],
             ]
         }
@@ -93,6 +106,10 @@ enum DemoData {
         [
             ["id": "demo-checkout", "run_id": "demo-checkout", "title": "The checkout e2e test is flaky on CI. Find out why and fix it", "repo": "github.com/acme/storefront", "agent": "claude", "reason": "finished", "label": "Finished, waiting for a reply", "since": iso(now.addingTimeInterval(-35 * 60))],
             ["id": "demo-stripe", "run_id": "demo-stripe", "title": "Upgrade Stripe SDK to v18 and fix the breaking changes", "repo": "github.com/acme/storefront", "agent": "claude", "reason": "failed", "label": "Failed", "since": iso(now.addingTimeInterval(-3600))],
+            ["id": "demo-signin", "run_id": "demo-signin", "title": "Rotate the webhook signing secret and update the docs", "repo": "github.com/acme/storefront", "agent": "claude",
+             "reason": "signed_out", "label": "Waiting: its agent is signed out",
+             "detail": "Claude Code on Hetzner VPS is signed out. Run `claude auth login` on Hetzner VPS, then it picks tasks up again.",
+             "sign_in": ["worker_id": "hetzner-vps", "machine": "Hetzner VPS", "agent": "claude"], "since": iso(now.addingTimeInterval(-6 * 60))],
         ]
     }
 
@@ -198,6 +215,41 @@ enum DemoData {
                 ("approval_requested", ["id": "approval-1", "tool_name": "Bash", "summary": "pnpm test src/routes/webhooks.test.ts", "input": ["command": "pnpm test src/routes/webhooks.test.ts", "description": "Run the webhook tests"], "status": "pending", "expires_at": iso(now.addingTimeInterval(14 * 60))], ago(0.6)),
             ],
             waitingOnApproval: true)])
+
+        // A policy at work: a push to main blocked, then a query on production held for your OK.
+        let ledgerStart = ago(4)
+        out.append([SeedRun(
+            json: run("demo-ledger", "Backfill the ledger batches after the schema change", status: "running", created: ledgerStart, started: ledgerStart, worker: "mac-mini"),
+            events: [
+                ("status", ["status": "running", "worker_id": "mac-mini"], ledgerStart),
+                ("workspace", ["mode": "worktree", "branch": "sidefleet/3b9d0a12", "from": ["ref": "origin/main", "commit": "e03b19d4c1"]], ledgerStart),
+                ("agent_init", ["model": "claude-opus-5-5", "session_id": "demo-session-ledger"], ledgerStart),
+                ("assistant_text", ["text": "The migration is written. I'll push it so CI runs it against a copy of the schema."], ago(3.6)),
+                ("tool_use", ["id": "l1", "name": "Bash", "summary": "git push origin main"], ago(3.5)),
+                ("policy_denied", ["tool_name": "Bash", "tool_use_id": "l1", "command": "git push origin main", "policy": ["id": "pol-push", "name": "Push to protected branches"],
+                                   "reason": "Sidefleet's \"Push to protected branches\" rule blocked this: pushing to main isn't allowed; open a pull request instead.",
+                                   "guidance": "Pushing to main isn't allowed; open a pull request instead."], ago(3.5)),
+                ("tool_result", ["tool_use_id": "l1", "content": "Sidefleet's \"Push to protected branches\" rule blocked this: pushing to main isn't allowed; open a pull request instead.", "is_error": true], ago(3.5)),
+                ("assistant_text", ["text": "Main is protected, so I'll leave the push for the pull request. Before writing the backfill I need to know how many rows have no batch."], ago(2)),
+                ("approval_requested", ["id": "approval-ledger", "kind": "policy", "tool_name": "Bash", "summary": "psql \"$PROD_DB\" -c \"select count(*) from ledger_entries where batch_id is null\"",
+                                        "command": "psql \"$PROD_DB\" -c \"select count(*) from ledger_entries where batch_id is null\"",
+                                        "input": ["command": "psql \"$PROD_DB\" -c \"select count(*) from ledger_entries where batch_id is null\"", "description": "Count rows without a batch"],
+                                        "policy": ["id": "pol-prod", "name": "Production data access"], "digest": "sha256:7f3a19c2e4b8d0a5c91e",
+                                        "guidance": "It reads the production database, so someone has to approve it here first.",
+                                        "status": "pending", "expires_at": iso(now.addingTimeInterval(28 * 60))], ago(1.8)),
+            ],
+            waitingOnApproval: true)])
+
+        // Back in the queue: Claude Code's sign-in on the VPS expired as it started.
+        let signinAt = ago(6.2)
+        out.append([SeedRun(
+            json: run("demo-signin", "Rotate the webhook signing secret and update the docs", status: "queued", created: signinAt, session: nil, extra: ["pinned_worker_id": "hetzner-vps"]),
+            events: [
+                ("status", ["status": "running", "worker_id": "hetzner-vps"], signinAt),
+                ("status", ["status": "queued", "reason": "signed out", "agent": "claude", "worker_id": "hetzner-vps", "machine": "Hetzner VPS",
+                            "message": "Failed to authenticate: OAuth session expired and could not be refreshed", "elsewhere": false,
+                            "note": "Claude Code is signed out on Hetzner VPS, and no other machine can take it. It waits until Claude Code is signed in again."], ago(6)),
+            ])])
 
         // Scheduled for later.
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.date(bySettingHour: 7, minute: 0, second: 0, of: now) ?? now) ?? now
@@ -359,6 +411,41 @@ enum DemoData {
         steps.append(DemoStep(0.4, "result", ["subtype": "success", "is_error": false, "result": "", "duration_ms": 8_000, "num_turns": 2, "total_cost_usd": 0.01, "session_id": "demo-session-new", "context": ["used": 12_000, "limit": 200_000]]))
         steps.append(DemoStep(0.1, "status", ["status": "succeeded"]))
         return steps
+    }
+
+    /// What the agent does once the call it waited on is decided.
+    static func afterApproval(run: String, approved: Bool) -> [DemoStep] {
+        run == "demo-ledger" ? afterLedgerApproval(approved: approved) : afterApproval(approved: approved)
+    }
+
+    private static func afterLedgerApproval(approved: Bool) -> [DemoStep] {
+        guard approved else {
+            return [
+                DemoStep(1.2, "assistant_text", ["text": "Understood, I won't touch production. The migration is ready on the branch; run it from your release checklist."]),
+                DemoStep(0.4, "result", ["subtype": "success", "is_error": false, "result": "", "duration_ms": 388_000, "num_turns": 7, "total_cost_usd": 0.41, "session_id": "demo-session-ledger"]),
+                DemoStep(0.1, "status", ["status": "succeeded"]),
+            ]
+        }
+        return [
+            DemoStep(0.6, "tool_use", ["id": "l4", "name": "Bash", "summary": "psql \"$PROD_DB\" -c \"select count(*) from ledger_entries where batch_id is null\""]),
+            DemoStep(1.6, "tool_result", ["tool_use_id": "l4", "content": " count\n-------\n   212\n(1 row)", "is_error": false]),
+            DemoStep(0.8, "assistant_text", ["text": "212 rows have no batch, so the backfill needs its own batch for them. I've added that to the migration and opened nothing on main."]),
+            DemoStep(0.3, "result", ["subtype": "success", "is_error": false, "result": "", "duration_ms": 402_000, "num_turns": 9, "total_cost_usd": 0.58, "session_id": "demo-session-ledger"]),
+            DemoStep(0.1, "status", ["status": "succeeded"]),
+        ]
+    }
+
+    /// What watch mode saw: the Overview card's numbers.
+    static func insight(mode: String, since: Date) -> JSONValue {
+        [
+            "mode": .string(mode), "since": .string(Timestamp.format(since)), "tasks": 6, "checked": 412,
+            "would_need_approval": 2, "would_deny": 1,
+            "items": [
+                ["outcome": "would_deny", "command": "git push origin main", "tool": "git.push", "task": "Backfill the ledger batches after the schema change", "run_id": "demo-ledger", "policy": ["id": "pol-push", "name": "Push to protected branches"]],
+                ["outcome": "would_need_approval", "command": "mcp: linear.create_issue", "tool": "mcp.linear.create_issue", "task": "Add rate limiting to the public webhook endpoint", "run_id": "demo-rate", "policy": ["id": "pol-mcp", "name": "MCP tools"]],
+                ["outcome": "would_need_approval", "command": "psql \"$PROD_DB\" -c \"select count(*) from ledger_entries\"", "tool": "shell.exec", "task": "Backfill the ledger batches after the schema change", "run_id": "demo-ledger", "policy": ["id": "pol-prod", "name": "Production data access"]],
+            ],
+        ]
     }
 
     static func afterApproval(approved: Bool) -> [DemoStep] {

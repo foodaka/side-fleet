@@ -21,7 +21,7 @@ struct MachinesScreen: View {
         let busy = fleet.runs.filter { $0.threadStatus == .running }.count
         let slots = fleet.online.reduce(0) { $0 + ($1.capabilities.slots?.parallel ?? 0) }
         let outdated = fleet.workers.filter { $0.online && $0.outdated && !$0.updateRequested }.count
-        return "\(fleet.online.count) of \(fleet.workers.count) online, \(busy) of \(slots) task slots busy." + (outdated > 0 ? " \(outdated) \(outdated == 1 ? "runs" : "run") an older build than this control plane." : "")
+        return "\(fleet.online.count) of \(fleet.workers.count) online, \(busy) of \(Format.plural(slots, "task slot")) busy." + (outdated > 0 ? " \(outdated) \(outdated == 1 ? "runs" : "run") an older build than this control plane." : "")
     }
 
     var body: some View {
@@ -36,6 +36,7 @@ struct MachinesScreen: View {
             VStack(alignment: .leading, spacing: 24) {
                 header
                 PendingMachines()
+                ForEach(SignInRules.targets(in: fleet.workers)) { SignedOutBanner(target: $0) }
                 if sorted.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("No machines yet").font(SF.font(15, .medium))
@@ -78,7 +79,7 @@ struct MachinesScreen: View {
                         .foregroundStyle(SF.muted)
                 }
                 if let limits = fleet.org?.limits, let org = fleet.org {
-                    Text("\(org.name) is on the \(org.plan) plan: \(fleet.workers.filter { !$0.guest }.count) of \(limits.machines) machines, up to \(limits.parallelRuns) tasks queued or running at once.")
+                    Text("\(org.name) is on the \(org.plan) plan: \(fleet.workers.filter { !$0.guest }.count) of \(Format.plural(limits.machines, "machine")), up to \(Format.plural(limits.parallelRuns, "task")) queued or running at once.")
                         .font(SF.font(12))
                         .foregroundStyle(SF.muted)
                 }
@@ -259,15 +260,15 @@ private struct MachineCard: View {
             }
             if let a = c.agents?.codex {
                 AgentChip(name: "Codex", detail: a.version, ok: a.signedIn == true, bad: a.signedIn == false,
-                          help: a.signedIn == false ? "Not signed in: run `codex login` on this machine once" : a.signedIn == true ? "Signed in; \(a.models.count) models" : "Sign-in not checked (older Sidefleet)")
+                          help: a.signedIn == false ? "Not signed in: run `codex login` on this machine once" : a.signedIn == true ? "Signed in; \(Format.plural(a.models.count, "model"))" : "Sign-in not checked (older Sidefleet)")
             }
             if let a = c.agents?.opencode {
                 let none = (a.modelsTotal ?? 0) == 0
-                AgentChip(name: "opencode", detail: none ? a.version : "\(a.modelsTotal ?? 0) models", ok: !none, bad: none,
+                AgentChip(name: "opencode", detail: none ? a.version : Format.plural(a.modelsTotal ?? 0, "model"), ok: !none, bad: none,
                           help: none ? "No provider set up: run `opencode auth login` on this machine (e.g. OpenRouter)" : "Version \(a.version)")
             }
             if let a = c.agents?.ollama {
-                AgentChip(name: "Ollama", detail: "\(a.models.count) models", ok: false, bad: false, help: "Version \(a.version)")
+                AgentChip(name: "Ollama", detail: Format.plural(a.models.count, "model"), ok: false, bad: false, help: "Version \(a.version)")
             }
             if c.agents?.claude == nil, c.agents?.codex == nil, c.agents?.opencode == nil {
                 Text("No coding agent found")
@@ -292,7 +293,7 @@ private struct MachineCard: View {
             }
             Button { stores.repoPickerOpen = true } label: {
                 let chosen = fleet.added.map { keys.intersection($0).count } ?? 0
-                Text("\(keys.count) repos\((fleet.added?.isEmpty ?? true) ? "" : ", \(chosen) chosen")")
+                Text("\(Format.plural(keys.count, "repo"))\((fleet.added?.isEmpty ?? true) ? "" : ", \(chosen) chosen")")
                     .font(SF.font(12))
                     .monospacedDigit()
                     .padding(.horizontal, 8)
@@ -510,7 +511,7 @@ private struct FleetMap: View {
         }
         .frame(height: 300)
         .overlay(alignment: .topTrailing) {
-            (Text("\(beats)").foregroundColor(SF.ink) + Text(" heartbeats while you watched"))
+            (Text("\(beats)").foregroundColor(SF.ink) + Text(" \(Format.noun(beats, "heartbeat")) while you watched"))
                 .font(SF.font(12))
                 .monospacedDigit()
                 .foregroundStyle(SF.muted)
@@ -526,7 +527,7 @@ private struct FleetMap: View {
         .card()
         .onChange(of: fleet.eventCounter) { _, _ in take(fleet.recentEvents) }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Fleet map: \(fleet.online.count) of \(fleet.workers.count) machines online")
+        .accessibilityLabel("Fleet map: \(fleet.online.count) of \(Format.plural(fleet.workers.count, "machine")) online")
     }
 
     private func legend(_ color: Color, _ label: String) -> some View {
@@ -836,7 +837,7 @@ struct RepoPickerSheet: View {
         return VStack(alignment: .leading, spacing: 12) {
             Text("Choose your repos").font(SF.font(15, .semibold))
             Text("Only these appear in the repo menu when you start a task. Machines still report every checkout.").font(SF.font(13)).foregroundStyle(SF.muted)
-            TextField("Search \(stores.fleet.allRepos.count) repos", text: $query)
+            TextField("Search \(Format.plural(stores.fleet.allRepos.count, "repo"))", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .focused($searching)
                 .accessibilityLabel("Search repos")

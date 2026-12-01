@@ -4,7 +4,7 @@
 	import { goto } from '$app/navigation';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
-	import { WORKSPACES, permHint, permName, permsFor } from '../format';
+	import { WORKSPACES, permHint, permName, permsFor, plural } from '../format';
 	import type { AgentId, Worker } from '../types';
 
 	let {
@@ -87,7 +87,7 @@
 						<DropdownMenu.Separator />
 						{#each machines as w (w.id)}
 							<DropdownMenu.RadioItem value={w.id} closeOnSelect>
-								<span class="flex flex-col"><span>{w.display_name}</span>{#if w.capabilities.slots}<span class="tnum {hint}">{w.capabilities.slots.active} of {w.capabilities.slots.parallel} slots busy</span>{/if}</span>
+								<span class="flex flex-col"><span>{w.display_name}</span>{#if w.capabilities.slots}<span class="tnum {hint}">{w.capabilities.slots.active} of {plural(w.capabilities.slots.parallel, 'slot')} busy</span>{/if}</span>
 							</DropdownMenu.RadioItem>
 						{/each}
 					</DropdownMenu.RadioGroup>

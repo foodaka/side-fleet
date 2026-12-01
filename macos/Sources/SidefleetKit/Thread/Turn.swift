@@ -42,6 +42,18 @@ public struct ApprovalItem: Sendable, Hashable, Identifiable {
     public var decidedBy: String?
     public var expiresAt: Date?
     public var at: Date
+    /// `ask` ("Ask me") or `policy` (held by one of the org's policies).
+    public var kind = "ask"
+    public var policyID: String?
+    public var policyName: String?
+    /// What to do about it, in one sentence, from the policy.
+    public var guidance: String?
+    /// What the approval is bound to: a changed command needs a new one.
+    public var digest: String?
+    /// The command as the control plane shows it (redacted).
+    public var command: String?
+
+    public var isPolicyHold: Bool { kind == "policy" }
 
     /// What the agent asks to do: "run a command", "use read from github".
     public var ask: String {
@@ -64,7 +76,7 @@ public struct ApprovalItem: Sendable, Hashable, Identifiable {
         for key in ["command", "file_path", "url", "query"] {
             if let s = input[key]?.string { return s }
         }
-        return nil
+        return command.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     public var detail: String? { main == nil ? input.prettyPrinted() : nil }
@@ -86,6 +98,48 @@ public struct ApprovalItem: Sendable, Hashable, Identifiable {
     }
 }
 
+/// A call one of the org's policies blocked (`policy_denied`), or, while only watching, one it would
+/// have held or blocked (`policy_noted`).
+public struct PolicyNotice: Sendable, Hashable, Identifiable {
+    public var key: String
+    /// True for a block; false for watch mode's note.
+    public var blocked: Bool
+    /// For a note: `require_approval` or `deny`.
+    public var would: String?
+    public var toolName: String
+    public var command: String
+    public var policyName: String?
+    public var reason: String?
+    public var guidance: String?
+    public var at: Date
+    public var id: String { key }
+
+    /// "Blocked by the Push to protected branches rule" / "Balanced would have blocked this".
+    public var headline: String {
+        let rule = policyName.map { "the \($0) rule" } ?? "Sidefleet's policies"
+        if blocked { return "Blocked by \(rule)" }
+        return would == "deny" ? "Noted: Balanced would block this (\(rule))" : "Noted: Balanced would ask you first (\(rule))"
+    }
+
+    /// What to do instead, in plain words.
+    public var advice: String? { guidance ?? reason }
+}
+
+/// The run went back in the queue because its agent's sign-in expired on the machine
+/// (a `status` event with `reason: "signed out"`).
+public struct SignedOutNotice: Sendable, Hashable, Identifiable {
+    public var key: String
+    public var target: SignInTarget
+    /// The agent's own words.
+    public var message: String
+    /// Another machine can take the task now.
+    public var elsewhere: Bool
+    /// What happens to the task, in plain words.
+    public var note: String
+    public var at: Date
+    public var id: String { key }
+}
+
 public enum NoteTone: String, Sendable, Hashable { case muted, err, ok }
 
 public struct Note: Sendable, Hashable, Identifiable {
@@ -101,6 +155,8 @@ public enum TurnItem: Sendable, Hashable, Identifiable {
     case text(key: String, text: String, at: Date)
     case tool(ToolCall)
     case approval(ApprovalItem)
+    case policy(PolicyNotice)
+    case signedOut(SignedOutNotice)
     case note(Note)
     case stderr(key: String, text: String, at: Date)
 
@@ -109,6 +165,8 @@ public enum TurnItem: Sendable, Hashable, Identifiable {
         case .text(let key, _, _), .stderr(let key, _, _): key
         case .tool(let t): t.key
         case .approval(let a): a.key
+        case .policy(let p): p.key
+        case .signedOut(let s): s.key
         case .note(let n): n.key
         }
     }
@@ -120,6 +178,8 @@ public enum ItemGroup: Sendable, Hashable, Identifiable {
     case text(key: String, text: String)
     case tools(key: String, [ToolCall])
     case approval(ApprovalItem)
+    case policy(PolicyNotice)
+    case signedOut(SignedOutNotice)
     case note(Note)
     case log(key: String, [String])
 
@@ -127,6 +187,8 @@ public enum ItemGroup: Sendable, Hashable, Identifiable {
         switch self {
         case .text(let key, _), .tools(let key, _), .log(let key, _): key
         case .approval(let a): a.key
+        case .policy(let p): p.key
+        case .signedOut(let s): s.key
         case .note(let n): n.key
         }
     }
@@ -264,6 +326,10 @@ public struct Turn: Sendable, Hashable, Identifiable {
                 }
             case .approval(let a):
                 out.append(.approval(a))
+            case .policy(let p):
+                out.append(.policy(p))
+            case .signedOut(let s):
+                out.append(.signedOut(s))
             case .note(let n):
                 out.append(.note(n))
             case .stderr(let key, let text, _):
@@ -317,6 +383,20 @@ public struct Turn: Sendable, Hashable, Identifiable {
                 activity = "queued"
                 if p["started_early"]?.bool == true { run.startAt = nil }
                 if p["moved_from"]?.string != nil { movedFromMachine = p["lost_worker"]?.string }
+                if p["reason"]?.string == "signed out" {
+                    let agent = p["agent"]?.string.flatMap(AgentID.init(rawValue:)) ?? run.agent
+                    let worker = p["worker_id"]?.string ?? run.workerID ?? ""
+                    let target = SignInTarget(workerID: worker, machine: p["machine"]?.string ?? worker, agent: agent)
+                    let elsewhere = p["elsewhere"]?.bool ?? false
+                    let note = p["note"]?.string ?? (elsewhere
+                        ? "\(Format.agentName(agent)) is signed out on \(target.machine); another machine will take it."
+                        : "\(Format.agentName(agent)) is signed out on \(target.machine). The task waits until it is signed in again.")
+                    items.append(.signedOut(SignedOutNotice(key: key, target: target, message: p["message"]?.string ?? "", elsewhere: elsewhere, note: note, at: ev.at)))
+                    // It no longer runs there.
+                    run.workerID = nil
+                    run.startedAt = nil
+                    machine = nil
+                }
             } else if status == .running {
                 run.startedAt = run.startedAt ?? ev.at
                 run.workerID = p["worker_id"]?.string ?? run.workerID
@@ -411,8 +491,15 @@ public struct Turn: Sendable, Hashable, Identifiable {
             items.append(.approval(ApprovalItem(
                 key: key, id: p["id"]?.string ?? "", runID: run.id, name: p["tool_name"]?.string ?? "tool",
                 summary: p["summary"]?.string ?? "", input: p["input"] ?? .object([:]), status: p["status"]?.string ?? "pending",
-                message: nil, decidedBy: nil, expiresAt: p["expires_at"]?.string.flatMap(Timestamp.parse), at: ev.at)))
+                message: nil, decidedBy: nil, expiresAt: p["expires_at"]?.string.flatMap(Timestamp.parse), at: ev.at,
+                kind: p["kind"]?.string ?? "ask", policyID: p["policy"]?["id"]?.string, policyName: p["policy"]?["name"]?.string,
+                guidance: p["guidance"]?.string, digest: p["digest"]?.string, command: p["command"]?.string)))
             activity = "Waiting for you to approve"
+        case "policy_denied", "policy_noted":
+            items.append(.policy(PolicyNotice(
+                key: key, blocked: ev.kind == "policy_denied", would: p["would"]?.string, toolName: p["tool_name"]?.string ?? "tool",
+                command: p["command"]?.string ?? "", policyName: p["policy"]?["name"]?.string, reason: p["reason"]?.string,
+                guidance: p["guidance"]?.string, at: ev.at)))
         case "approval_decided":
             if let id = p["id"]?.string {
                 setStatus(id, status: p["status"]?.string ?? "denied", decidedBy: p["decided_by"]?.string, message: p["message"]?.string)

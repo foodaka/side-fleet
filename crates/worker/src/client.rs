@@ -22,6 +22,8 @@ pub enum Claimed {
     Run(Box<Run>),
     /// New projects to make (the page asked for them), in place of a run.
     NewRepos(Vec<NewRepoJob>),
+    /// Agents to sign in (the page asked), in place of a run.
+    SignIns(Vec<sidefleet_core::SignInJob>),
 }
 
 #[derive(Clone)]
@@ -262,7 +264,7 @@ impl ControlClient {
                 busy_repos: busy_repos.to_vec(),
                 agents: agents.to_vec(),
                 slots: Some(slots.clone()),
-                kinds: vec!["agent".into(), "restore".into(), "fork".into(), "pr".into(), "integrate".into(), "handoff".into(), "merge".into(), "new_repo".into()],
+                kinds: vec!["agent".into(), "restore".into(), "fork".into(), "pr".into(), "integrate".into(), "handoff".into(), "merge".into(), "new_repo".into(), "sign_in".into()],
                 wait_secs: (!wait.is_zero()).then_some(wait.as_secs()),
             })
             .send()
@@ -275,9 +277,16 @@ impl ControlClient {
         if r.status() == StatusCode::ACCEPTED {
             #[derive(serde::Deserialize)]
             struct Jobs {
+                #[serde(default)]
                 new_repos: Vec<NewRepoJob>,
+                #[serde(default)]
+                sign_ins: Vec<sidefleet_core::SignInJob>,
             }
-            return Ok(Claimed::NewRepos(r.json::<Jobs>().await.context("claim response")?.new_repos));
+            let jobs = r.json::<Jobs>().await.context("claim response")?;
+            if !jobs.sign_ins.is_empty() {
+                return Ok(Claimed::SignIns(jobs.sign_ins));
+            }
+            return Ok(Claimed::NewRepos(jobs.new_repos));
         }
         Ok(Claimed::Run(Box::new(r.json().await.context("claim response")?)))
     }
@@ -355,6 +364,44 @@ impl ControlClient {
         Ok(r.json().await?)
     }
 
+    /// Check a tool call against the org's policies (the execution gateway). `None`: this
+    /// control plane has no policy route (it predates the control plane), so nothing is checked.
+    pub async fn check_policy(&self, run_id: Uuid, req: &serde_json::Value) -> Result<Option<serde_json::Value>> {
+        let post = self.http.post(self.url(&format!("/v1/worker/runs/{run_id}/policy?worker_id={}", self.worker_id))).bearer_auth(&self.token);
+        let r = self.body(post, req)?.send().await.context("policy check failed")?;
+        // An unknown route answers 404 with no body; a missing run says so.
+        if r.status() == StatusCode::NOT_FOUND {
+            let body = r.text().await.unwrap_or_default();
+            if body.trim().is_empty() {
+                return Ok(None);
+            }
+            anyhow::bail!("policy check failed (404): {}", brief_body(&body));
+        }
+        let r = Self::check(r).await.map_err(|e| anyhow!("{e}"))?;
+        Ok(Some(r.json().await?))
+    }
+
+    /// How a sign-in the page asked for is going.
+    pub async fn sign_in_update(&self, id: Uuid, update: &sidefleet_core::SignInUpdate) -> Result<()> {
+        let req = self.http.post(self.url(&format!("/v1/worker/sign-ins/{id}?worker_id={}", self.worker_id))).bearer_auth(&self.token);
+        let r = self.body(req, update)?.send().await.context("sign-in update failed")?;
+        Self::check(r).await.map_err(|e| anyhow!("{e}"))?;
+        Ok(())
+    }
+
+    /// A code the person pasted for a sign-in (handed over once), or that they gave up.
+    pub async fn sign_in_control(&self, id: Uuid) -> Result<sidefleet_core::SignInControl> {
+        let r = self
+            .http
+            .get(self.url(&format!("/v1/worker/sign-ins/{id}?worker_id={}", self.worker_id)))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("sign-in control failed")?;
+        let r = Self::check(r).await.map_err(|e| anyhow!("{e}"))?;
+        Ok(r.json().await?)
+    }
+
     /// An approval as it stands (expired or cancelled once past its deadline or run).
     pub async fn approval(&self, run_id: Uuid, id: Uuid) -> Result<Approval> {
         let r = self
@@ -394,10 +441,10 @@ impl ControlClient {
         Ok(r.bytes().await?.to_vec())
     }
 
-    pub async fn finish(&self, run_id: Uuid, status: RunStatus, result: Option<Value>, usage_limit: Option<UsageLimit>) -> Result<Run> {
+    pub async fn finish(&self, run_id: Uuid, status: RunStatus, result: Option<Value>, usage_limit: Option<UsageLimit>, signed_out: Option<String>) -> Result<Run> {
         let req = self.http.post(self.url(&format!("/v1/worker/runs/{run_id}/finish?worker_id={}", self.worker_id))).bearer_auth(&self.token);
         let r = self
-            .body(req, &FinishRunRequest { status, result, usage_limit })?
+            .body(req, &FinishRunRequest { status, result, usage_limit, signed_out })?
             .send()
             .await
             .context("finish request failed")?;

@@ -36,7 +36,7 @@ export type Item =
 			at: string;
 	  }
 	| {
-			/** A tool call waiting for (or given) your decision ("Ask me"). */
+			/** A tool call waiting for (or given) your decision: "Ask me", or held by a policy. */
 			kind: 'approval';
 			key: string;
 			id: string;
@@ -48,6 +48,40 @@ export type Item =
 			message: string | null;
 			decidedBy: string | null;
 			expiresAt: string;
+			at: string;
+			/** `policy` when a policy held it; `ask` for the "Ask me" permission mode. */
+			holdKind: 'ask' | 'policy';
+			policy: { id: string; name: string } | null;
+			/** What to do instead, in one sentence. */
+			guidance: string | null;
+			/** The command it wants to run, redacted. */
+			command: string | null;
+	  }
+	| {
+			/** A call a policy blocked (`denied`), or in watch mode one it would have held or blocked (`noted`). */
+			kind: 'policy';
+			key: string;
+			outcome: 'denied' | 'noted';
+			/** For `noted`: what enforcing would have done. */
+			would: 'deny' | 'require_approval' | null;
+			name: string;
+			command: string;
+			policy: { id: string; name: string } | null;
+			reason: string | null;
+			guidance: string | null;
+			at: string;
+	  }
+	| {
+			/** The run went back in the queue because its agent's sign-in expired on the machine. */
+			kind: 'signed_out';
+			key: string;
+			agent: AgentId;
+			machine: string;
+			workerId: string | null;
+			/** What happens to the task now, from the control plane. */
+			note: string;
+			/** A machine took the task again since. */
+			resumed: boolean;
 			at: string;
 	  }
 	| { kind: 'note'; key: string; tone: 'muted' | 'err' | 'ok'; text: string; at: string; href?: string }
@@ -147,6 +181,8 @@ export class Thread {
 	live = $derived(!!this.latest && (this.latest.status === 'queued' || this.latest.status === 'running'));
 	/** The message being worked on: the running one, else the latest (messages can wait behind it). */
 	current = $derived(this.runs.findLast((r) => r.status === 'running') ?? this.latest);
+	/** How many tool calls wait for someone's OK right now (on the running message). */
+	held = $derived(this.live ? this.turns.reduce((n, t) => n + t.items.filter((i) => i.kind === 'approval' && i.status === 'pending').length, 0) : 0);
 	branch = $derived(this.turns.find((t) => t.branch)?.branch ?? null);
 	machine = $derived(this.turns.findLast((t) => t.machine)?.machine ?? null);
 	hasSession = $derived(this.runs.some((r) => !!r.session_id));
@@ -376,12 +412,23 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 				t.items.push({ kind: 'note', key, at: ev.at, tone: 'muted', text: `${p.lost_worker ?? t.machine ?? 'The machine'} stopped responding. Moving the task to another machine.` });
 				break;
 			}
+			if (p.status === 'queued' && p.reason === 'signed out') {
+				t.activity = 'queued';
+				run.worker_id = null;
+				run.started_at = null;
+				t.items.push({
+					kind: 'signed_out', key, at: ev.at, agent: (p.agent ?? run.agent) as AgentId, machine: p.machine ?? p.worker_id ?? 'its machine',
+					workerId: p.worker_id ?? null, note: p.note ?? '', resumed: false
+				});
+				break;
+			}
 			if (p.status === 'queued') {
 				t.activity = 'queued';
 				if (p.started_early) run.start_at = null;
 				if (p.moved_from) t.movedFrom = p.lost_worker ?? null;
 			}
 			else if (p.status === 'running') {
+				for (const it of t.items) if (it.kind === 'signed_out') it.resumed = true;
 				run.started_at ??= ev.at;
 				run.worker_id = p.worker_id ?? run.worker_id;
 				t.machine = run.worker_id;
@@ -468,9 +515,19 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 		case 'approval_requested':
 			t.items.push({
 				kind: 'approval', key, id: p.id, runId: run.id, name: p.tool_name, summary: p.summary ?? '',
-				input: p.input ?? {}, status: p.status ?? 'pending', message: null, decidedBy: null, expiresAt: p.expires_at, at: ev.at
+				input: p.input ?? {}, status: p.status ?? 'pending', message: null, decidedBy: null, expiresAt: p.expires_at, at: ev.at,
+				holdKind: p.kind === 'policy' ? 'policy' : 'ask', policy: p.policy ?? null, guidance: p.guidance ?? null, command: p.command ?? null
 			});
 			t.activity = 'Waiting for you to approve';
+			break;
+		case 'policy_denied':
+		case 'policy_noted':
+			t.items.push({
+				kind: 'policy', key, outcome: ev.kind === 'policy_denied' ? 'denied' : 'noted',
+				would: p.would === 'deny' || p.would === 'require_approval' ? p.would : null,
+				name: p.tool_name ?? '', command: p.command ?? p.tool_name ?? '', policy: p.policy ?? null,
+				reason: p.reason ?? null, guidance: p.guidance ?? null, at: ev.at
+			});
 			break;
 		case 'approval_decided': {
 			const a = t.items.find((x) => x.kind === 'approval' && x.id === p.id);

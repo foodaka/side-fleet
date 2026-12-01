@@ -46,6 +46,7 @@ fn row_to_run(r: &PgRow) -> Run {
         created_by: r.get("created_by"),
         room_id: r.get("room_id"),
         start_at: r.get("start_at"),
+        enforcement: None,
     }
 }
 
@@ -1198,6 +1199,80 @@ pub async fn get_run(pool: &PgPool, org: Uuid, id: Uuid) -> sqlx::Result<Option<
     Ok(row.as_ref().map(row_to_run))
 }
 
+/// Why a queued thread waits, when a machine could run it but won't now: every online machine
+/// that could run its waiting message has that agent suspended (`agent_suspended`), or has all
+/// its task slots taken (`busy`, with the tasks holding them). None when one could take it now
+/// (it waits its turn), or when no machine could at all (the page already says so).
+pub async fn queue_block(pool: &PgPool, root: Uuid) -> sqlx::Result<Option<Value>> {
+    let rows = sqlx::query(&format!(
+        "SELECT w.id AS worker_id, w.display_name, w.slots_parallel, w.slots_active,
+                a.id AS agent_id, a.name AS agent_name, a.suspended_at, a.suspended_by, a.suspend_reason, r.agent
+           FROM runs r
+           JOIN workers w ON {CAN_RUN}
+           LEFT JOIN agents a ON a.org_id = w.org_id AND a.worker_id = w.id AND a.kind = r.agent AND a.source = 'discovered'
+          WHERE r.id = (SELECT q.id FROM runs q WHERE (q.id = $1 OR q.parent_id = $1) AND q.status = 'queued' AND (q.start_at IS NULL OR q.start_at <= now())
+                         ORDER BY q.created_at LIMIT 1)
+          ORDER BY w.id"
+    ))
+    .bind(root)
+    .fetch_all(pool)
+    .await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let suspended = |r: &sqlx::postgres::PgRow| r.get::<Option<DateTime<Utc>>, _>("suspended_at").is_some();
+    if rows.iter().all(suspended) {
+        let r = &rows[0];
+        let agent = Agent::parse(r.get::<&str, _>("agent")).unwrap_or(Agent::Claude);
+        return Ok(Some(json!({
+            "reason": "agent_suspended",
+            "agent_id": r.get::<Option<Uuid>, _>("agent_id"),
+            "agent": agent.as_str(),
+            "agent_name": r.get::<Option<String>, _>("agent_name"),
+            "machine": r.get::<String, _>("display_name"),
+            "worker_id": r.get::<String, _>("worker_id"),
+            "by": r.get::<Option<String>, _>("suspended_by"),
+            "why": r.get::<Option<String>, _>("suspend_reason"),
+            "at": r.get::<Option<DateTime<Utc>>, _>("suspended_at"),
+        })));
+    }
+    // Every machine that could take it is full (one that doesn't report its slots never is).
+    let full = |r: &&sqlx::postgres::PgRow| {
+        let (p, a) = (r.get::<Option<i32>, _>("slots_parallel"), r.get::<Option<i32>, _>("slots_active"));
+        matches!((p, a), (Some(p), Some(a)) if p > 0 && a >= p)
+    };
+    let open: Vec<_> = rows.iter().filter(|r| !suspended(r)).collect();
+    if !open.iter().all(full) {
+        return Ok(None);
+    }
+    let r = open[0];
+    let worker: String = r.get("worker_id");
+    let holders = sqlx::query(
+        "SELECT COALESCE(l.parent_id, l.id) AS task_id, COALESCE(root.task, l.task) AS title,
+                EXISTS (SELECT 1 FROM approvals p WHERE p.run_id = l.id AND p.status = 'pending' AND p.expires_at > now()) AS waiting_on_you
+           FROM runs l LEFT JOIN runs root ON root.id = l.parent_id
+          WHERE l.worker_id = $1 AND l.status = 'running' AND l.org_id = (SELECT org_id FROM runs WHERE id = $2)
+          ORDER BY waiting_on_you DESC, l.started_at",
+    )
+    .bind(&worker)
+    .bind(root)
+    .fetch_all(pool)
+    .await?;
+    Ok(Some(json!({
+        "reason": "busy",
+        "machine": r.get::<String, _>("display_name"),
+        "worker_id": worker,
+        "busy": r.get::<Option<i32>, _>("slots_active"),
+        "slots": r.get::<Option<i32>, _>("slots_parallel"),
+        "machines": open.len(),
+        "holders": holders.iter().map(|h| json!({
+            "task_id": h.get::<Uuid, _>("task_id"),
+            "title": h.get::<String, _>("title").lines().next().unwrap_or_default().chars().take(120).collect::<String>(),
+            "waiting_on_you": h.get::<bool, _>("waiting_on_you"),
+        })).collect::<Vec<_>>(),
+    })))
+}
+
 /// Root runs (threads), pinned ones first (so the limit never drops them), then newest activity first, with thread status (the running
 /// message if any, else the latest), follow-up count, and what that message runs with.
 pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> sqlx::Result<Vec<RunSummary>> {
@@ -1227,7 +1302,7 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
     .bind(org)
     .fetch_all(pool)
     .await?;
-    Ok(rows
+    let mut out: Vec<RunSummary> = rows
         .iter()
         .map(|r| {
             let ts: String = r.get("thread_status");
@@ -1244,9 +1319,15 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
                 latest_model: r.get("latest_model"),
                 latest_effort: r.get("latest_effort"),
                 latest_worker_id: r.get("latest_worker_id"),
+                blocked: None,
             }
         })
-        .collect())
+        .collect();
+    // A queued thread only a suspended agent could run says so.
+    for s in out.iter_mut().filter(|s| s.thread_status == RunStatus::Queued) {
+        s.blocked = queue_block(pool, s.run.id).await?;
+    }
+    Ok(out)
 }
 
 pub async fn events_since(pool: &PgPool, run_id: Uuid, from_seq: i64) -> sqlx::Result<Vec<RunEvent>> {
@@ -1510,7 +1591,8 @@ const CAN_RUN: &str = "w.org_id = r.org_id
                   WHERE info.repo->>'name' = r.repo OR info.repo->>'id' = r.repo)
       AND (w.capabilities->'agents' ? r.agent
            OR (r.agent = 'claude' AND COALESCE(w.capabilities->'agents', '{}'::jsonb) - 'ollama' = '{}'::jsonb))
-      AND NOT EXISTS (SELECT 1 FROM worker_limits l WHERE l.org_id = w.org_id AND l.worker_id = w.id AND l.agent = r.agent AND l.until > now())";
+      AND NOT EXISTS (SELECT 1 FROM worker_limits l WHERE l.org_id = w.org_id AND l.worker_id = w.id AND l.agent = r.agent AND l.until > now())
+      AND NOT (COALESCE(w.capabilities->'signed_out', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('agent', r.agent)))";
 
 /// How long a new run waits for the least busy machine before any machine that
 /// can run it may take it (that machine may have the repo busy, or be slow to poll).
@@ -1714,7 +1796,8 @@ pub async fn claim_run(
 pub enum FinishOutcome {
     /// Finished; the events to broadcast (a `usage_limit` event, then the status).
     Finished(Run, Vec<RunEvent>),
-    /// The run hit this machine's usage limit and went back in the queue for another machine.
+    /// The run hit this machine's usage limit, or the agent's sign-in had expired, and it went
+    /// back in the queue.
     Requeued(Run, Vec<RunEvent>),
     NotFound,
     NotOwner,
@@ -1733,6 +1816,7 @@ pub async fn finish_run(
     status: RunStatus,
     result: Option<Value>,
     usage_limit: Option<&UsageLimit>,
+    signed_out: Option<&str>,
 ) -> sqlx::Result<FinishOutcome> {
     debug_assert!(status.is_terminal());
     let mut tx = pool.begin().await?;
@@ -1747,6 +1831,61 @@ pub async fn finish_run(
     }
     // Whatever the agent was still waiting on can no longer be answered.
     let mut events = crate::approvals::cancel_pending(&mut tx, run_id).await?;
+    if let (Some(message), RunStatus::Failed) = (signed_out, status) {
+        // The agent's sign-in on this machine expired: that machine takes no more tasks for
+        // it (until it is signed in again), and this one goes back in the queue.
+        let message: String = sidefleet_core::redact(message).chars().take(300).collect();
+        sqlx::query(
+            "UPDATE workers SET capabilities = jsonb_set(capabilities, '{signed_out}',
+                    COALESCE(capabilities->'signed_out', '[]'::jsonb) || jsonb_build_array(jsonb_build_object('agent', $2::text, 'since', now(), 'message', $3::text)))
+              WHERE id = $1 AND token_hash = (SELECT token_hash FROM workers WHERE org_id = $4 AND id = $1)
+                AND NOT (COALESCE(capabilities->'signed_out', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('agent', $2::text)))",
+        )
+        .bind(worker_id)
+        .bind(run.agent.as_str())
+        .bind(&message)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+        let machine: String = sqlx::query_scalar("SELECT display_name FROM workers WHERE org_id = $1 AND id = $2")
+            .bind(org)
+            .bind(worker_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or_else(|| worker_id.to_string());
+        // Another machine may take it now, unless the thread must stay on this one.
+        let elsewhere: bool = run.pinned_worker_id.is_none()
+            && sqlx::query(&format!("SELECT EXISTS (SELECT 1 FROM workers w WHERE w.id <> $2 AND {CAN_RUN}) AS ok FROM runs r WHERE r.id = $1"))
+                .bind(run_id)
+                .bind(worker_id)
+                .fetch_one(&mut *tx)
+                .await?
+                .get::<bool, _>("ok");
+        let row = sqlx::query(&format!(
+            "UPDATE runs SET status = 'queued', worker_id = NULL, started_at = NULL, session_id = NULL WHERE id = $1 RETURNING {RUN_COLS}"
+        ))
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let name = run.agent.display_name();
+        let waiting = if elsewhere {
+            format!("{name} is signed out on {machine}; another machine will take it.")
+        } else {
+            format!("{name} is signed out on {machine}, and no other machine can take it. It waits until {name} is signed in again.")
+        };
+        events.push(
+            append_event_locked(
+                &mut tx,
+                run_id,
+                "status",
+                &json!({"status": "queued", "reason": "signed out", "agent": run.agent.as_str(), "worker_id": worker_id,
+                        "machine": machine, "message": message, "elsewhere": elsewhere, "note": waiting}),
+            )
+            .await?,
+        );
+        tx.commit().await?;
+        return Ok(FinishOutcome::Requeued(row_to_run(&row), events));
+    }
     if let (Some(limit), RunStatus::Failed) = (usage_limit, status) {
         // The reset time the agent reported, if it is ahead of us; otherwise an hour.
         let now = Utc::now();
@@ -2309,6 +2448,18 @@ pub async fn set_added_repos(pool: &PgPool, org: Uuid, names: &[String]) -> sqlx
         .execute(&mut *tx)
         .await?;
     tx.commit().await
+}
+
+/// The agents whose sign-in expired on machine `worker_id` (as the control plane holds it).
+pub async fn signed_out_agents(pool: &PgPool, org: Uuid, worker_id: &str) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT e->>'agent' FROM workers w, jsonb_array_elements(COALESCE(w.capabilities->'signed_out', '[]'::jsonb)) e
+          WHERE w.org_id = $1 AND w.id = $2",
+    )
+    .bind(org)
+    .bind(worker_id)
+    .fetch_all(pool)
+    .await
 }
 
 #[cfg(test)]

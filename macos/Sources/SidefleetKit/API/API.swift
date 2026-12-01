@@ -94,6 +94,11 @@ public struct API: Sendable {
         try await post("/v1/runs/\(run)/approvals/\(approval)/\(approve ? "approve" : "deny")")
     }
 
+    /// Approve a call a policy held, and stop asking about exactly this action in its repo or for its agent.
+    public func alwaysAllow(approval: String, scope: AlwaysScope) async throws -> AlwaysAllowed {
+        try await post("/v1/approvals/\(approval)/always", ["scope": .string(scope.rawValue)])
+    }
+
     public func image(_ id: String) async throws -> Data { try await backend.send("GET", "/v1/images/\(id)", body: nil) }
 
     // MARK: Inbox
@@ -117,6 +122,19 @@ public struct API: Sendable {
     public func workerTokens(org: String) async throws -> [WorkerToken] { try await get("/v1/orgs/\(org)/tokens") }
     public func createWorkerToken(org: String, name: String) async throws -> WorkerToken { try await post("/v1/orgs/\(org)/tokens", ["name": .string(name)]) }
     public func revokeWorkerToken(org: String, id: String) async throws { try await call("DELETE", "/v1/orgs/\(org)/tokens/\(id)") }
+
+    // MARK: Control plane
+
+    /// The org's enforcement mode; an older control plane answers 404, which means off.
+    public func controlMode() async throws -> ControlMode { try await get("/v1/control/mode") }
+
+    /// Org owners: pick a mode, which also applies its preset to the policies nobody edited.
+    public func setControlMode(_ mode: EnforcementMode) async throws -> ControlMode {
+        try Self.decode(try await backend.send("PUT", "/v1/control/mode", body: ["mode": .string(mode.rawValue)]))
+    }
+
+    /// What watch mode saw since the mode was chosen.
+    public func controlInsight() async throws -> ControlInsight { try await get("/v1/control/insight") }
 
     // MARK: Orgs and preferences
 

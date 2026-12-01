@@ -11,14 +11,19 @@
 	import GitMerge from '@lucide/svelte/icons/git-merge';
 	import AlarmClock from '@lucide/svelte/icons/alarm-clock';
 	import { fleet } from '../state.svelte';
-	import { agentModel, agentName, clock, durationMs, effortName, permName, repoLabel, scheduled, startTime, until } from '../format';
+	import { agentModel, agentName, clock, durationMs, effortName, permName, repoLabel, scheduled, startTime, until, plural } from '../format';
 	import ToolGroup from './ToolGroup.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
+	import PolicyNote from './PolicyNote.svelte';
+	import SignedOutNotice from '../ui/SignedOutNotice.svelte';
+	import SuspendedNotice from '../ui/SuspendedNotice.svelte';
 	import ToolImages from './ToolImages.svelte';
 	import AttachedFiles from './AttachedFiles.svelte';
 	import ChangesCard from '../diff/ChangesCard.svelte';
 	import ForkDialog from './ForkDialog.svelte';
 	import type { Turn } from '../thread.svelte';
+	import type { BusyBlock, SuspendedBlock } from '../types';
+	import BusyNotice from '../ui/BusyNotice.svelte';
 
 	let {
 		turn,
@@ -26,6 +31,7 @@
 		prev,
 		live,
 		waiting = false,
+		blocked = null,
 		onsendnow,
 		oncancel,
 		onstartnow,
@@ -40,6 +46,8 @@
 		live: boolean;
 		/** A message queued behind one that is still running. */
 		waiting?: boolean;
+		/** Why the thread's queued message can't start: its agent is suspended. */
+		blocked?: SuspendedBlock | BusyBlock | null;
 		onsendnow?: () => void;
 		oncancel?: () => void;
 		/** Start a task scheduled for later now; absent when it isn't yours. */
@@ -183,6 +191,10 @@
 					<button type="button" class="rounded-full px-2 py-1 whitespace-nowrap hover:bg-accent hover:text-foreground" onclick={oncancel}>Cancel</button>
 				{/if}
 			</p>
+		{:else if blocked?.reason === 'busy' && !waiting && turn.activity === 'queued' && !turn.machine}
+			<BusyNotice block={blocked} />
+		{:else if blocked?.reason === 'agent_suspended' && !waiting && turn.activity === 'queued' && !turn.machine}
+			<SuspendedNotice agent={blocked.agent} machine={blocked.machine} agent_id={blocked.agent_id} name={blocked.agent_name} by={blocked.by} why={blocked.why} at={blocked.at} />
 		{:else if !waiting && !isRestore && !isPr && !isIntegrate && !isHandoff && ((turn.activity === 'queued' && !turn.machine) || (turn.machine && (relocated || switched)))}
 			<Collapsible.Root class="group/setup">
 				<Collapsible.Trigger class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-left text-xs text-muted-foreground hover:text-foreground">
@@ -213,6 +225,14 @@
 					<ToolGroup tools={it.tools} {live} />
 				{:else if it.kind === 'approval'}
 					<ApprovalCard item={it} agent={run.agent} {live} {ondecide} />
+				{:else if it.kind === 'policy'}
+					<PolicyNote item={it} />
+				{:else if it.kind === 'signed_out'}
+					{#if it.resumed}
+						<p class="py-1 text-[13px] text-muted-foreground">{agentName(it.agent)} on {it.machine} was signed out; the task went back in the queue and started again.</p>
+					{:else}
+						<SignedOutNotice class="my-1.5" worker_id={it.workerId} machine={it.machine} agent={it.agent} text={it.note || undefined} />
+					{/if}
 				{:else if it.kind === 'note'}
 					<p class="py-1 text-[13px] {it.tone === 'err' ? 'text-err-ink' : it.tone === 'ok' ? 'text-ok-ink' : 'text-muted-foreground'}">{#if it.href}<a href={it.href} target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:opacity-80">{it.text}</a>{:else}{it.text}{/if}</p>
 				{:else if it.kind === 'stderr-group'}
@@ -251,7 +271,7 @@
 				{#if !turn.result.ok}<span class="text-err-ink">{agentName(run.agent)} reported an error{turn.result.subtype && turn.result.subtype !== 'error' ? ` (${turn.result.subtype})` : ''}</span>{/if}
 				{#if turn.result.durationMs != null}<span>{durationMs(turn.result.durationMs)}</span>{/if}
 				{#if turn.result.turns != null}<span>{turn.result.turns} turn{turn.result.turns === 1 ? '' : 's'}</span>{/if}
-				{#if turn.result.cost != null}<span>${turn.result.cost.toFixed(2)}</span>{:else if turn.result.tokens}<span>{turn.result.tokens.toLocaleString()} tokens</span>{/if}
+				{#if turn.result.cost != null}<span>${turn.result.cost.toFixed(2)}</span>{:else if turn.result.tokens}<span>{plural(turn.result.tokens, 'token')}</span>{/if}
 			</p>
 		{/if}
 

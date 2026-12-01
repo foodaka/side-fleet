@@ -439,12 +439,12 @@ Opening the page, <u>signed in</u>.</span></pre>
 			<!-- ───────────────────────── Security ───────────────────────── -->
 			<section class="cell split reveal" id="security" aria-labelledby="sec-title">
 				<div class="split-copy">
-					<h2 id="sec-title">Your code never leaves your machines</h2>
-					<p>Sidefleet is a control plane and a worker you run yourself. There's no Sidefleet cloud in the middle: the agents run where your code already lives.</p>
+					<h2 id="sec-title">Your repos stay on your machines</h2>
+					<p>Agents run where your code already lives, and repos are never uploaded. The control plane sees what the agent says and does: its messages, its tool calls, up to 2&nbsp;KB of each tool result and the diff of each change it makes, with anything that looks like a secret redacted. Use the hosted one and that goes to our servers. Host it yourself and it stays on yours.</p>
 				</div>
 				<div class="split-art">
 					<ol class="rules">
-						<li><span>01</span><div><b>No open ports.</b> Workers only make outbound HTTP calls to your control plane: register, heartbeat, claim, events.</div></li>
+						<li><span>01</span><div><b>No open ports.</b> Workers only make outbound HTTP calls to the control plane: register, heartbeat, claim, events.</div></li>
 						<li><span>02</span><div><b>No API keys to hand over.</b> Claude Code and Codex use the sign-in already on that machine.</div></li>
 						<li><span>03</span><div><b>Secrets redacted twice.</b> Anything that looks like a credential is scrubbed on the worker, then again on the control plane.</div></li>
 						<li><span>04</span><div><b>Tokens stored as SHA-256 digests</b> and never logged.</div></li>
@@ -540,7 +540,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 				<h2 id="faq-title">Questions</h2>
 				<div class="qs">
 					<details><summary>Does it need API keys?</summary><p>Not for Claude Code or Codex: Sidefleet uses the login already on each machine, so usage counts against that account's plan. opencode brings any other model through its own providers, like OpenRouter or a local Ollama.</p></details>
-					<details><summary>Where does my code go?</summary><p>Nowhere new. Agents run on your machines, in worktrees of checkouts that are already there. The control plane, yours or the hosted one, only sees the agent's narration and tool calls, with secrets redacted.</p></details>
+					<details><summary>Where does my code go?</summary><p>Nowhere new. Agents run on your machines, in worktrees of checkouts that are already there. The control plane, yours or the hosted one, sees the agent's messages, its tool calls, up to 2&nbsp;KB of each tool result (which can include parts of files it read) and the diffs of the changes it makes, with secrets redacted.</p></details>
 					<details><summary>Can I use it from my phone?</summary><p>Yes. The page works on any browser that can reach your control plane. Put it on Tailscale and it's reachable from your phone anywhere, without exposing it to the internet.</p></details>
 					<details><summary>My laptop went to sleep mid-task. Is the work lost?</summary><p>Not if the task has “Move if it drops” on: the worker pushes the task's own <code>sidefleet/…</code> branch as it goes, and another machine with the repo continues from the last pushed commit. Without it, the task stops with the machine.</p></details>
 					<details><summary>Is there a hosted version?</summary><p>Yes, at app.sidefleet.xyz: sign in with GitHub and connect up to 2 machines for free. The worker is MIT open source and runs on your machines, so your code doesn't move. <a href="https://app.sidefleet.xyz/auth/github/login">Start free</a>.</p></details>

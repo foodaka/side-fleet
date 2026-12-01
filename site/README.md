@@ -3,7 +3,8 @@
 The marketing site: one static page, no build step. `index.html`, `styles.css`,
 `fibres.js` (the canvas strands and their travelling pulses) and `page.js` (the
 animated stories in each section). Screenshots in `img/` are copies of
-`docs/screenshots/`; Inter is the same font file the app ships.
+`docs/screenshots/`, except the `cp-*` ones: the control plane's screens, taken from a `sidefleet up`
+with made-up tasks, in light and dark; Inter is the same font file the app ships.
 
 Preview it:
 

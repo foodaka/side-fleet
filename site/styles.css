@@ -422,6 +422,55 @@ h2 { font-size: clamp(32px, 3.6vw, 44px); line-height: 1.08; }
 .rules b { color: var(--ink); font-weight: 500; }
 #security .split-art { border-right: 0; padding: 56px 64px 56px 0; }
 
+/* Guardrails: the policy check on each command */
+.badge.err { background: var(--err-soft); color: var(--err-ink); }
+.badge.hold { background: var(--queue-soft); color: var(--queue-ink); }
+.gate { width: min(560px, 100%); background: var(--card); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow); overflow: hidden; }
+.gate-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.gate-head > span:first-child { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.gate-head > span:first-child b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gate-head svg { width: 16px; height: 16px; }
+.gate-mode { font-size: 12px; color: var(--muted); border: 1px solid var(--line-2); border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+.gate-feed { display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; padding: 14px 18px; height: 208px; overflow: hidden; }
+.gate-feed > * { animation: pop 0.35s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.gr { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 10px; font-size: 13px; }
+.gr .k { font-family: var(--mono); font-size: 11.5px; color: var(--muted); background: var(--tint); border: 1px solid var(--line); border-radius: 6px; padding: 1px 0; text-align: center; }
+.gr code { font-size: 12.5px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gr .why { grid-column: 2 / -1; margin-top: -5px; font-size: 12px; color: var(--muted); }
+.gate-ask { margin: 0 12px 12px; border: 1px solid color-mix(in oklab, var(--queue) 45%, var(--line)); background: color-mix(in oklab, var(--queue) 5%, var(--card)); border-radius: 14px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; opacity: 0.35; transition: opacity 0.4s, border-color 0.4s, background 0.4s; }
+.gate-ask.on { opacity: 1; }
+.gate-ask.done { border-color: color-mix(in oklab, var(--ok) 40%, var(--line)); background: color-mix(in oklab, var(--ok) 5%, var(--card)); }
+.ga-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 13.5px; }
+.ga-top b { font-weight: 600; }
+.ga-top small { font-size: 12px; color: var(--muted); }
+.ga-cmd { display: block; font-size: 12px; color: var(--ink); background: var(--code-bg); border-radius: 8px; padding: 7px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ga-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.ga-btns span { font-size: 12px; font-weight: 500; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--card); color: var(--ink-2); transition: background 0.2s, color 0.2s, border-color 0.2s; }
+.ga-btns span.deny { color: var(--err-ink); }
+.ga-btns span.press { background: var(--ink); color: var(--ground); border-color: var(--ink); }
+
+.levels { width: min(480px, 100%); display: flex; flex-direction: column; gap: 10px; }
+.lv { display: flex; gap: 12px; padding: 14px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 8px 24px -18px rgb(0 0 0 / 0.3); }
+.lv > i { flex: none; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; border: 1.6px solid var(--line-2); }
+.lv.on { border-color: color-mix(in oklab, var(--run) 50%, var(--line)); box-shadow: 0 0 0 4px color-mix(in oklab, var(--run) 10%, transparent); }
+.lv.on > i { border: 5px solid var(--run); }
+.lv b { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 14.5px; font-weight: 500; }
+.lv b em { font-style: normal; font-size: 11.5px; font-weight: 500; color: var(--run-ink); background: var(--run-soft); padding: 1px 8px; border-radius: 999px; }
+.lv p { margin-top: 3px; font-size: 13px; color: var(--muted); }
+.saw { margin-top: 10px; padding: 16px 18px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 4px; }
+.saw small { font-size: 12px; color: var(--muted); }
+.saw b { font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+.saw p { font-size: 13px; color: var(--ink-2); }
+.saw-btn { align-self: flex-start; margin-top: 8px; font-size: 12.5px; font-weight: 500; padding: 6px 12px; border-radius: 9px; background: var(--ink); color: var(--ground); }
+
+.cp-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cp-grid article { padding: 40px 48px 40px 64px; }
+.cp-grid article:nth-child(even) { padding: 40px 64px 40px 48px; border-left: 1px solid var(--line); }
+.cp-grid article:nth-child(n + 3) { border-top: 1px solid var(--line); }
+.cp-grid h3 { font-size: 18px; letter-spacing: -0.02em; }
+.cp-grid article p { margin-top: 8px; font-size: 15px; color: var(--ink-2); }
+.cp-note { grid-column: 1 / -1; padding: 16px 64px; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--muted); }
+
 /* Screens */
 .shots { padding-bottom: 64px; }
 .shots .head-row { padding-bottom: 40px; }
@@ -517,6 +566,13 @@ h2 { font-size: clamp(32px, 3.6vw, 44px); line-height: 1.08; }
 	.shots .head-row { padding: 48px 24px 28px; }
 	.shots .tabs { flex-wrap: wrap; }
 	.shot-frame { margin: 0 12px; }
+	.cp-grid { grid-template-columns: minmax(0, 1fr); }
+	.cp-grid article, .cp-grid article:nth-child(even) { padding: 28px 24px; border-left: 0; }
+	.cp-grid article + article { border-top: 1px solid var(--line); }
+	.cp-note { padding: 16px 24px; }
+	.gate-feed { padding: 12px 14px; }
+	.ga-top { flex-direction: column; gap: 2px; }
+	.gr { grid-template-columns: 40px minmax(0, 1fr) auto; gap: 8px; }
 	.install, .faq, .hosted { grid-template-columns: minmax(0, 1fr); padding: 48px 24px; gap: 28px; }
 	.closing { padding: 72px 24px; }
 	.foot { grid-template-columns: 1fr; gap: 36px; padding: 40px 24px 28px; }

@@ -489,23 +489,72 @@
 		}];
 	});
 
-	/* ───────── Screenshots ───────── */
-	const shots = $$('[data-shot]');
-	let shotUser = false;
-	const pickShot = tabs('shots', (id, byUser) => {
-		if (byUser) shotUser = true;
-		shots.forEach((img) => img.classList.toggle('on', img.dataset.shot === id));
-	});
+	/* ───────── Guardrails: each command checked before it runs ───────── */
+	const gate = $('#gate');
+	const gateFeed = $('#gate-feed');
+	const ask = $('#gate-ask');
+	const CALLS = [
+		['Read', 'src/reports/export.ts', 'ok', 'Allowed'],
+		['Edit', 'src/reports/export.ts', 'ok', 'Allowed'],
+		['Bash', 'pnpm test reports', 'ok', 'Allowed'],
+		['Bash', 'git push origin main', 'err', 'Blocked', 'Policy: no pushes to main'],
+		['Bash', 'psql "$PROD_DATABASE_URL" -c "select count(*) from orders"', 'hold', 'Held'],
+	];
+	function gateRow([tool, arg, cls, label, why]) {
+		const d = document.createElement('div');
+		d.className = 'gr';
+		d.innerHTML = `<span class="k">${tool}</span><code>${esc(arg)}</code><span class="badge ${cls}">${label}</span>${why ? `<span class="why">${esc(why)}</span>` : ''}`;
+		gateFeed.append(d);
+		return d;
+	}
 	(async () => {
-		const ids = shots.map((s) => s.dataset.shot);
-		for (let i = 0; !shotUser; ) {
-			await onScreen($('.shot-frame'));
-			await sleep(4500);
-			if (shotUser) return;
-			i = (i + 1) % ids.length;
-			pickShot(ids[i]);
+		for (;;) {
+			gateFeed.replaceChildren();
+			ask.classList.remove('on', 'done');
+			$$('.ga-btns span', ask).forEach((b) => b.classList.remove('press'));
+			for (const call of CALLS) {
+				await onScreen(gate);
+				const row = gateRow(call);
+				await sleep(call[2] === 'ok' ? 900 : 1500);
+				if (call[2] === 'hold') {
+					ask.classList.add('on');
+					await sleep(2200);
+					$('[data-ga="once"]', ask).classList.add('press');
+					await sleep(400);
+					ask.classList.add('done');
+					const badge = $('.badge', row);
+					badge.className = 'badge ok';
+					badge.textContent = 'Approved once';
+				}
+			}
+			await sleep(3600);
 		}
 	})();
+
+	/* ───────── Screenshots ───────── */
+	// Each frame of real screenshots cycles through its tabs until someone picks one.
+	function shotFrame(name, attr) {
+		const shots = $$(`[${attr}]`);
+		const key = attr.replace(/^data-/, '').replace(/-(\w)/g, (_, c) => c.toUpperCase());
+		let user = false;
+		const pick = tabs(name, (id, byUser) => {
+			if (byUser) user = true;
+			shots.forEach((img) => img.classList.toggle('on', img.dataset[key] === id));
+		});
+		const frame = shots[0].closest('.shot-frame');
+		(async () => {
+			const ids = shots.map((s) => s.dataset[key]);
+			for (let i = 0; !user; ) {
+				await onScreen(frame);
+				await sleep(4500);
+				if (user) return;
+				i = (i + 1) % ids.length;
+				pick(ids[i]);
+			}
+		})();
+	}
+	shotFrame('shots', 'data-shot');
+	shotFrame('cp', 'data-cpshot');
 
 	/* ───────── Analytics ───────── */
 	// Which calls to action people use, as Vercel Web Analytics events.

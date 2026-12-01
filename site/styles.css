@@ -682,3 +682,36 @@ h2 { font-size: clamp(32px, 3.6vw, 44px); line-height: 1.08; }
 .fm-t { justify-self: end; }
 .split-copy .tabs { align-self: flex-start; }
 #security .split-copy { justify-content: flex-start; }
+
+/* ───────── Security and changelog pages ───────── */
+.doc-link { align-self: flex-start; font-size: 15px; font-weight: 500; color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 4px; }
+.doc-link:hover { text-decoration-color: currentColor; }
+.doc-hero { padding: 72px 64px; margin-top: 24px; }
+.doc-hero .eyebrow { display: block; margin-bottom: 14px; }
+.doc-hero h1 { font-size: clamp(36px, 4.4vw, 56px); line-height: 1.04; letter-spacing: -0.045em; max-width: 760px; }
+.doc-hero p { margin-top: 20px; max-width: 640px; color: var(--ink-2); font-size: 17px; }
+.doc { padding: 24px 64px; }
+.doc-sec { display: grid; grid-template-columns: 4fr 8fr; gap: 48px; padding: 40px 0; scroll-margin-top: 76px; }
+.doc-sec + .doc-sec { border-top: 1px solid var(--line); }
+.doc-sec h2 { font-size: 22px; line-height: 1.25; letter-spacing: -0.02em; }
+.doc-body { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.doc-body p, .doc-body li { color: var(--ink-2); font-size: 15.5px; }
+.doc-body a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.doc-body a:hover { text-decoration-color: currentColor; }
+.doc-table-wrap { margin-top: 6px; }
+.doc-table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+.doc-table th, .doc-table td { padding: 12px 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
+.doc-table tr:last-child > * { border-bottom: 1px solid var(--line); }
+.doc-table th { width: 30%; padding-right: 20px; font-weight: 500; color: var(--ink); }
+.doc-table td { color: var(--ink-2); }
+.doc-table code { background: var(--code-bg); padding: 0.1em 0.38em; border-radius: 6px; overflow-wrap: anywhere; }
+@media (max-width: 1000px) {
+	.doc-hero { padding: 40px 24px; margin-top: 12px; }
+	.doc { padding: 8px 24px; }
+	.doc-sec { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 32px 0; }
+	.doc-table th, .doc-table td { display: block; width: auto; padding: 0; border: 0; }
+	.doc-table th { padding-top: 14px; border-top: 1px solid var(--line); }
+	.doc-table td { padding: 4px 0 14px; }
+	.doc-table tr:last-child > * { border-bottom: 0; }
+	.doc-table tr:last-child td { border-bottom: 1px solid var(--line); }
+}

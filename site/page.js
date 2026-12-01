@@ -564,18 +564,20 @@
 		const where = el.closest('header') ? 'nav' : el.closest('.hero') ? 'hero' : el.closest('.hosted') ? 'hosted' : el.closest('.closing') ? 'closing' : el.closest('footer') ? 'footer' : 'page';
 		if (el.dataset.copy) window.va('event', { name: 'Copy command', data: { command: el.dataset.copy.split(' ')[0] === 'curl' ? 'install' : el.dataset.copy.split(' ')[1] } });
 		else if (el.getAttribute('href') === '#install') window.va('event', { name: 'Install click', data: { where } });
+		else if (el.getAttribute('href') === '#demo') window.va('event', { name: 'Demo click', data: { where } });
 		else if (el.hostname === 'app.sidefleet.xyz') window.va('event', { name: 'Sign in click', data: { where } });
 		else if (el.hostname === 'github.com' && el.pathname.endsWith('.dmg')) window.va('event', { name: 'Mac download', data: { where } });
 		else if (el.hostname === 'github.com') window.va('event', { name: 'GitHub click', data: { where } });
 	});
 
-	/* ───────── Contact ───────── */
-	// Posts to /api/contact, which forwards the message to Telegram.
-	const cf = $('#contact-form');
-	if (cf) {
-		const msg = $('.ea-msg', cf);
-		const btn = $('button', cf);
-		const { name, email, message, company } = cf.elements;
+	/* ───────── Book a demo ───────── */
+	// Posts to /api/demo, which forwards the request to Telegram.
+	const df = $('#demo-form');
+	if (df) {
+		const msg = $('.ea-msg', df);
+		const btn = $('button', df);
+		const hint = msg.textContent;
+		const { name, email, size, message, company } = df.elements;
 		const fail = (text, field) => {
 			msg.classList.add('err');
 			msg.textContent = text;
@@ -584,36 +586,38 @@
 				field.focus();
 			}
 		};
-		cf.addEventListener('input', (e) => {
+		const clear = (e) => {
 			if (e.target.getAttribute('aria-invalid') !== 'true') return;
 			e.target.removeAttribute('aria-invalid');
 			msg.classList.remove('err');
-			msg.textContent = 'We only use your email to reply.';
-		});
-		cf.addEventListener('submit', async (e) => {
+			msg.textContent = hint;
+		};
+		df.addEventListener('input', clear);
+		df.addEventListener('change', clear);
+		df.addEventListener('submit', async (e) => {
 			e.preventDefault();
-			email.removeAttribute('aria-invalid');
-			message.removeAttribute('aria-invalid');
+			[name, email, size].forEach((f) => f.removeAttribute('aria-invalid'));
 			msg.classList.remove('err');
+			if (!name.value.trim()) return fail('Enter your name.', name);
 			if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim())) return fail('Enter a valid email address so we can reply.', email);
-			if (!message.value.trim()) return fail('Write a message first.', message);
+			if (!size.value) return fail('Pick your team size.', size);
 			btn.disabled = true;
 			btn.textContent = 'Sending…';
 			try {
-				const r = await fetch('/api/contact', {
+				const r = await fetch('/api/demo', {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({ name: name.value, email: email.value, message: message.value, company: company.value }),
+					body: JSON.stringify({ name: name.value, email: email.value, size: size.value, message: message.value, company: company.value }),
 				});
 				const data = await r.json().catch(() => ({}));
 				if (!r.ok) throw new Error(data.error || 'Something went wrong. Try again in a minute.');
-				cf.classList.add('done');
-				msg.textContent = "Thanks, it's on its way. We'll reply by email.";
-				window.va?.('event', { name: 'Contact message' });
+				df.classList.add('done');
+				msg.textContent = "Thanks, we've got it. We'll email you with times for the demo.";
+				window.va?.('event', { name: 'Demo request', data: { size: size.value } });
 			} catch (err) {
 				fail(err.message);
 				btn.disabled = false;
-				btn.textContent = 'Send message';
+				btn.textContent = 'Book a demo';
 			}
 		});
 	}

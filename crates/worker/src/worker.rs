@@ -399,7 +399,7 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 let run = *run;
                 backoff.reset();
                 let repo_path = resolve_repo(&caps.lock().await.repos, &run.repo);
-                active.lock().await.insert(run.id, (run.repo.clone(), run.isolation.clone(), run.parent_id.unwrap_or(run.id)));
+                active.lock().await.insert(run.id, (run.repo.clone(), run.isolation.clone(), Some(run.parent_id.unwrap_or(run.id))));
                 active_count.fetch_add(1, Ordering::Relaxed);
                 let id = run.id;
                 let (stop_tx, _) = watch::channel(false);
@@ -408,11 +408,12 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 let cfg = cfg.clone();
                 let stop = stop_tx.clone();
                 let caps = caps.clone();
+                let active = active.clone();
                 // Held across the spawn, so a run that ends at once is removed after it is added.
                 let mut map = running.lock().unwrap_or_else(|e| e.into_inner());
                 let task = tokio::spawn(async move {
                     let _slot = slot;
-                    execute_run(&client, &cfg, run, repo_path, stop, &caps).await;
+                    execute_run(&client, &cfg, run, repo_path, stop, &caps, &active).await;
                 });
                 map.insert(id, Running { stop: stop_tx, task: task.abort_handle(), ending: false });
             }
@@ -741,7 +742,7 @@ fn attachment_file_name(name: &str, n: usize, taken: &[PathBuf]) -> String {
 
 /// Execute one claimed run: forward events as they arrive, poll for stop, report the outcome.
 /// `stop_tx` stops the agent; the heartbeat sends on it for a run the control plane already ended.
-async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_path: Option<PathBuf>, stop_tx: watch::Sender<bool>, caps: &Mutex<Capabilities>) {
+async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_path: Option<PathBuf>, stop_tx: watch::Sender<bool>, caps: &Mutex<Capabilities>, active: &ActiveRuns) {
     let run_id = run.id;
     tracing::info!(run_id = %run_id, repo = %run.repo, agent = %run.agent, model = %run.model, isolation = %run.isolation, "executing run");
     let claimed_at = std::time::Instant::now();
@@ -763,7 +764,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, json!({"error": msg}))
             }
         };
-        report_finish(client, run_id, status, result, None, None).await;
+        report_finish(client, active, run_id, status, result, None, None).await;
         return;
     }
 
@@ -824,7 +825,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 let msg = format!("could not set up the forked worktree: {e:#}");
                 pre_events.push(NewEvent { kind: "error".into(), payload: json!({"message": msg}) });
                 let _ = client.post_events(run_id, pre_events).await;
-                report_finish(client, run_id, RunStatus::Failed, json!({"error": msg}), None, None).await;
+                report_finish(client, active, run_id, RunStatus::Failed, json!({"error": msg}), None, None).await;
                 return;
             }
             Err(e) => {
@@ -858,7 +859,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, json!({"error": msg}))
             }
         };
-        report_finish(client, run_id, status, result, None, None).await;
+        report_finish(client, active, run_id, status, result, None, None).await;
         return;
     }
 
@@ -871,7 +872,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, json!({"error": msg}))
             }
         };
-        report_finish(client, run_id, status, result, None, None).await;
+        report_finish(client, active, run_id, status, result, None, None).await;
         return;
     }
 
@@ -884,7 +885,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, json!({"error": msg}))
             }
         };
-        report_finish(client, run_id, status, result, None, None).await;
+        report_finish(client, active, run_id, status, result, None, None).await;
         return;
     }
 
@@ -901,7 +902,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                 (RunStatus::Failed, result)
             }
         };
-        report_finish(client, run_id, status, result, None, None).await;
+        report_finish(client, active, run_id, status, result, None, None).await;
         return;
     }
 
@@ -1135,7 +1136,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
     if let Some(msg) = &outcome.signed_out {
         signin::mark(&mut *caps.lock().await, run.agent, msg);
     }
-    report_finish(client, run_id, outcome.status, outcome.result, outcome.usage_limit, outcome.signed_out).await;
+    report_finish(client, active, run_id, outcome.status, outcome.result, outcome.usage_limit, outcome.signed_out).await;
 }
 
 /// Sign agents in, as the page asked. `signed_in` is told when one is, so a claim held
@@ -1451,12 +1452,19 @@ async fn check_prs(client: ControlClient, dir: PathBuf, checks: Vec<PrCheck>) {
 
 async fn report_finish(
     client: &ControlClient,
+    active: &ActiveRuns,
     run_id: Uuid,
     status: RunStatus,
     result: serde_json::Value,
     usage_limit: Option<sidefleet_core::UsageLimit>,
     signed_out: Option<String>,
 ) {
+    // Done with its worktree, so Clean up can take it as soon as the page shows the outcome.
+    // The run stays in the heartbeat's list until it is reaped, so the control plane never
+    // takes it for one lost in a restart.
+    if let Some((_, _, root)) = active.lock().await.get_mut(&run_id) {
+        *root = None;
+    }
     let mut backoff = Backoff::new(Duration::from_secs(30));
     for attempt in 1..=10 {
         match client.finish(run_id, status, Some(result.clone()), usage_limit.clone(), signed_out.clone()).await {

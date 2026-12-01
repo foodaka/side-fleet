@@ -69,6 +69,7 @@
 			</nav>
 			<div class="nav-end">
 				<a class="nav-gh" href="https://github.com/foodaka/side-fleet"><svg><use href="#i-github" /></svg><span>GitHub</span></a>
+				<a class="btn btn-light btn-sm nav-demo" href="#demo">Book a demo</a>
 				<a class="btn btn-dark btn-sm" href="https://app.sidefleet.xyz/auth/github/login">Start free</a>
 			</div>
 		</div>
@@ -95,7 +96,7 @@
 				<p class="lede">Type a task on any device. A machine you own picks it up and runs <span class="chip"><svg><use href="#i-claude" /></svg>Claude&nbsp;Code</span>, <span class="chip"><svg><use href="#i-codex" /></svg>Codex</span> or <span class="chip"><svg><use href="#i-opencode" /></svg>opencode</span> in its own worktree, streaming every step back live.</p>
 				<div class="ctas">
 					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>
-					<a class="btn btn-light" href="#install">Host it yourself</a>
+					<a class="btn btn-light" href="#demo">Book a demo</a>
 				</div>
 				<ol class="next-steps" aria-label="What happens next">
 					<li><b>1</b><span>Sign in with GitHub<small>Reads only your name and email</small></span></li>
@@ -551,22 +552,37 @@ Opening the page, <u>signed in</u>.</span></pre>
 
 			<div class="gap"></div>
 
-			<!-- ───────────────────────── Contact ───────────────────────── -->
-			<section class="cell contact reveal" id="contact" aria-labelledby="contact-title">
-				<div class="contact-copy">
-					<span class="eyebrow">Contact</span>
-					<h2 id="contact-title">Talk to us</h2>
-					<p>A question, a bug, a team that wants more machines, or just to say hi. It comes straight to us, and we reply by email.</p>
+			<!-- ───────────────────────── Book a demo ───────────────────────── -->
+			<section class="cell demo reveal" id="demo" aria-labelledby="demo-title">
+				<div class="demo-copy">
+					<span class="eyebrow">Book a demo</span>
+					<h2 id="demo-title">See Sidefleet on your team's machines</h2>
+					<p>A working session with us, built around your repos, your agents and how your team works.</p>
+					<h3>In 30 minutes you'll see</h3>
+					<ul class="ticks">
+						<li>Your own machines connected and running agents, live</li>
+						<li>Policies and approvals set up for your repos</li>
+						<li>Hosted or on your own servers, and what each takes</li>
+						<li>What rolling it out to the whole team looks like</li>
+					</ul>
 				</div>
-				<form class="ea" id="contact-form" novalidate>
+				<form class="ea" id="demo-form" novalidate>
 					<div class="ea-row">
-						<label class="ea-f"><span>Name <em>Optional</em></span><input type="text" name="name" autocomplete="name" maxlength="120" placeholder="Ada Lovelace" /></label>
-						<label class="ea-f"><span>Email</span><input type="email" name="email" autocomplete="email" placeholder="you@example.com" required maxlength="254" /></label>
+						<label class="ea-f"><span>Full name</span><input type="text" name="name" autocomplete="name" required maxlength="120" placeholder="Ada Lovelace" /></label>
+						<label class="ea-f"><span>Work email</span><input type="email" name="email" autocomplete="email" required maxlength="254" placeholder="ada@company.com" /></label>
 					</div>
-					<label class="ea-f"><span>Message</span><textarea name="message" rows="5" required maxlength="4000" placeholder="What's on your mind?"></textarea></label>
+					<label class="ea-f"><span>Team size</span><select name="size" required>
+						<option value="" selected disabled>How many engineers?</option>
+						<option>Just me</option>
+						<option>2–10</option>
+						<option>11–50</option>
+						<option>51–200</option>
+						<option>200+</option>
+					</select></label>
+					<label class="ea-f"><span>Anything we should know? <em>Optional</em></span><textarea name="message" rows="3" maxlength="4000" placeholder="Your setup, the agents you use, or what you'd like to see"></textarea></label>
 					<label class="ea-hp" aria-hidden="true">Company <input type="text" name="company" tabindex="-1" autocomplete="off" /></label>
-					<button class="btn btn-dark" type="submit">Send message</button>
-					<p class="ea-msg" role="status" aria-live="polite">We only use your email to reply.</p>
+					<button class="btn btn-dark" type="submit">Book a demo</button>
+					<p class="ea-msg" role="status" aria-live="polite">We'll reply by email with times that work. Just a question? Put it in the box above.</p>
 				</form>
 			</section>
 
@@ -579,7 +595,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 				<p>Your desk Mac, a Mac mini, a VPS. One page to run agents on all of them.</p>
 				<div class="ctas center">
 					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>
-					<a class="btn btn-light" href="https://github.com/foodaka/side-fleet">Star on GitHub</a>
+					<a class="btn btn-light" href="#demo">Book a demo</a>
 				</div>
 			</section>
 
@@ -587,11 +603,12 @@ Opening the page, <u>signed in</u>.</span></pre>
 				<div class="foot-brand">
 					<a class="brand" href="#top"><svg><use href="#logo" /></svg>Sidefleet</a>
 					<p>Coding agents on your own machines, from anywhere.</p>
+					<a class="foot-gh" href="https://github.com/foodaka/side-fleet"><svg><use href="#i-github" /></svg>Star on GitHub</a>
 				</div>
 				<div class="foot-cols">
 					<div><h3>Product</h3><a href="#how">How it works</a><a href="#fleet">Fleet</a><a href="#guardrails">Guardrails</a><a href="#security">Security</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="#faq">Questions</a></div>
 					<div><h3>Docs</h3><a href="https://github.com/foodaka/side-fleet#readme">README</a><a href="https://github.com/foodaka/side-fleet/blob/main/HOSTING.md">Hosting</a><a href="https://github.com/foodaka/side-fleet/blob/main/docs/API.md">API</a></div>
-					<div><h3>Project</h3><a href="#contact">Contact</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">License</a></div>
+					<div><h3>Project</h3><a href="#demo">Book a demo</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">License</a></div>
 				</div>
 				<p class="copyright"><span>© 2026 Mark Hinschberger</span><span>Made by <a href="https://openagenticlabs.xyz">OpenAgenticLabs</a></span></p>
 			</footer>

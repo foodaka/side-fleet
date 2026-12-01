@@ -20,7 +20,7 @@ this folder with `vercel deploy --prod --scope stepracers --project sidefleet`; 
 sets caching and `.vercelignore` keeps the brand sources out. Vercel Web Analytics is on for
 the project, with events for the sign-in, install, copy and GitHub clicks.
 
-The "Talk to us" form posts to `api/contact.mjs`, which sends the message to Telegram, the same
+The "Book a demo" form posts to `api/demo.mjs`, which sends the request to Telegram, the same
 chat as `api/feedback.mjs` (feedback from the app). Both need `TELEGRAM_BOT_TOKEN` and
 `TELEGRAM_CHAT_ID` on the Vercel project.
 

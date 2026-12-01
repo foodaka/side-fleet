@@ -27,6 +27,8 @@ pub enum Reason {
     SignedOut,
     /// Nobody answered a held tool call in time: it was denied and the agent went on without it.
     ApprovalExpired,
+    /// The agent asked the developer a question (Claude Code's AskUserQuestion) and waits.
+    QuestionAsked,
 }
 
 impl Reason {
@@ -40,7 +42,13 @@ impl Reason {
             Reason::ApprovalNeeded => "Needs your approval",
             Reason::SignedOut => "Waiting: its agent is signed out",
             Reason::ApprovalExpired => "Approval expired: it went on without it",
+            Reason::QuestionAsked => "Has a question for you",
         }
+    }
+
+    /// The agent is blocked until someone answers: these come first and stay in the inbox.
+    pub fn blocks(self) -> bool {
+        matches!(self, Reason::ApprovalNeeded | Reason::QuestionAsked)
     }
 }
 
@@ -60,6 +68,8 @@ pub struct ThreadFacts {
     pub usage_limit_until: Option<DateTime<Utc>>,
     /// A tool approval waiting on the developer: since when, and what for.
     pub approval: Option<(DateTime<Utc>, String)>,
+    /// That waiting approval is a question for the developer, not a tool call.
+    pub question: bool,
     /// The latest run's latest approval ran out unanswered: when, and what for.
     pub expired: Option<(DateTime<Utc>, String)>,
     /// Queued because the agent's sign-in expired: the agent and the machine's name.
@@ -84,7 +94,8 @@ const LOST_REASONS: &[&str] = &["worker lost", "worker restarted"];
 pub fn compute(f: &ThreadFacts) -> Option<Attention> {
     let at = |reason, detail: Option<String>| Some(Attention { reason, since: f.status_at, detail });
     if let Some((since, what)) = &f.approval {
-        return Some(Attention { reason: Reason::ApprovalNeeded, since: *since, detail: Some(what.clone()).filter(|s| !s.is_empty()) });
+        let reason = if f.question { Reason::QuestionAsked } else { Reason::ApprovalNeeded };
+        return Some(Attention { reason, since: *since, detail: Some(what.clone()).filter(|s| !s.is_empty()) });
     }
     let limit = f.usage_limit_until.map(|u| format!("resets {}", u.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)));
     match f.status {
@@ -135,6 +146,7 @@ mod tests {
             status_at: Utc::now(),
             usage_limit_until: None,
             approval: None,
+            question: false,
             expired: None,
             signed_out: None,
         }

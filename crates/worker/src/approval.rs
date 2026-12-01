@@ -28,7 +28,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sidefleet_core::policy::{action_digest, classify, unprotected, Decision as Verdict};
-use sidefleet_core::{redact_tool_input, Approval, ApprovalRequest, ApprovalStatus};
+use sidefleet_core::{redact_tool_input, Approval, ApprovalRequest, ApprovalStatus, QUESTION_TOOL};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -61,6 +61,8 @@ pub const POLICY_KIND: &str = "policy";
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
     Allow,
+    /// A question (`AskUserQuestion`) answered on the page: one answer per question, in order.
+    Answer(Vec<String>),
     /// Denied; the message is what the agent is told.
     Deny(String),
     /// The policy check has no objection: Claude Code's own permission mode decides.
@@ -73,10 +75,37 @@ impl Decision {
     pub fn reply(&self, ask: &Ask) -> Value {
         match self {
             Decision::Allow => json!({"behavior": "allow", "updatedInput": ask.input}),
+            Decision::Answer(answers) => json!({"behavior": "allow", "updatedInput": with_answers(&ask.input, answers)}),
             Decision::Deny(m) => json!({"behavior": "deny", "message": m}),
             Decision::Defer => json!({"behavior": "defer"}),
         }
     }
+}
+
+/// A question's input with its answers, as Claude Code reads them back: `answers` maps each
+/// question's text to its answer. The answers line up with the questions by position, since
+/// the page only saw a redacted copy of the text. A blank answer leaves its question out.
+pub fn with_answers(input: &Value, answers: &[String]) -> Value {
+    let mut map = serde_json::Map::new();
+    for (q, a) in sidefleet_core::questions(input).iter().zip(answers) {
+        if let (Some(text), false) = (q["question"].as_str(), a.trim().is_empty()) {
+            map.insert(text.to_string(), json!(a.trim()));
+        }
+    }
+    let mut out = input.clone();
+    if let Some(o) = out.as_object_mut() {
+        o.insert("answers".into(), Value::Object(map));
+    }
+    out
+}
+
+/// What a tool call gets that the run's permission mode doesn't allow, when the prompt tool
+/// is only there for questions: the denial Claude Code itself would give.
+pub fn not_allowed(ask: &Ask) -> Decision {
+    Decision::Deny(format!(
+        "This task's permission mode doesn't allow {} without asking, and Sidefleet only asks the user in \"Ask me\" mode, so it was denied.",
+        ask.tool_name
+    ))
 }
 
 /// The `--mcp-config` that makes Claude Code spawn `<exe> approval-mcp --socket <socket>`.
@@ -149,8 +178,17 @@ impl Drop for Bridge {
 }
 
 /// Ask the person on the page and wait for their decision, the deadline, or a stop.
-/// Anything that goes wrong denies: a tool call never runs unapproved.
-pub async fn ask_page(client: &ControlClient, run_id: Uuid, ask: &Ask, timeout: Duration, mut stop: watch::Receiver<bool>) -> Decision {
+/// Anything that goes wrong denies: a tool call never runs unapproved. A question
+/// (`AskUserQuestion`) comes back with the answers given on the page.
+pub async fn ask_page(client: &ControlClient, run_id: Uuid, ask: &Ask, timeout: Duration, stop: watch::Receiver<bool>) -> Decision {
+    match ask_and_wait(client, run_id, ask, timeout, stop).await {
+        Ok(a) if ask.tool_name == QUESTION_TOOL => Decision::Answer(a.answers.unwrap_or_default()),
+        Ok(_) => Decision::Allow,
+        Err(d) => d,
+    }
+}
+
+async fn ask_and_wait(client: &ControlClient, run_id: Uuid, ask: &Ask, timeout: Duration, mut stop: watch::Receiver<bool>) -> Result<Approval, Decision> {
     let req = ApprovalRequest {
         tool_name: ask.tool_name.clone(),
         input: redact_tool_input(&ask.input, MAX_INPUT_STRING_BYTES),
@@ -167,14 +205,14 @@ pub async fn ask_page(client: &ControlClient, run_id: Uuid, ask: &Ask, timeout: 
                 tracing::warn!(error = %format!("{e:#}"), %run_id, "asking for approval failed; retrying");
                 tokio::time::sleep(backoff.next_delay()).await;
             }
-            Err(e) => return Decision::Deny(format!("Sidefleet could not ask the user about this tool call ({e:#}), so it was denied.")),
+            Err(e) if ask.tool_name == QUESTION_TOOL => {
+                return Err(Decision::Deny(format!("Sidefleet could not show the question to the user ({e:#}). Carry on with your best judgment.")))
+            }
+            Err(e) => return Err(Decision::Deny(format!("Sidefleet could not ask the user about this tool call ({e:#}), so it was denied."))),
         }
     };
-    tracing::info!(%run_id, approval = %approval.id, tool = %ask.tool_name, "waiting for approval on the page");
-    match wait_for(client, run_id, approval.id, timeout, &mut stop).await {
-        Ok(_) => Decision::Allow,
-        Err(d) => d,
-    }
+    tracing::info!(%run_id, approval = %approval.id, tool = %ask.tool_name, "waiting for an answer on the page");
+    wait_for(client, run_id, approval.id, timeout, &mut stop).await
 }
 
 /// Poll an approval until it is decided, its deadline passes or the run stops. Ok is the
@@ -475,6 +513,29 @@ mod tests {
         let ask = Ask { tool_name: "Bash".into(), input: json!({"command": "echo $SECRET_TOKEN"}), ..Default::default() };
         assert_eq!(Decision::Allow.reply(&ask), json!({"behavior": "allow", "updatedInput": {"command": "echo $SECRET_TOKEN"}}));
         assert_eq!(Decision::Deny("no".into()).reply(&ask), json!({"behavior": "deny", "message": "no"}));
+    }
+
+    #[test]
+    fn an_answered_question_goes_back_with_its_answers() {
+        let ask = Ask {
+            tool_name: "AskUserQuestion".into(),
+            input: json!({"questions": [{"question": "Which colour?", "options": []}, {"question": "Which style?"}, {"question": "Ship it?"}]}),
+            ..Default::default()
+        };
+        let reply = Decision::Answer(vec![" Teal ".into(), "Flat, Outline".into(), "".into()]).reply(&ask);
+        assert_eq!(reply["behavior"], "allow");
+        // Keyed by the original question text; a blank answer leaves its question out.
+        assert_eq!(reply["updatedInput"]["answers"], json!({"Which colour?": "Teal", "Which style?": "Flat, Outline"}));
+        assert_eq!(reply["updatedInput"]["questions"], ask.input["questions"]);
+    }
+
+    #[test]
+    fn outside_ask_me_only_questions_reach_the_page() {
+        let ask = Ask { tool_name: "Bash".into(), input: json!({"command": "ls"}), ..Default::default() };
+        match not_allowed(&ask) {
+            Decision::Deny(m) => assert!(m.contains("Bash") && m.contains("Ask me"), "{m}"),
+            d => panic!("{d:?}"),
+        }
     }
 
     #[test]

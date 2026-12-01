@@ -358,6 +358,21 @@ fn signed_out_text(task: &Value, agent: sidefleet_core::Agent, machine: &str) ->
 }
 
 fn approval_text(task: &Value, a: &Approval) -> String {
+    if crate::approvals::is_question(a) {
+        let mins = (a.expires_at - a.created_at).num_minutes().max(1);
+        let plural = if mins == 1 { "" } else { "s" };
+        return format!(
+            "Sidefleet update: the agent in the task \"{}\" in {} has a question for the user:\n{}\n\
+             Ask the user, then pass what they chose (or their own words) to Sidefleet's answer tool, one answer per question. \
+             Task id: {}, approval_id: {}. It waits about {mins} minute{plural}, then carries on with its best guess.{}",
+            title(task),
+            repo(task),
+            crate::approvals::questions_text(&a.input),
+            task["id"].as_str().unwrap_or(""),
+            a.id,
+            link(task)
+        );
+    }
     let input = command_part(a);
     let mins = (a.expires_at - a.created_at).num_minutes().max(1);
     let plural = if mins == 1 { "" } else { "s" };
@@ -375,6 +390,19 @@ fn approval_text(task: &Value, a: &Approval) -> String {
 }
 
 fn decided_text(task: &Value, a: &Approval) -> String {
+    if crate::approvals::is_question(a) {
+        let verdict = if a.status == sidefleet_core::ApprovalStatus::Approved { "answered" } else { "dismissed" };
+        let by = a.decided_by.as_deref().map(|b| format!(" by {b}")).unwrap_or_default();
+        return format!(
+            "Sidefleet update: the agent's question in the task \"{}\" in {} was {verdict}{by}, so there's no need to ask the user about it any more. \
+             Task id: {}, approval_id: {}.{}",
+            title(task),
+            repo(task),
+            task["id"].as_str().unwrap_or(""),
+            a.id,
+            link(task)
+        );
+    }
     let verdict = if a.status == sidefleet_core::ApprovalStatus::Approved { "approved" } else { "denied" };
     let by = a.decided_by.as_deref().map(|b| format!(" by {b}")).unwrap_or_default();
     format!(

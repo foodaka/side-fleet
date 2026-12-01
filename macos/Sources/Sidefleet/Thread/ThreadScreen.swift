@@ -69,6 +69,10 @@ private struct ThreadContent: View {
     /// The sheet that chooses the files (and, for a new pull request, its title) before pushing.
     @State private var prSheet = false
     @State private var composerFocus = 1
+    /// The question's answer box takes the cursor only when asked, so 1 to 9 pick options at first.
+    @State private var answerFocus = 0
+    @State private var answering = false
+    @State private var dismissing = false
     @State private var slash = SlashMenuModel()
     @State private var forkSource: String?
     /// The room this thread belongs to, by name.
@@ -163,7 +167,12 @@ private struct ThreadContent: View {
                      onOpenPR: { prSheet = true }, onCheckPR: checkPR,
                      onAsk: { reply.text = $0 }, onMergePR: mergePR, canManagePRs: canManagePRs, onSendNow: sendNow)
             Divider()
-            if let root, theirs { teammateBar(root) } else if root != nil { composer.zIndex(1) }
+            if let root, theirs {
+                if let item = thread.question { readOnlyQuestion(item) }
+                teammateBar(root)
+            } else if root != nil {
+                composer.zIndex(1)
+            }
         }
         .modifier(DropTarget(enabled: reply.canReply && !theirs) { attach($0, to: &reply.images, toasts: stores.toasts) })
     }
@@ -208,6 +217,8 @@ private struct ThreadContent: View {
         FlowRow(spacing: 12) {
             if let start = latest.startAt, latest.isScheduled(now: fleet.now) {
                 StatusPill(status: .queued, label: "Scheduled", extra: Format.startTime(start, now: fleet.now))
+            } else if thread.question != nil {
+                StatusPill(status: .queued, label: "Waiting for your answer")
             } else if thread.held > 0 {
                 // A command waits for someone's OK: say so, not "Running".
                 StatusPill(status: .queued, label: "Waiting for approval", extra: thread.held > 1 ? "\(thread.held) commands" : "")
@@ -305,48 +316,16 @@ private struct ThreadContent: View {
 
     private var composer: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                ZStack(alignment: .topLeading) {
-                    if reply.text.isEmpty {
-                        EditorPlaceholder(text: reply.placeholder, fontSize: 14, inset: CGSize(width: 16, height: 12))
-                    }
-                    ReplyEditor(reply: reply, focusTick: composerFocus, send: send, onKey: { slash.take($0, into: &reply.text) })
+            VStack(spacing: 0) {
+                // The question docks on top, and the box under it is its free-text answer.
+                if let item = thread.question {
+                    QuestionPanel(item: item, agent: thread.latest?.agent ?? .claude, form: questionForm(item), canAnswer: true, dismissing: dismissing,
+                                  onPick: { pick($0, in: item) }, onSend: { sendAnswer(item) }, onDismiss: { dismissQuestion(item) })
+                    Divider().padding(.horizontal, 12)
+                    answerBox(item)
+                } else {
+                    replyBox
                 }
-                AttachmentStrip(images: $reply.images).padding(.horizontal, 16).padding(.bottom, 6)
-                HStack(spacing: 2) {
-                    AgentModelPicker(
-                        agent: reply.agent, model: reply.model, effort: reply.effort, models: Format.machineModels(host, agent: reply.agent), small: true,
-                        unavailable: { a in host.isEmpty || host.contains { $0.hasAgent(a) } ? nil : "Not on \(thread.machine ?? "that machine")" },
-                        onAgent: { reply.pick(agent: $0) }, onModel: { reply.model = $0 }, onEffort: { reply.effort = $0 }
-                    )
-                    ComposerOptions(
-                        agent: reply.agent, perm: reply.replyPerm, onPerm: { reply.perm = $0 }, defaultPerm: "",
-                        sameAs: .some(thread.current?.permissionMode), failover: .constant(false), small: true
-                    )
-                    Text(reply.hint)
-                        .font(SF.font(12))
-                        .foregroundStyle(SF.faint)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(reply.hint)
-                        .padding(.horizontal, 4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if let context = thread.context, context.agent == reply.agent {
-                        ContextRing(fill: context.fill, agent: context.agent)
-                    }
-                    Button {
-                        attach(ImageImport.pickFiles(), to: &reply.images, toasts: stores.toasts)
-                    } label: {
-                        Image(systemName: "paperclip").font(.system(size: 13)).frame(width: 32, height: 32)
-                    }
-                    .buttonStyle(QuietButtonStyle())
-                    .disabled(!reply.canReply)
-                    .help("Attach images (or drop or paste them)")
-                    .accessibilityLabel("Attach images")
-                    sendOrStop
-                }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
             }
             .background(SF.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(SF.input))
@@ -358,21 +337,189 @@ private struct ThreadContent: View {
                 }
                 .alignmentGuide(.top) { $0[.bottom] + 8 }
             }
+            .animation(.easeOut(duration: 0.15), value: thread.question?.id)
             .column()
             .padding(.horizontal, 24)
             .padding(.top, 12)
             .padding(.bottom, 16)
         }
         .background(SF.background)
-        .focusedSceneValue(\.focusComposer) { composerFocus += 1 }
+        .focusedSceneValue(\.focusComposer) {
+            composerFocus += 1
+            answerFocus += 1
+        }
         .onChange(of: reply.text) { _, _ in syncSlash() }
         .onChange(of: reply.agent) { _, _ in syncSlash() }
         .onChange(of: thread.machine) { _, _ in syncSlash() }
+        .onChange(of: thread.question?.id) { _, _ in syncSlash() }
+    }
+
+    private var replyBox: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .topLeading) {
+                if reply.text.isEmpty {
+                    EditorPlaceholder(text: reply.placeholder, fontSize: 14, inset: CGSize(width: 16, height: 12))
+                }
+                ReplyEditor(reply: reply, focusTick: composerFocus, send: send, onKey: { slash.take($0, into: &reply.text) })
+            }
+            AttachmentStrip(images: $reply.images).padding(.horizontal, 16).padding(.bottom, 6)
+            HStack(spacing: 2) {
+                AgentModelPicker(
+                    agent: reply.agent, model: reply.model, effort: reply.effort, models: Format.machineModels(host, agent: reply.agent), small: true,
+                    unavailable: { a in host.isEmpty || host.contains { $0.hasAgent(a) } ? nil : "Not on \(thread.machine ?? "that machine")" },
+                    onAgent: { reply.pick(agent: $0) }, onModel: { reply.model = $0 }, onEffort: { reply.effort = $0 }
+                )
+                ComposerOptions(
+                    agent: reply.agent, perm: reply.replyPerm, onPerm: { reply.perm = $0 }, defaultPerm: "",
+                    sameAs: .some(thread.current?.permissionMode), failover: .constant(false), small: true
+                )
+                Text(reply.hint)
+                    .font(SF.font(12))
+                    .foregroundStyle(SF.faint)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(reply.hint)
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let context = thread.context, context.agent == reply.agent {
+                    ContextRing(fill: context.fill, agent: context.agent)
+                }
+                Button {
+                    attach(ImageImport.pickFiles(), to: &reply.images, toasts: stores.toasts)
+                } label: {
+                    Image(systemName: "paperclip").font(.system(size: 13)).frame(width: 32, height: 32)
+                }
+                .buttonStyle(QuietButtonStyle())
+                .disabled(!reply.canReply)
+                .help("Attach images (or drop or paste them)")
+                .accessibilityLabel("Attach images")
+                sendOrStop
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
+        }
     }
 
     /// The menu after `/` lists what Claude Code offers on the thread's machine, in its repo.
     private func syncSlash() {
-        slash.update(text: reply.text, worker: host.first?.id, repo: root?.repo ?? "", enabled: reply.agent == .claude && reply.canReply, api: stores.api)
+        slash.update(text: reply.text, worker: host.first?.id, repo: root?.repo ?? "", enabled: reply.agent == .claude && reply.canReply && thread.question == nil, api: stores.api)
+    }
+
+    // MARK: Question
+
+    /// What's picked and typed for a question, kept in the stores so switching tasks loses nothing.
+    private func questionForm(_ item: ApprovalItem) -> Binding<QuestionForm> {
+        let stores = stores
+        return Binding(get: { stores.questionDrafts[item.id] ?? QuestionForm(item) }, set: { stores.questionDrafts[item.id] = $0 })
+    }
+
+    /// While a question is open, the composer is the answer to the question showing. The reply
+    /// draft stays where it was and comes back afterwards.
+    private func answerBox(_ item: ApprovalItem) -> some View {
+        let form = questionForm(item)
+        let f = form.wrappedValue
+        return VStack(alignment: .leading, spacing: 0) {
+            if !f.collapsed, let q = f.current {
+                ZStack(alignment: .topLeading) {
+                    if f.currentTyped.isEmpty {
+                        EditorPlaceholder(text: q.placeholder, fontSize: 14, inset: CGSize(width: 16, height: 12))
+                    }
+                    AnswerEditor(text: form.currentTyped, focusTick: answerFocus, send: { sendAnswer(item) })
+                }
+            }
+            HStack(spacing: 8) {
+                if !f.isFirst {
+                    Button {
+                        form.wrappedValue.back()
+                    } label: {
+                        Label("Back", systemImage: "chevron.left")
+                    }
+                    .buttonStyle(SecondaryButtonStyle(height: 30))
+                }
+                Text(answerHint(f))
+                    .font(SF.font(12))
+                    .foregroundStyle(SF.faint)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if f.count > 0 {
+                    Button(answering ? "Sending…" : f.sendLabel) { sendAnswer(item) }
+                        .buttonStyle(PrimaryButtonStyle(height: 30))
+                        .disabled(!f.canSend || answering)
+                        .help(f.isLast ? "Send your answers to \(Format.agentName(thread.latest?.agent))" : "Go to the next question")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, f.collapsed || f.current == nil ? 10 : 2)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private func answerHint(_ f: QuestionForm) -> String {
+        guard let q = f.current else { return "Dismiss it with the x above." }
+        let send = f.isLast ? "Return sends" : "Return goes to the next question"
+        if q.options.isEmpty { return "\(send)." }
+        let keys = q.options.count == 1 ? "1 picks the option" : "1 to \(min(9, q.options.count)) pick an option"
+        return "\(keys). \(send)."
+    }
+
+    /// A single-select pick fills the radio at once and moves on a moment later.
+    private func pick(_ option: Int, in item: ApprovalItem) {
+        let form = questionForm(item)
+        let step = form.wrappedValue.step
+        guard form.wrappedValue.pick(option) else { return }
+        Task {
+            try? await Task.sleep(for: QuestionForm.advanceDelay)
+            form.wrappedValue.advance(from: step)
+        }
+    }
+
+    /// Next question, or on the last one, send every answer.
+    private func sendAnswer(_ item: ApprovalItem) {
+        let form = questionForm(item)
+        guard !answering, form.wrappedValue.canSend else { return }
+        if !form.wrappedValue.isLast {
+            form.wrappedValue.next()
+            return
+        }
+        answering = true
+        let answers = form.wrappedValue.answers
+        Task {
+            do {
+                try await thread.answer(item, answers: answers)
+                stores.questionDrafts[item.id] = nil
+                await fleet.refresh()
+            } catch {
+                stores.toasts.error("Could not send your answers", error)
+            }
+            answering = false
+        }
+    }
+
+    private func dismissQuestion(_ item: ApprovalItem) {
+        guard !dismissing else { return }
+        dismissing = true
+        Task {
+            do {
+                try await thread.dismiss(item)
+                stores.questionDrafts[item.id] = nil
+                await fleet.refresh()
+            } catch {
+                stores.toasts.error("Could not dismiss the question", error)
+            }
+            dismissing = false
+        }
+    }
+
+    /// Someone else's task: the question shows, and only its owner can answer.
+    private func readOnlyQuestion(_ item: ApprovalItem) -> some View {
+        QuestionPanel(item: item, agent: thread.latest?.agent ?? .claude, form: questionForm(item), canAnswer: false)
+            .background(SF.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(SF.border))
+            .column()
+            .padding(.horizontal, 24)
+            .padding(.top, 12)
     }
 
     /// While it runs and the box is empty, Stop stands in for Send; a draft only gets Queue.
@@ -564,6 +711,25 @@ private struct ReplyEditor: View {
             enterSends: { stores.prefs.enterSends(.reply) }, onSend: send,
             onPasteImages: { attach($0, to: &reply.images, toasts: stores.toasts) },
             accessibility: "Reply", focusTick: focusTick, onKey: onKey
+        )
+        .frame(height: height)
+    }
+}
+
+/// The answer box while a question is open: Return moves on or sends, Shift-Return is a new line,
+/// and Esc does nothing (so it never dismisses the question).
+private struct AnswerEditor: View {
+    @Binding var text: String
+    var focusTick: Int
+    var send: () -> Void
+    @State private var height: CGFloat = 44
+
+    var body: some View {
+        MessageEditor(
+            text: $text, height: $height, fontSize: 14, minHeight: 44, maxHeight: 160,
+            inset: NSSize(width: 16, height: 12), enabled: true,
+            enterSends: { true }, onSend: send, onPasteImages: { _ in },
+            accessibility: "Your answer", focusTick: focusTick, onKey: { $0 == .escape }
         )
         .frame(height: height)
     }

@@ -392,6 +392,20 @@ fn ask_me_relays_claude_codes_permission_prompts() {
     // Other modes are untouched.
     let s = AgentSpec { permission_mode: "plan".into(), ..spec("t") };
     assert!(s.args().windows(2).any(|w| w == ["--permission-mode", "plan"]));
+    // In other modes the prompt tool is there for questions: Claude Code only offers
+    // AskUserQuestion when it has one. The mode itself is left as it is.
+    let hook = sidefleet_worker::agent::ApprovalHook {
+        exe: "/opt/sidefleet".into(),
+        socket: "/tmp/sf-ask-1/a.sock".into(),
+        timeout: Duration::from_secs(600),
+        watch: false,
+    };
+    for mode in ["bypassPermissions", "acceptEdits", "plan"] {
+        let s = AgentSpec { permission_mode: mode.into(), approval: Some(hook.clone()), ..spec("t") };
+        let args = s.args();
+        assert!(args.windows(2).any(|w| w == ["--permission-mode", mode]), "{mode}: {args:?}");
+        assert!(args.windows(2).any(|w| w == ["--permission-prompt-tool", "mcp__sidefleet__approve"]), "{mode}: {args:?}");
+    }
     // opencode has no prompt relay yet: "Ask me" denies its shell.
     let s = AgentSpec { permission_mode: "ask".into(), ..agent_spec(Agent::Opencode, "t") };
     assert!(s.env().contains(&("OPENCODE_PERMISSION", r#"{"bash":"deny"}"#.to_string())));

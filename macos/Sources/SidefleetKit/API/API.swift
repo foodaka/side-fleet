@@ -94,6 +94,12 @@ public struct API: Sendable {
         try await post("/v1/runs/\(run)/approvals/\(approval)/\(approve ? "approve" : "deny")")
     }
 
+    /// Answer a question the agent asked (AskUserQuestion): one answer per question, in order, blank
+    /// for one left unanswered. Dismissing it is `decide(approve: false)`.
+    public func answer(run: String, approval: String, answers: [String]) async throws -> ApprovalDecision {
+        try await post("/v1/runs/\(run)/approvals/\(approval)/approve", ["answers": .array(answers.map { .string($0) })])
+    }
+
     /// Approve a call a policy held, and stop asking about exactly this action in its repo or for its agent.
     public func alwaysAllow(approval: String, scope: AlwaysScope) async throws -> AlwaysAllowed {
         try await post("/v1/approvals/\(approval)/always", ["scope": .string(scope.rawValue)])

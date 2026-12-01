@@ -511,6 +511,7 @@ async fn decide(State(state): State<AppState>, Extension(caller): Extension<Call
             ev.into_iter().for_each(|e| state.events.publish(e));
             Some(ApiError(StatusCode::CONFLICT, "the run is no longer running".into()))
         }
+        DecideOutcome::Invalid(m) => Some(ApiError(StatusCode::BAD_REQUEST, m)),
     };
     if let Some(e) = err {
         return Err(e);

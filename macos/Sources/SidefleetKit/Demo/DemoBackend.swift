@@ -28,6 +28,8 @@ private struct DemoRun {
     var script: [DemoStep] = []
     var waitingOnApproval = false
     var id: String { json["id"]?.string ?? "" }
+    /// What it waits on is a question for you (AskUserQuestion), not a tool call to approve.
+    var asksQuestion: Bool { events.last { $0.kind == "approval_requested" }?.payload["tool_name"]?.string == AgentQuestion.tool }
     var isLive: Bool { ["queued", "running"].contains(json["status"]?.string ?? "") }
 }
 
@@ -418,11 +420,34 @@ private actor DemoWorld {
         case ("POST", "approvals") where rest.count == 3:
             let approve = rest[2] == "approve"
             let approvalID = rest[1]
-            let decision: JSONValue = ["id": .string(approvalID), "status": approve ? "approved" : "denied", "decided_by": "you", "message": .null, "tool_name": "Bash"]
-            append(id, "approval_decided", decision, now: now)
+            let asked = run.events.last { $0.kind == "approval_requested" && $0.payload["id"]?.string == approvalID }?.payload
+            guard let asked else { throw APIError.status(404, "approval not found") }
+            guard !run.events.contains(where: { $0.kind == "approval_decided" && $0.payload["id"]?.string == approvalID }) else {
+                throw APIError.status(409, "this tool call was already decided")
+            }
+            let tool = asked["tool_name"]?.string ?? "Bash"
+            var decision: [String: JSONValue] = ["id": .string(approvalID), "status": approve ? "approved" : "denied", "decided_by": "you", "tool_name": .string(tool)]
+            if tool == AgentQuestion.tool {
+                // A question is answered by approving it with one answer per question, as the server checks.
+                var answers: [String]?
+                if approve {
+                    let count = AgentQuestion.list(asked["input"] ?? .null).count
+                    let given = (body?["answers"]?.array ?? []).map { ($0.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                    guard given.count == count else { throw APIError.status(400, "expected \(count) answers, one per question, got \(given.count)") }
+                    guard given.contains(where: { !$0.isEmpty }) else { throw APIError.status(400, "answer at least one question") }
+                    answers = given
+                    decision["answers"] = .array(given.map { .string($0) })
+                }
+                decision["message"] = approve ? .null : "The user dismissed the question on the Sidefleet page without answering. Carry on with your best judgment."
+                append(id, "approval_decided", .object(decision), now: now)
+                play(id, script: DemoData.afterQuestion(answers: answers))
+                return try encode(.object(decision))
+            }
+            decision["message"] = .null
+            append(id, "approval_decided", .object(decision), now: now)
             runs[id]?.waitingOnApproval = false
             play(id, script: DemoData.afterApproval(run: id, approved: approve))
-            return try encode(decision)
+            return try encode(.object(decision))
         default:
             throw APIError.status(404, "Not in the demo")
         }
@@ -432,7 +457,7 @@ private actor DemoWorld {
 
     private func controlMode(skipped: [JSONValue]) -> JSONValue {
         ["mode": .string(mode), "chosen": true, "chosen_at": .string(Timestamp.format(modeChosenAt)), "edited": .array([]),
-         "decisions": 412, "pending_approvals": .number(Double(runs.values.filter(\.waitingOnApproval).count)), "skipped": .array(skipped)]
+         "decisions": 412, "pending_approvals": .number(Double(runs.values.filter { $0.waitingOnApproval && !$0.asksQuestion }.count)), "skipped": .array(skipped)]
     }
 
     // MARK: Building runs
@@ -658,9 +683,16 @@ private actor DemoWorld {
     private func inboxItems() -> [JSONValue] {
         let held: [JSONValue] = threads.compactMap { t in
             guard let rootID = t.first, let root = runs[rootID], t.contains(where: { runs[$0]?.waitingOnApproval == true }) else { return nil }
-            let at = t.compactMap { runs[$0]?.events.last { $0.kind == "approval_requested" }?.at }.max() ?? Date()
-            return ["id": .string(rootID), "run_id": .string(t.last ?? rootID), "title": root.json["task"] ?? "", "repo": root.json["repo"] ?? "",
-                    "agent": root.json["agent"] ?? "claude", "reason": "approval_needed", "label": "Needs your approval", "since": .string(Timestamp.format(at))]
+            let asked = t.compactMap { runs[$0]?.events.last { $0.kind == "approval_requested" } }.max { $0.at < $1.at }
+            let at = asked?.at ?? Date()
+            var item: [String: JSONValue] = ["id": .string(rootID), "run_id": .string(t.last ?? rootID), "title": root.json["task"] ?? "", "repo": root.json["repo"] ?? "",
+                                             "agent": root.json["agent"] ?? "claude", "reason": "approval_needed", "label": "Needs your approval", "since": .string(Timestamp.format(at))]
+            if asked?.payload["tool_name"]?.string == AgentQuestion.tool {
+                item["reason"] = "question_asked"
+                item["label"] = "Has a question for you"
+                item["detail"] = .string(AgentQuestion.list(asked?.payload["input"] ?? .null).first?.question ?? "")
+            }
+            return .object(item)
         }
         let ids = Set(held.compactMap { $0["id"]?.string })
         return held + inbox.filter { !ids.contains($0["id"]?.string ?? "") }

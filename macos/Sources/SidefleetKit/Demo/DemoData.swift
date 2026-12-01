@@ -216,6 +216,22 @@ enum DemoData {
             ],
             waitingOnApproval: true)])
 
+        // Waiting on you: Claude Code asks two questions before it builds anything.
+        let cartStart = ago(3.2)
+        out.append([SeedRun(
+            json: run("demo-cart", "Redesign the empty cart page", status: "running", created: cartStart, started: cartStart, worker: "mac-mini"),
+            events: [
+                ("status", ["status": "running", "worker_id": "mac-mini"], cartStart),
+                ("workspace", ["mode": "worktree", "branch": "sidefleet/a61c0e3d", "from": ["ref": "origin/main", "commit": "e03b19d4c1"]], cartStart),
+                ("agent_init", ["model": "claude-opus-5-5", "session_id": "demo-session-cart"], cartStart),
+                ("tool_use", ["id": "k1", "name": "Read", "summary": "src/routes/cart/+page.svelte"], ago(3)),
+                ("tool_result", ["tool_use_id": "k1", "content": "{#if cart.items.length === 0}<p>Your cart is empty.</p>{/if}", "is_error": false], ago(2.9)),
+                ("assistant_text", ["text": "Right now the empty cart is one line of text. Before I design it, two choices only you can make."], ago(0.8)),
+                ("approval_requested", ["id": "question-cart", "tool_name": .string(AgentQuestion.tool), "summary": "Which layout should the empty cart use? (+1 more)",
+                                        "input": cartQuestions, "status": "pending", "expires_at": iso(now.addingTimeInterval(12 * 60))], ago(0.7)),
+            ],
+            waitingOnApproval: true)])
+
         // A policy at work: a push to main blocked, then a query on production held for your OK.
         let ledgerStart = ago(4)
         out.append([SeedRun(
@@ -411,6 +427,34 @@ enum DemoData {
         steps.append(DemoStep(0.4, "result", ["subtype": "success", "is_error": false, "result": "", "duration_ms": 8_000, "num_turns": 2, "total_cost_usd": 0.01, "session_id": "demo-session-new", "context": ["used": 12_000, "limit": 200_000]]))
         steps.append(DemoStep(0.1, "status", ["status": "succeeded"]))
         return steps
+    }
+
+    /// The demo's AskUserQuestion: one single-select question and one multi-select.
+    static let cartQuestions: JSONValue = ["questions": [
+        ["question": "Which layout should the empty cart use?", "header": "Layout", "multiSelect": false, "options": [
+            ["label": "Illustration and one button", "description": "A small drawing and Continue shopping. Quiet and quick to load."],
+            ["label": "Product suggestions", "description": "A row of products to pick from, so the page still sells."],
+            ["label": "Saved for later", "description": "What the shopper saved before, when they're signed in."],
+        ]],
+        ["question": "Which suggestions should it show?", "header": "Suggestions", "multiSelect": true, "options": [
+            ["label": "Recently viewed", "description": "What this shopper looked at in the last 30 days."],
+            ["label": "Best sellers", "description": "The top products this week."],
+            ["label": "On sale", "description": "Anything discounted right now."],
+        ]],
+    ]]
+
+    /// What the agent does once its question is answered or dismissed.
+    static func afterQuestion(answers: [String]?) -> [DemoStep] {
+        let layout = answers?.first.flatMap { $0.isEmpty ? nil : $0 }
+        let text = layout.map { "Going with \"\($0)\". I'll build it in `EmptyCart.svelte` and keep the old line as the fallback while products load." }
+            ?? "No preference, so I'll go with an illustration and one button: it's the quickest to load, and easy to change later."
+        return [
+            DemoStep(1.0, "assistant_text", ["text": .string(text)]),
+            DemoStep(0.6, "tool_use", ["id": "k2", "name": "Write", "summary": "src/lib/cart/EmptyCart.svelte"]),
+            DemoStep(1.2, "tool_result", ["tool_use_id": "k2", "content": "Wrote 64 lines", "is_error": false]),
+            DemoStep(0.4, "result", ["subtype": "success", "is_error": false, "result": "", "duration_ms": 248_000, "num_turns": 6, "total_cost_usd": 0.37, "session_id": "demo-session-cart"]),
+            DemoStep(0.1, "status", ["status": "succeeded"]),
+        ]
     }
 
     /// What the agent does once the call it waited on is decided.

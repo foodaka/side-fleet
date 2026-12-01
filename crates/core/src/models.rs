@@ -1007,6 +1007,36 @@ pub const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 15 * 60;
 /// The longest wait a worker may ask for.
 pub const MAX_APPROVAL_TIMEOUT_SECS: u64 = 24 * 60 * 60;
 
+/// Claude Code's tool for asking the user multiple-choice questions. Claude Code relays it
+/// through the permission prompt tool like any other call, and the worker turns it into an
+/// [`Approval`] whose `answers` the page fills in.
+pub const QUESTION_TOOL: &str = "AskUserQuestion";
+/// The most questions one call may hold, and the longest answer kept.
+pub const MAX_QUESTIONS: usize = 8;
+pub const MAX_ANSWER_CHARS: usize = 4000;
+
+/// The questions of an `AskUserQuestion` input: `[{question, header, options, multiSelect}]`.
+pub fn questions(input: &Value) -> &[Value] {
+    input.get("questions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
+}
+
+/// Check the answers someone gives to a question's input: one per question, in order, at
+/// least one of them not blank. Returns them trimmed and clipped, or why they don't fit.
+pub fn check_answers(input: &Value, answers: &[String]) -> Result<Vec<String>, String> {
+    let n = questions(input).len();
+    if n == 0 {
+        return Err("this request has no questions to answer".into());
+    }
+    if answers.len() != n {
+        return Err(format!("expected {n} answer{}, one per question, got {}", if n == 1 { "" } else { "s" }, answers.len()));
+    }
+    let out: Vec<String> = answers.iter().map(|a| a.trim().chars().take(MAX_ANSWER_CHARS).collect()).collect();
+    if out.iter().all(String::is_empty) {
+        return Err("answer at least one question".into());
+    }
+    Ok(out)
+}
+
 /// Lifecycle of an approval. Only a pending one changes, and only once:
 /// pending -> approved | denied | expired (nobody decided in time) | cancelled (the run ended).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1094,6 +1124,10 @@ pub struct Approval {
     /// For an approval a policy asked for: what it is bound to (`policy::action_digest`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    /// For a question ([`QUESTION_TOOL`]): the answers given, one per question in order
+    /// (blank for one left unanswered).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<String>>,
 }
 
 /// The worker asks the page about a tool call.
@@ -1108,12 +1142,15 @@ pub struct ApprovalRequest {
     pub timeout_secs: Option<u64>,
 }
 
-/// Body of approve / deny; both fields optional.
+/// Body of approve / deny; every field optional.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DecideApprovalRequest {
     /// For a denial: what to tell the agent instead of the default.
     #[serde(default)]
     pub message: Option<String>,
+    /// For approving a question: the answers, one per question in order (see [`check_answers`]).
+    #[serde(default)]
+    pub answers: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1301,4 +1338,21 @@ or merged. Check before relying on them, and tell the user if work has to be red
 /// A fork transcript, told that the files from the conversation did not come along.
 pub fn fork_context_without_files(context: &str) -> String {
     context.replacen(FORK_FILES_HERE, FORK_FILES_MISSING, 1)
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn answers_line_up_with_the_questions() {
+        let input = json!({"questions": [{"question": "Colour?"}, {"question": "Style?"}]});
+        assert_eq!(check_answers(&input, &["  Teal ".into(), "".into()]).unwrap(), vec!["Teal".to_string(), String::new()]);
+        assert!(check_answers(&input, &["Teal".into()]).unwrap_err().contains("expected 2 answers"));
+        assert_eq!(check_answers(&input, &[" ".into(), "".into()]).unwrap_err(), "answer at least one question");
+        assert!(check_answers(&json!({"command": "ls"}), &["x".into()]).is_err());
+        let long = "x".repeat(MAX_ANSWER_CHARS + 10);
+        assert_eq!(check_answers(&input, &[long, "a".into()]).unwrap()[0].chars().count(), MAX_ANSWER_CHARS);
+    }
 }

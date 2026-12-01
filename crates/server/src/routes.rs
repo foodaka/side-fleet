@@ -1197,7 +1197,8 @@ async fn deny_tool(state: State<AppState>, caller: Extension<Caller>, path: Path
     decide_tool(state, caller, path, body, false).await
 }
 
-/// Approve or deny a tool call the agent is waiting on. The body (`{message?}`) is optional.
+/// Approve or deny a tool call the agent is waiting on. The body (`{message?, answers?}`) is
+/// optional, except that a question (`AskUserQuestion`) is approved by sending its answers.
 async fn decide_tool(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
@@ -1223,7 +1224,7 @@ async fn decide_tool(
         serde_json::from_slice(&body).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("invalid body: {e}")))?
     };
     let by = crate::control::audit::Actor::caller(&caller);
-    let outcome = crate::approvals::decide(&state.pool, caller.org_id(), id, approval, approve, &by, req.message.as_deref()).await?;
+    let outcome = crate::approvals::decide(&state.pool, caller.org_id(), id, approval, approve, &by, req.message.as_deref(), req.answers.as_deref()).await?;
     let (status, msg) = match outcome {
         DecideOutcome::Decided(a, ev) => {
             state.events.publish(ev);
@@ -1233,6 +1234,7 @@ async fn decide_tool(
         }
         DecideOutcome::NotFound => return Err(ApiError(StatusCode::NOT_FOUND, "approval not found".into())),
         DecideOutcome::AlreadyDecided(a) => (StatusCode::CONFLICT, format!("this tool call was already {}", a.status.as_str())),
+        DecideOutcome::Invalid(m) => (StatusCode::BAD_REQUEST, m),
         DecideOutcome::Expired(_, ev) => {
             ev.into_iter().for_each(|e| state.events.publish(e));
             (StatusCode::GONE, "too late: the wait for a decision ran out and the tool call was denied".to_string())
@@ -1791,7 +1793,7 @@ async fn request_approval(
     let run = db::get_run(&state.pool, org, id).await?.ok_or_else(not_found)?;
     let agent = crate::control::agents::ensure_discovered(&state.pool, org, &q.worker_id, run.agent, &run.model).await?;
     let hold = crate::approvals::Hold {
-        kind: "ask",
+        kind: if req.tool_name == sidefleet_core::QUESTION_TOOL { "question" } else { "ask" },
         agent_id: Some(agent),
         context: crate::control::gateway::run_context(&run),
         ..Default::default()

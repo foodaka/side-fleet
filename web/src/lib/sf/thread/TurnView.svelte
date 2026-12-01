@@ -14,6 +14,8 @@
 	import { agentModel, agentName, clock, durationMs, effortName, permName, repoLabel, scheduled, startTime, until, plural } from '../format';
 	import ToolGroup from './ToolGroup.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
+	import QuestionRecord from './QuestionRecord.svelte';
+	import { isQuestion } from '../question';
 	import PolicyNote from './PolicyNote.svelte';
 	import SignedOutNotice from '../ui/SignedOutNotice.svelte';
 	import SuspendedNotice from '../ui/SuspendedNotice.svelte';
@@ -94,8 +96,11 @@
 			| { kind: 'stderr-group'; key: string; lines: string[] }
 			| { kind: 'tool-group'; key: string; tools: Tool[] }
 		)[] = [];
+		// A question's tool call is the question itself: the record of it stands for both.
+		const asked = new Set(turn.items.flatMap((i) => (i.kind === 'approval' && isQuestion(i.name) && i.toolUseId ? [i.toolUseId] : [])));
 		for (const it of turn.items) {
 			const last = out[out.length - 1];
+			if (it.kind === 'tool' && asked.has(it.id)) continue;
 			if (it.kind === 'stderr') {
 				if (last && last.kind === 'stderr-group') last.lines.push(it.text);
 				else out.push({ kind: 'stderr-group', key: it.key, lines: [it.text] });
@@ -223,6 +228,9 @@
 					<div class="sf-md py-1.5 text-[14.5px] leading-[1.7]"><Response content={it.text} /></div>
 				{:else if it.kind === 'tool-group'}
 					<ToolGroup tools={it.tools} {live} />
+				{:else if it.kind === 'approval' && isQuestion(it.name)}
+					<!-- While it waits, the question shows above the composer; afterwards one line records it. -->
+					{#if it.status !== 'pending'}<QuestionRecord item={it} />{/if}
 				{:else if it.kind === 'approval'}
 					<ApprovalCard item={it} agent={run.agent} {live} {ondecide} />
 				{:else if it.kind === 'policy'}

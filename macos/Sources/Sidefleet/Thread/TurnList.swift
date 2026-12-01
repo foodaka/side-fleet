@@ -283,6 +283,9 @@ private struct TurnRows: View {
             MarkdownView(text: text).padding(.vertical, 6)
         case .tools(_, let tools):
             ToolGroupView(tools: tools, live: live)
+        case .approval(let item) where item.isQuestion:
+            // While it waits, the question is in the panel above the composer; then one line here.
+            if item.status != "pending" || !live { QuestionRecord(item: item) }
         case .approval(let item):
             ApprovalCard(item: item, agent: run.agent, live: live, onDecide: theirs ? nil : { item, approve in
                 try await thread.decide(item, approve: approve)

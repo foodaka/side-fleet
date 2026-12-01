@@ -512,6 +512,28 @@ h2 { font-size: clamp(32px, 3.6vw, 44px); line-height: 1.08; }
 .qs details[open] summary::after { transform: translateY(-30%) rotate(-135deg); }
 .qs details p { padding: 0 36px 20px 0; color: var(--ink-2); font-size: 15.5px; }
 
+/* Contact */
+.contact { display: grid; grid-template-columns: 5fr 7fr; gap: 48px; padding: 72px 64px; align-items: center; }
+.contact-copy .eyebrow { display: block; margin-bottom: 14px; }
+.contact-copy p { margin-top: 18px; color: var(--ink-2); font-size: 17px; }
+.ea { display: flex; flex-direction: column; gap: 16px; padding: 28px; border-radius: 16px; background: var(--tint); border: 1px solid var(--line); }
+.ea-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.ea-f span { display: block; font-size: 13px; font-weight: 500; margin-bottom: 7px; }
+.ea-f em { font-style: normal; font-weight: 400; color: var(--faint); margin-left: 4px; }
+.ea-f input, .ea-f textarea { display: block; width: 100%; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--card); color: var(--ink); font: inherit; font-size: 15px; transition: border-color 0.15s, box-shadow 0.15s; }
+.ea-f input { height: 44px; }
+.ea-f textarea { padding: 11px 14px; min-height: 120px; resize: vertical; line-height: 1.5; }
+.ea-f :is(input, textarea)::placeholder { color: var(--faint); }
+.ea-f :is(input, textarea):focus { outline: none; border-color: var(--run); box-shadow: 0 0 0 4px var(--run-soft); }
+.ea-f :is(input, textarea)[aria-invalid='true'] { border-color: var(--err); }
+.ea-hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+.ea .btn { align-self: flex-start; cursor: pointer; border: 0; }
+.ea .btn:disabled { opacity: 0.6; cursor: default; }
+.ea-msg { font-size: 13.5px; color: var(--muted); }
+.ea-msg.err { color: var(--err-ink); }
+.ea.done :is(.ea-row, .ea-f, .btn) { display: none; }
+.ea.done .ea-msg { font-size: 16px; color: var(--ok-ink); }
+
 /* Closing + footer */
 .closing { text-align: center; padding: 96px 64px; display: flex; flex-direction: column; align-items: center; }
 .closing-mark { width: 112px; height: 112px; margin-bottom: 20px; }
@@ -574,7 +596,10 @@ h2 { font-size: clamp(32px, 3.6vw, 44px); line-height: 1.08; }
 	.gate-feed { padding: 12px 14px; }
 	.ga-top { flex-direction: column; gap: 2px; }
 	.gr { grid-template-columns: 40px minmax(0, 1fr) auto; gap: 8px; }
-	.install, .faq, .hosted { grid-template-columns: minmax(0, 1fr); padding: 48px 24px; gap: 28px; }
+	.install, .faq, .hosted, .contact { grid-template-columns: minmax(0, 1fr); padding: 48px 24px; gap: 28px; }
+	.ea { padding: 20px; }
+	.ea-row { grid-template-columns: minmax(0, 1fr); }
+	.ea .btn { align-self: stretch; justify-content: center; }
 	.closing { padding: 72px 24px; }
 	.foot { grid-template-columns: 1fr; gap: 36px; padding: 40px 24px 28px; }
 	.arc { height: 200px; }

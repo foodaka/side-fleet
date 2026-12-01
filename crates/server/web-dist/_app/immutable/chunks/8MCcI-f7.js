@@ -1,0 +1,1 @@
+var e=`sidefleet_join`;function t(){try{return localStorage.getItem(`sidefleet_join`)??``}catch{return``}}export{t as n,e as t};

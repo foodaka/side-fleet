@@ -23,7 +23,7 @@
 	<meta name="twitter:description" content="Type a task on any device. A machine you own runs Claude Code, Codex or opencode and streams every step back live." />
 	<meta name="twitter:image" content="https://www.sidefleet.xyz/brand/og.png" />
 	<script type="application/ld+json">
-		{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Sidefleet","description":"Run coding agents (Claude Code, Codex, opencode) on your own machines from a web page.","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux","license":"https://opensource.org/licenses/MIT","url":"https://www.sidefleet.xyz/","codeRepository":"https://github.com/foodaka/side-fleet","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+		{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Sidefleet","description":"Run coding agents (Claude Code, Codex, opencode) on your own machines from a web page.","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux","license":"https://github.com/foodaka/side-fleet/blob/main/LICENSE","url":"https://www.sidefleet.xyz/","codeRepository":"https://github.com/foodaka/side-fleet","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
 	</script>
 	<link rel="icon" href="brand/favicon.ico" sizes="48x48" />
 	<link rel="icon" type="image/svg+xml" href="brand/mark-small.svg" />
@@ -102,7 +102,7 @@
 					<li><b>2</b><span>Run one command<small>On your Mac or Linux box</small></span></li>
 					<li><b>3</b><span>Approve it, send a task<small>From any device</small></span></li>
 				</ol>
-				<p class="fine">Free for 2 machines · Open-source worker · macOS and Linux · <a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a></p>
+				<p class="fine">Free for 2 machines · MIT open-source worker · macOS and Linux · <a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a></p>
 			</div>
 
 			<ul class="hero-nodes" aria-label="Example machines">
@@ -510,7 +510,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 			<section class="cell install reveal" id="install" aria-labelledby="install-title">
 				<div class="install-copy">
 					<h2 id="install-title">Or host it yourself</h2>
-					<p>Everything is MIT licensed: run the page and Postgres on your own box, with no limits. The install line downloads a prebuilt <code>sidefleet</code> into <code>~/.local/bin</code> with no sudo, or builds from source when there's no release for your platform.</p>
+					<p>Run the page and Postgres on your own box, with no machine limits. The worker is MIT open source; the control plane is source-available under FSL-1.1-ALv2 and free to self-host for your own use. The install line downloads a prebuilt <code>sidefleet</code> into <code>~/.local/bin</code> with no sudo, or builds from source when there's no release for your platform.</p>
 				</div>
 				<div class="install-cmds">
 					<div class="cmd">
@@ -538,7 +538,8 @@ Opening the page, <u>signed in</u>.</span></pre>
 					<details><summary>Where does my code go?</summary><p>Nowhere new. Agents run on your machines, in worktrees of checkouts that are already there. The control plane, yours or the hosted one, only sees the agent's narration and tool calls, with secrets redacted.</p></details>
 					<details><summary>Can I use it from my phone?</summary><p>Yes. The page works on any browser that can reach your control plane. Put it on Tailscale and it's reachable from your phone anywhere, without exposing it to the internet.</p></details>
 					<details><summary>My laptop went to sleep mid-task. Is the work lost?</summary><p>Not if the task has “Move if it drops” on: the worker pushes the task's own <code>sidefleet/…</code> branch as it goes, and another machine with the repo continues from the last pushed commit. Without it, the task stops with the machine.</p></details>
-					<details><summary>Is there a hosted version?</summary><p>Yes, at app.sidefleet.xyz: sign in with GitHub and connect up to 2 machines for free. The worker stays open source and runs on your machines, so your code doesn't move. <a href="https://app.sidefleet.xyz/auth/github/login">Start free</a>.</p></details>
+					<details><summary>Is there a hosted version?</summary><p>Yes, at app.sidefleet.xyz: sign in with GitHub and connect up to 2 machines for free. The worker is MIT open source and runs on your machines, so your code doesn't move. <a href="https://app.sidefleet.xyz/auth/github/login">Start free</a>.</p></details>
+					<details><summary>Is it open source?</summary><p>The worker, the <code>sidefleet</code> CLI and the Mac app are MIT. The control plane (the server, the web page and this site) is source-available under <a href="https://fsl.software">FSL-1.1-ALv2</a>: free to self-host for your own use, but not to resell as a competing service. Each version becomes Apache 2.0 two years after release. <a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">Read the license</a>.</p></details>
 					<details><summary>Is there a Mac app?</summary><p>Yes, an early native one. It signs in to the same control plane, hosted or your own, and does what the page does. <a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Download it</a> for macOS 14 or later; it's signed and notarized, so it opens without a warning.</p></details>
 					<details><summary>Which platforms does it run on?</summary><p>macOS (arm64 and x86_64) and Linux (x86_64 and arm64). The control plane needs Postgres: <code>sidefleet up</code> runs its own in Docker, or point it at yours.</p></details>
 					<details><summary>Can I switch agents halfway through a task?</summary><p>Yes: fork the thread from any message into another agent and model. The new agent gets the conversation so far as a transcript and starts from the files as they were at that point.</p></details>
@@ -590,7 +591,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 				<div class="foot-cols">
 					<div><h3>Product</h3><a href="#how">How it works</a><a href="#fleet">Fleet</a><a href="#guardrails">Guardrails</a><a href="#security">Security</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="#faq">Questions</a></div>
 					<div><h3>Docs</h3><a href="https://github.com/foodaka/side-fleet#readme">README</a><a href="https://github.com/foodaka/side-fleet/blob/main/HOSTING.md">Hosting</a><a href="https://github.com/foodaka/side-fleet/blob/main/docs/API.md">API</a></div>
-					<div><h3>Project</h3><a href="#contact">Contact</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">MIT License</a></div>
+					<div><h3>Project</h3><a href="#contact">Contact</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">License</a></div>
 				</div>
 				<p class="copyright"><span>© 2026 Mark Hinschberger</span><span>Made by <a href="https://openagenticlabs.xyz">OpenAgenticLabs</a></span></p>
 			</footer>

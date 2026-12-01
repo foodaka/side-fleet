@@ -2,7 +2,7 @@
 name = "sidefleet-core"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"
 description = "Shared models, stream-json mapping and redaction for Sidefleet"
 
 [lib]

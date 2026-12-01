@@ -6,6 +6,9 @@ animated stories in each section). Screenshots in `img/` are copies of
 `docs/screenshots/`, except the `cp-*` ones: the control plane's screens, taken from a `sidefleet up`
 with made-up tasks, in light and dark; Inter is the same font file the app ships.
 
+The site is under [FSL-1.1-ALv2](../LICENSE-FSL-1.1-ALv2) with the rest of the control plane; see
+[LICENSE](../LICENSE).
+
 Preview it:
 
 ```sh

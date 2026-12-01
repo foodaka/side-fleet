@@ -63,8 +63,8 @@
 			<nav class="nav-links" aria-label="Sections">
 				<a href="#how">How it works</a>
 				<a href="#fleet">Fleet</a>
-				<a href="#security">Security</a>
 				<a href="#guardrails">Guardrails</a>
+				<a href="#security">Security</a>
 				<a href="#hosted">Hosted</a>
 				<a href="#faq">Questions</a>
 			</nav>
@@ -247,6 +247,100 @@ Opening the page, <u>signed in</u>.</span></pre>
 
 			<div class="gap"></div>
 
+			<!-- ───────────────────────── Guardrails ───────────────────────── -->
+			<section class="cell head-row reveal" id="guardrails" aria-labelledby="gr-title">
+				<div>
+					<span class="eyebrow">Policies, approvals and an audit log</span>
+					<h2 id="gr-title">Let agents work unattended, inside rules you set</h2>
+				</div>
+				<p>Before a Claude Code agent runs a command, Sidefleet checks it against your org's policies. The command runs, waits for a person to approve it, or is blocked. Sidefleet records every check.</p>
+			</section>
+			<section class="cell split reveal" aria-labelledby="hold-title">
+				<div class="split-art tinted">
+					<div class="gate" id="gate" aria-hidden="true">
+						<div class="gate-head"><span><svg><use href="#i-claude" /></svg><b>Add a CSV export to reports</b></span><span class="gate-mode">Balanced</span></div>
+						<div class="gate-feed" id="gate-feed"></div>
+						<div class="gate-ask" id="gate-ask">
+							<div class="ga-top"><b>Needs your approval</b><small>Production database access</small></div>
+							<code class="ga-cmd">psql "$PROD_DATABASE_URL" -c "select count(*) from orders"</code>
+							<div class="ga-btns"><span data-ga="once">Approve once</span><span>Always allow in this repo</span><span>Always allow for this agent</span><span class="deny">Deny</span></div>
+						</div>
+					</div>
+				</div>
+				<div class="split-copy">
+					<h2 id="hold-title">Risky commands wait for you</h2>
+					<p>A held command pauses the agent until someone answers. The approval is tied to that exact command, so if the agent changes it, it asks again.</p>
+					<ul class="ticks">
+						<li><b>Answer from anywhere.</b> Use the task's thread, the Approvals page, a notification on your phone or your chat app.</li>
+						<li><b>Four answers.</b> Approve once, Always allow in this repo, Always allow for this agent, or Deny.</li>
+						<li><b>Nothing waits forever.</b> A request nobody answers expires, and the command doesn't run.</li>
+					</ul>
+				</div>
+			</section>
+			<section class="cell split flip reveal" aria-labelledby="levels-title">
+				<div class="split-copy">
+					<h2 id="levels-title">Pick how careful agents should be</h2>
+					<p>A new setup picks a safety level before its first task. Start with Watch only: nothing is blocked, and Sidefleet shows what Balanced would have stopped. When that list looks right, turn Balanced on from the same card.</p>
+					<p class="sub">Change the level any time under Policies, or write your own rules for the org, a team or one agent.</p>
+				</div>
+				<div class="split-art tinted">
+					<div class="levels">
+						<div class="lv on"><i></i><div><b>Watch only <em>Recommended to start</em></b><p>Every command is checked and recorded. Nothing is blocked.</p></div></div>
+						<div class="lv"><i></i><div><b>Balanced</b><p>Pushes to main and release branches are blocked. Production databases, deploys and secrets wait for your OK.</p></div></div>
+						<div class="lv"><i></i><div><b>Strict</b><p>Every shell command waits for your OK. Reading and editing files in the task's worktree stays allowed.</p></div></div>
+						<div class="saw">
+							<small>Watch only</small>
+							<b>What your policies saw</b>
+							<p>Nothing was blocked. Had Balanced been on, you would have been asked 3 times in 2 days, and one command would have been stopped.</p>
+							<span class="saw-btn">Turn on Balanced</span>
+						</div>
+					</div>
+				</div>
+			</section>
+			<section class="cell shots cp-shots reveal" aria-labelledby="cp-shots-title">
+				<div class="head-row in">
+					<h2 id="cp-shots-title">How it looks in the app</h2>
+					<div class="tabs" role="tablist" data-tabs="cp">
+						<button role="tab" aria-selected="true" data-tab="cp-hold">Held command</button>
+						<button role="tab" aria-selected="false" data-tab="cp-approvals">Approvals</button>
+						<button role="tab" aria-selected="false" data-tab="cp-safety">Safety level</button>
+						<button role="tab" aria-selected="false" data-tab="cp-policies">Policies</button>
+						<button role="tab" aria-selected="false" data-tab="cp-audit">Audit log</button>
+					</div>
+				</div>
+				<figure class="shot-frame">
+					<div class="shot-bar"><i></i><i></i><i></i><span>sidefleet · control plane</span></div>
+					<div class="shot-stack">
+						<picture><source srcset="img/cp-hold-dark.png" media="(prefers-color-scheme: dark)" /><img data-cpshot="cp-hold" class="on" src="img/cp-hold.png" width="2720" height="1720" alt="A command held in a task's thread, with the four ways to answer it" loading="lazy" /></picture>
+						<picture><source srcset="img/cp-approvals-dark.png" media="(prefers-color-scheme: dark)" /><img data-cpshot="cp-approvals" src="img/cp-approvals.png" width="2720" height="1720" alt="The Approvals page, with a pending request and recent decisions" loading="lazy" /></picture>
+						<picture><source srcset="img/cp-safety-dark.png" media="(prefers-color-scheme: dark)" /><img data-cpshot="cp-safety" src="img/cp-safety.png" width="2720" height="1720" alt="Choosing a safety level during setup" loading="lazy" /></picture>
+						<picture><source srcset="img/cp-policies-dark.png" media="(prefers-color-scheme: dark)" /><img data-cpshot="cp-policies" src="img/cp-policies.png" width="2720" height="1720" alt="The Policies page" loading="lazy" /></picture>
+						<picture><source srcset="img/cp-audit-dark.png" media="(prefers-color-scheme: dark)" /><img data-cpshot="cp-audit" src="img/cp-audit.png" width="2720" height="1720" alt="The audit log, with export" loading="lazy" /></picture>
+					</div>
+				</figure>
+			</section>
+			<section class="cell cp-grid reveal" aria-label="More of the control plane">
+				<article>
+					<h3>An audit log you can check</h3>
+					<p>Approvals, blocked commands, policy changes and suspensions go into a hash-chained log, so an edited or deleted entry breaks the chain. Investigate any record, or export the log as CSV or JSONL.</p>
+				</article>
+				<article>
+					<h3>Stop an agent in one click</h3>
+					<p>Suspend an agent and it takes no new tasks, its pending approvals are cancelled and its running task stops. Each agent can have an owner, who can answer its approvals.</p>
+				</article>
+				<article>
+					<h3>One command to start</h3>
+					<p><code>sidefleet up</code> starts the control plane with its own database in Docker, connects the machine it runs on and opens the page already signed in.</p>
+				</article>
+				<article>
+					<h3>Expired sign&#8209;ins don't fail tasks</h3>
+					<p>If an agent's sign-in on a machine has expired, the task goes back in the queue and the page offers a button to sign in again on that machine.</p>
+				</article>
+				<p class="cp-note">Claude Code is checked command by command. Codex and opencode are governed per task: a suspended agent gets no new tasks, and its running ones stop.</p>
+			</section>
+
+			<div class="gap"></div>
+
 			<!-- ───────────────────────── Failover ───────────────────────── -->
 			<section class="cell failover reveal" aria-labelledby="fail-title">
 				<div class="fo-head">
@@ -346,100 +440,6 @@ Opening the page, <u>signed in</u>.</span></pre>
 						<li><span>06</span><div><b>Permission modes per task.</b> Read and edit files, full access for unattended runs, or read only for questions.</div></li>
 					</ol>
 				</div>
-			</section>
-
-			<div class="gap"></div>
-
-			<!-- ───────────────────────── Guardrails ───────────────────────── -->
-			<section class="cell head-row reveal" id="guardrails" aria-labelledby="gr-title">
-				<div>
-					<span class="eyebrow">Policies, approvals and an audit log</span>
-					<h2 id="gr-title">Let agents work unattended, inside rules you set</h2>
-				</div>
-				<p>Before a Claude Code agent runs a command, Sidefleet checks it against your org's policies. The command runs, waits for a person to approve it, or is blocked. Sidefleet records every check.</p>
-			</section>
-			<section class="cell split reveal" aria-labelledby="hold-title">
-				<div class="split-art tinted">
-					<div class="gate" id="gate" aria-hidden="true">
-						<div class="gate-head"><span><svg><use href="#i-claude" /></svg><b>Add a CSV export to reports</b></span><span class="gate-mode">Balanced</span></div>
-						<div class="gate-feed" id="gate-feed"></div>
-						<div class="gate-ask" id="gate-ask">
-							<div class="ga-top"><b>Needs your approval</b><small>Production database access</small></div>
-							<code class="ga-cmd">psql "$PROD_DATABASE_URL" -c "select count(*) from orders"</code>
-							<div class="ga-btns"><span data-ga="once">Approve once</span><span>Always allow in this repo</span><span>Always allow for this agent</span><span class="deny">Deny</span></div>
-						</div>
-					</div>
-				</div>
-				<div class="split-copy">
-					<h2 id="hold-title">Risky commands wait for you</h2>
-					<p>A held command pauses the agent until someone answers. The approval is tied to that exact command, so if the agent changes it, it asks again.</p>
-					<ul class="ticks">
-						<li><b>Answer from anywhere.</b> Use the task's thread, the Approvals page, a notification on your phone or your chat app.</li>
-						<li><b>Four answers.</b> Approve once, Always allow in this repo, Always allow for this agent, or Deny.</li>
-						<li><b>Nothing waits forever.</b> A request nobody answers expires, and the command doesn't run.</li>
-					</ul>
-				</div>
-			</section>
-			<section class="cell split flip reveal" aria-labelledby="levels-title">
-				<div class="split-copy">
-					<h2 id="levels-title">Pick how careful agents should be</h2>
-					<p>A new setup picks a safety level before its first task. Start with Watch only: nothing is blocked, and Sidefleet shows what Balanced would have stopped. When that list looks right, turn Balanced on from the same card.</p>
-					<p class="sub">Change the level any time under Policies, or write your own rules for the org, a team or one agent.</p>
-				</div>
-				<div class="split-art tinted">
-					<div class="levels">
-						<div class="lv on"><i></i><div><b>Watch only <em>Recommended to start</em></b><p>Every command is checked and recorded. Nothing is blocked.</p></div></div>
-						<div class="lv"><i></i><div><b>Balanced</b><p>Pushes to main and release branches are blocked. Production databases, deploys and secrets wait for your OK.</p></div></div>
-						<div class="lv"><i></i><div><b>Strict</b><p>Every shell command waits for your OK. Reading and editing files in the task's worktree stays allowed.</p></div></div>
-						<div class="saw">
-							<small>Watch only</small>
-							<b>What your policies saw</b>
-							<p>Nothing was blocked. Had Balanced been on, you would have been asked 3 times in 2 days, and one command would have been stopped.</p>
-							<span class="saw-btn">Turn on Balanced</span>
-						</div>
-					</div>
-				</div>
-			</section>
-			<section class="cell shots cp-shots reveal" aria-labelledby="cp-shots-title">
-				<div class="head-row in">
-					<h2 id="cp-shots-title">How it looks in the app</h2>
-					<div class="tabs" role="tablist" data-tabs="cp">
-						<button role="tab" aria-selected="true" data-tab="cp-hold">Held command</button>
-						<button role="tab" aria-selected="false" data-tab="cp-approvals">Approvals</button>
-						<button role="tab" aria-selected="false" data-tab="cp-safety">Safety level</button>
-						<button role="tab" aria-selected="false" data-tab="cp-policies">Policies</button>
-						<button role="tab" aria-selected="false" data-tab="cp-audit">Audit log</button>
-					</div>
-				</div>
-				<figure class="shot-frame">
-					<div class="shot-bar"><i></i><i></i><i></i><span>sidefleet · control plane</span></div>
-					<div class="shot-stack">
-						<picture><source srcset="img/cp-hold-dark.png" media="(prefers-color-scheme: dark)" /><img data-cpshot="cp-hold" class="on" src="img/cp-hold.png" width="2720" height="1720" alt="A command held in a task's thread, with the four ways to answer it" loading="lazy" /></picture>
-						<picture><source srcset="img/cp-approvals-dark.png" media="(prefers-color-scheme: dark)" /><img data-cpshot="cp-approvals" src="img/cp-approvals.png" width="2720" height="1720" alt="The Approvals page, with a pending request and recent decisions" loading="lazy" /></picture>
-						<picture><source srcset="img/cp-safety-dark.png" media="(prefers-color-scheme: dark)" /><img data-cpshot="cp-safety" src="img/cp-safety.png" width="2720" height="1720" alt="Choosing a safety level during setup" loading="lazy" /></picture>
-						<picture><source srcset="img/cp-policies-dark.png" media="(prefers-color-scheme: dark)" /><img data-cpshot="cp-policies" src="img/cp-policies.png" width="2720" height="1720" alt="The Policies page" loading="lazy" /></picture>
-						<picture><source srcset="img/cp-audit-dark.png" media="(prefers-color-scheme: dark)" /><img data-cpshot="cp-audit" src="img/cp-audit.png" width="2720" height="1720" alt="The audit log, with export" loading="lazy" /></picture>
-					</div>
-				</figure>
-			</section>
-			<section class="cell cp-grid reveal" aria-label="More of the control plane">
-				<article>
-					<h3>An audit log you can check</h3>
-					<p>Approvals, blocked commands, policy changes and suspensions go into a hash-chained log, so an edited or deleted entry breaks the chain. Investigate any record, or export the log as CSV or JSONL.</p>
-				</article>
-				<article>
-					<h3>Stop an agent in one click</h3>
-					<p>Suspend an agent and it takes no new tasks, its pending approvals are cancelled and its running task stops. Each agent can have an owner, who can answer its approvals.</p>
-				</article>
-				<article>
-					<h3>One command to start</h3>
-					<p><code>sidefleet up</code> starts the control plane with its own database in Docker, connects the machine it runs on and opens the page already signed in.</p>
-				</article>
-				<article>
-					<h3>Expired sign&#8209;ins don't fail tasks</h3>
-					<p>If an agent's sign-in on a machine has expired, the task goes back in the queue and the page offers a button to sign in again on that machine.</p>
-				</article>
-				<p class="cp-note">Claude Code is checked command by command. Codex and opencode are governed per task: a suspended agent gets no new tasks, and its running ones stop.</p>
 			</section>
 
 			<div class="gap"></div>
@@ -560,7 +560,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 					<p>Coding agents on your own machines, from anywhere.</p>
 				</div>
 				<div class="foot-cols">
-					<div><h3>Product</h3><a href="#how">How it works</a><a href="#fleet">Fleet</a><a href="#security">Security</a><a href="#guardrails">Guardrails</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="#faq">Questions</a></div>
+					<div><h3>Product</h3><a href="#how">How it works</a><a href="#fleet">Fleet</a><a href="#guardrails">Guardrails</a><a href="#security">Security</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="#faq">Questions</a></div>
 					<div><h3>Docs</h3><a href="https://github.com/foodaka/side-fleet#readme">README</a><a href="https://github.com/foodaka/side-fleet/blob/main/HOSTING.md">Hosting</a><a href="https://github.com/foodaka/side-fleet/blob/main/docs/API.md">API</a></div>
 					<div><h3>Project</h3><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">MIT License</a></div>
 				</div>

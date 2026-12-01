@@ -73,6 +73,8 @@ private struct ThreadContent: View {
     @State private var answerFocus = 0
     @State private var answering = false
     @State private var dismissing = false
+    /// The conversation's height, so a question's options never push the composer off screen.
+    @State private var paneHeight: CGFloat = 800
     @State private var slash = SlashMenuModel()
     @State private var forkSource: String?
     /// The room this thread belongs to, by name.
@@ -155,6 +157,11 @@ private struct ThreadContent: View {
         }
     }
 
+    /// A question's options scroll past about a quarter of the window, at most 340 points.
+    private var questionMaxHeight: CGFloat {
+        min(340, max(96, (paneHeight * 0.28).rounded()))
+    }
+
     private var conversation: some View {
         VStack(spacing: 0) {
             header
@@ -174,6 +181,11 @@ private struct ThreadContent: View {
                 composer.zIndex(1)
             }
         }
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { paneHeight = g.size.height }
+                .onChange(of: g.size.height) { _, h in paneHeight = h }
+        })
         .modifier(DropTarget(enabled: reply.canReply && !theirs) { attach($0, to: &reply.images, toasts: stores.toasts) })
     }
 
@@ -319,7 +331,7 @@ private struct ThreadContent: View {
             VStack(spacing: 0) {
                 // The question docks on top, and the box under it is its free-text answer.
                 if let item = thread.question {
-                    QuestionPanel(item: item, agent: thread.latest?.agent ?? .claude, form: questionForm(item), canAnswer: true, dismissing: dismissing,
+                    QuestionPanel(item: item, agent: thread.latest?.agent ?? .claude, form: questionForm(item), canAnswer: true, maxBodyHeight: questionMaxHeight, dismissing: dismissing,
                                   onPick: { pick($0, in: item) }, onSend: { sendAnswer(item) }, onDismiss: { dismissQuestion(item) })
                     Divider().padding(.horizontal, 12)
                     answerBox(item)
@@ -443,6 +455,17 @@ private struct ThreadContent: View {
                     .truncationMode(.tail)
                     .padding(.horizontal, 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                // Stopping stays one click away: the run waits on this question, it isn't finished.
+                if thread.live {
+                    let stopping = reply.stopping || (thread.current?.stopRequested ?? false)
+                    Button { askStop() } label: {
+                        Image(systemName: "stop.circle").font(.system(size: 16))
+                    }
+                    .buttonStyle(RoundIconButtonStyle(size: 30, background: .clear, foreground: SF.errInk))
+                    .disabled(stopping)
+                    .help(stopping ? "Stopping…" : "Stop this message instead of answering  ⌘.")
+                    .accessibilityLabel(stopping ? "Stopping" : "Stop")
+                }
                 if f.count > 0 {
                     Button(answering ? "Sending…" : f.sendLabel) { sendAnswer(item) }
                         .buttonStyle(PrimaryButtonStyle(height: 30))
@@ -514,7 +537,7 @@ private struct ThreadContent: View {
 
     /// Someone else's task: the question shows, and only its owner can answer.
     private func readOnlyQuestion(_ item: ApprovalItem) -> some View {
-        QuestionPanel(item: item, agent: thread.latest?.agent ?? .claude, form: questionForm(item), canAnswer: false)
+        QuestionPanel(item: item, agent: thread.latest?.agent ?? .claude, form: questionForm(item), canAnswer: false, maxBodyHeight: questionMaxHeight)
             .background(SF.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(SF.border))
             .column()

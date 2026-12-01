@@ -13,6 +13,9 @@ struct QuestionPanel: View {
     @Binding var form: QuestionForm
     /// False on someone else's task: the question shows, without controls.
     var canAnswer: Bool
+    /// The tallest the question and its options get before they scroll: the thread screen
+    /// passes a share of the window's height, so the composer under it stays on screen.
+    var maxBodyHeight: CGFloat = 340
     var dismissing = false
     var onPick: (Int) -> Void = { _ in }
     var onSend: () -> Void = {}
@@ -27,7 +30,7 @@ struct QuestionPanel: View {
                     content
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 340)
+                .frame(maxHeight: maxBodyHeight)
                 .fixedSize(horizontal: false, vertical: true)
             }
         }

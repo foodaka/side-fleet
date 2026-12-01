@@ -24,8 +24,10 @@ use uuid::Uuid;
 use crate::checkpoint::git;
 use crate::pr;
 
-/// Runs in flight: run id -> (repo, isolation, the thread's root run id).
-pub type ActiveRuns = Arc<Mutex<HashMap<Uuid, (String, String, Uuid)>>>;
+/// Runs in flight: run id -> (repo, isolation, the thread's root run id). The root is `None`
+/// once the run is done with its worktree and only its outcome is left to report: heartbeats
+/// still list the run, but Clean up may take the worktree.
+pub type ActiveRuns = Arc<Mutex<HashMap<Uuid, (String, String, Option<Uuid>)>>>;
 
 const TRASH: &str = ".trash";
 const GIT_TIMEOUT: Option<Duration> = Some(Duration::from_secs(120));
@@ -116,7 +118,7 @@ where
             // Held until git has forgotten the worktree: a follow-up claimed now either
             // shows up here, or arrives afterwards and rebuilds it cleanly.
             let runs = active.lock().await;
-            if runs.values().any(|(_, _, r)| *r == root) {
+            if runs.values().any(|(_, _, r)| *r == Some(root)) {
                 report.kept_in_use += 1;
                 continue;
             }
@@ -151,7 +153,7 @@ fn item(root: Uuid, path: &Path, state: WorktreeState, bytes: u64) -> WorktreeIt
 }
 
 async fn in_use(active: &ActiveRuns, root: Uuid) -> bool {
-    active.lock().await.values().any(|(_, _, r)| *r == root)
+    active.lock().await.values().any(|(_, _, r)| *r == Some(root))
 }
 
 /// Linked worktrees at `<dir>/<repo-slug>/<root run id>`.
@@ -345,11 +347,27 @@ mod tests {
     async fn a_thread_with_a_run_in_flight_is_left_alone_even_on_a_follow_up() {
         let f = fixture().await;
         let (root, path) = f.worktree().await;
-        f.active.lock().await.insert(Uuid::new_v4(), ("r".into(), "worktree".into(), root));
+        f.active.lock().await.insert(Uuid::new_v4(), ("r".into(), "worktree".into(), Some(root)));
         assert_eq!(f.state(root, true).await, WorktreeState::InUse);
         let r = f.sweep(&[root], true).await;
         assert_eq!((r.removed, r.kept_in_use), (0, 1), "{r:?}");
         assert!(path.exists());
+    }
+
+    /// A run that is only reporting its outcome still counts as running, but its worktree is free.
+    #[tokio::test]
+    async fn a_run_done_with_its_worktree_no_longer_keeps_it() {
+        let f = fixture().await;
+        let (root, path) = f.worktree().await;
+        let run = Uuid::new_v4();
+        f.active.lock().await.insert(run, ("r".into(), "worktree".into(), Some(root)));
+        assert_eq!(f.state(root, true).await, WorktreeState::InUse);
+        f.active.lock().await.get_mut(&run).unwrap().2 = None;
+        assert_eq!(f.state(root, false).await, WorktreeState::OnDefault);
+        let r = f.sweep(&[root], false).await;
+        assert_eq!(r.removed, 1, "{r:?}");
+        assert!(!path.exists());
+        assert!(f.active.lock().await.contains_key(&run), "still listed for the heartbeat");
     }
 
     #[tokio::test]

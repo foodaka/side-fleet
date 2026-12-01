@@ -88,8 +88,8 @@ struct ActivityScreen: View {
         let total = counts.values.reduce(0, +)
         return ControlLabels.activityOutcomes.compactMap { o -> CPPills.Item? in
             guard let key = o.key else { return CPPills.Item(id: "all", label: o.label, count: total) }
-            // The watch outcomes only once there are any.
-            if key.hasPrefix("would_") && (counts[key] ?? 0) == 0 && outcome != key { return nil }
+            // Decided held calls and the watch outcomes only once there are any.
+            if ControlLabels.activityOptionalOutcomes.contains(key) && (counts[key] ?? 0) == 0 && outcome != key { return nil }
             return CPPills.Item(id: key, label: o.label, count: counts[key] ?? 0)
         }
     }

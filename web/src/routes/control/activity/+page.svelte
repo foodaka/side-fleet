@@ -100,6 +100,12 @@
 		{ id: 'approval_required', label: 'Needs approval', n: counts.approval_required ?? 0 },
 		{ id: 'denied', label: 'Denied', n: counts.denied ?? 0 },
 		{ id: 'failed', label: 'Failed', n: counts.failed ?? 0 },
+		// Held calls once decided: by a person, or by nobody in time. Shown once there are any.
+		...[
+			{ id: 'approved', label: 'Approved', n: counts.approved ?? 0 },
+			{ id: 'rejected', label: 'Denied by a person', n: counts.rejected ?? 0 },
+			{ id: 'expired', label: 'Expired', n: counts.expired ?? 0 }
+		].filter((p) => p.n > 0 || outcome === p.id),
 		// Watch mode records what enforcing would have done.
 		...((counts.would_need_approval ?? 0) + (counts.would_deny ?? 0) > 0
 			? [

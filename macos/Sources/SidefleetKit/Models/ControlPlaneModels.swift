@@ -928,12 +928,17 @@ public enum ControlLabels {
     /// The outcomes the Activity page's pills filter by.
     public static let activityOutcomes: [(key: String?, label: String)] = [
         (nil, "All"), ("allowed", "Allowed"), ("approval_required", "Needs approval"), ("denied", "Denied"), ("failed", "Failed"),
+        ("approved", "Approved"), ("rejected", "Denied by a person"), ("expired", "Expired"),
         ("would_need_approval", "Would need approval"), ("would_deny", "Would deny"),
     ]
 
+    /// Outcomes the Activity page shows only once there are any: decided held calls and watch mode.
+    public static let activityOptionalOutcomes: Set<String> = ["approved", "rejected", "expired", "would_need_approval", "would_deny"]
+
     /// The event types the Activity page filters by.
     public static let activityTypes: [String] = ["tool_call", "permission_request", "task_started", "task_completed", "execution_failure",
-                                                  "approval_approved", "approval_rejected", "agent_suspended", "agent_reactivated"]
+                                                  "approval_approved", "approval_rejected", "approval_expired", "approval_cancelled",
+                                                  "agent_suspended", "agent_reactivated"]
 
     static func queryString(_ q: [(String, String)]) -> String {
         let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+:"))

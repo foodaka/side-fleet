@@ -698,6 +698,15 @@ h2 { font-size: clamp(32px, 3.6vw, 44px); line-height: 1.08; }
 .doc-body p, .doc-body li { color: var(--ink-2); font-size: 15.5px; }
 .doc-body a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
 .doc-body a:hover { text-decoration-color: currentColor; }
+.doc-hero p a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.doc-hero p a:hover { text-decoration-color: currentColor; }
+.cl-head { display: flex; flex-direction: column; gap: 6px; }
+.cl-head h2 a:hover { text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--line-2); }
+.cl-head time { font-size: 14px; color: var(--muted); }
+.cl-list { list-style: none; margin: 0; padding: 0; gap: 10px; }
+.cl-list li { position: relative; padding-left: 20px; }
+.cl-list li::before { content: ''; position: absolute; left: 2px; top: 0.6em; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+.cl-list li > a { color: var(--muted); font-size: 14px; white-space: nowrap; }
 .doc-table-wrap { margin-top: 6px; }
 .doc-table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
 .doc-table th, .doc-table td { padding: 12px 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }

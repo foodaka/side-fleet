@@ -1,21 +1,41 @@
-MIT License
+# Sidefleet license split
 
-Copyright (c) 2026 Mark Hinschberger
+Copyright 2026 Mark Hinschberger.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Sidefleet is licensed by component. The full license texts are in
+[LICENSE-MIT](LICENSE-MIT) and [LICENSE-FSL-1.1-ALv2](LICENSE-FSL-1.1-ALv2).
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+## MIT
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+The following are available under the MIT License:
+
+- `crates/core/` (shared worker dependency)
+- `crates/worker/`
+- `crates/cli/` and its `connect` path
+- `install.sh`
+- `macos/`
+
+The CLI source remains MIT so the client installation and connection path stay usable under MIT.
+A distribution that includes `sidefleet serve` also includes the separately licensed control-plane
+component below, so that component remains subject to the FSL.
+
+## Functional Source License 1.1, Apache 2.0 future license
+
+The following are available under the Functional Source License, Version 1.1,
+Apache License 2.0 Future License (`FSL-1.1-ALv2`):
+
+- `crates/server/`, including its guardrails, policies, approvals, and audit-log code
+- `web/`
+- `site/`
+- control-plane documentation, including `HOSTED.md`, `HOSTING.md`, and applicable API docs
+
+The FSL permits use, copying, modification, and redistribution for purposes other than a
+Competing Use. A Competing Use includes making a commercial offering that substitutes for
+Sidefleet or substantially similar functionality. Each version of this Software becomes available
+under Apache License 2.0 on the second anniversary of the date that version was made available.
+
+## Contribution notice
+
+This notice describes the licensing selected by Mark Hinschberger for work he owns. It does not
+purport to obtain permission to relicense copyrightable contributions from other contributors.
+Those contributions retain the rights and permissions granted by their respective copyright holders.

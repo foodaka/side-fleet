@@ -25,7 +25,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Sidefleet. MIT licensed.</string>
+	<string>Sidefleet Mac app. MIT licensed; the separately licensed control plane is not included in this notice.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

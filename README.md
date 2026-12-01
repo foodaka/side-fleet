@@ -338,4 +338,10 @@ crates/server/web-dist` before committing. Tagging
 - Redaction is pattern-based: a safety net, not a guarantee.
 - Windows is not supported.
 
-License: MIT.
+## License
+
+The worker, shared core, CLI connect path, installer, and Mac app are [MIT licensed](LICENSE-MIT).
+The control plane, web UI, and website are source-available under
+[FSL-1.1-ALv2](LICENSE-FSL-1.1-ALv2): you may self-host them for your own use, but may not make
+a competing commercial offering. Each version becomes available under Apache License 2.0 two years
+after it is made available. See the [license split](LICENSE) for the directory-level terms.

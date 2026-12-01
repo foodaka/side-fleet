@@ -5,7 +5,6 @@ members = ["crates/core", "crates/server", "crates/worker", "crates/cli"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
 
 [workspace.dependencies]
 sidefleet-core = { path = "crates/core" }

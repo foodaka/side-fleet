@@ -2,7 +2,7 @@
 name = "sidefleet-server"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "FSL-1.1-ALv2"
 description = "Sidefleet control plane (library)"
 
 [lib]

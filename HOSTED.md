@@ -1,9 +1,11 @@
 # The hosted control plane
 
 Sidefleet has two halves. The **worker** (`sidefleet connect` / `sidefleet run`) runs on your
-machines, drives the Claude Code sign-in that is already there, and stays open source. The
-**control plane** (`sidefleet serve`: the web page, the API and Postgres) is what you either host
-yourself ([HOSTING.md](HOSTING.md)) or use as a service at `https://app.sidefleet.xyz`.
+machines, drives the Claude Code sign-in that is already there, and is MIT open source. The
+**control plane** (`sidefleet serve`: the web page, the API and Postgres) is source-available
+under FSL-1.1-ALv2: you may host it yourself for your own use, but may not offer a competing
+commercial service. Each version becomes Apache License 2.0 after two years. You can host it
+yourself ([HOSTING.md](HOSTING.md)) or use it at `https://app.sidefleet.xyz`.
 
 This document is about the second option: how the hosted, multi-tenant control plane runs, what
 it stores, and how to try the multi-tenant mode locally.

@@ -66,6 +66,7 @@
 				<a href="/guardrails">Guardrails</a>
 				<a href="#security">Security</a>
 				<a href="#hosted">Hosted</a>
+				<a href="#pricing">Pricing</a>
 				<a href="#faq">Questions</a>
 			</nav>
 			<div class="nav-end">
@@ -536,10 +537,67 @@ Opening the page, <u>signed in</u>.</span></pre>
 
 			<div class="gap"></div>
 
+			<!-- ───────────────────────── Pricing ───────────────────────── -->
+			<section class="cell pricing reveal" id="pricing" aria-labelledby="pricing-title">
+				<div class="pricing-head">
+					<span class="eyebrow">Pricing</span>
+					<h2 id="pricing-title">Free to watch. Pay when agents need rules.</h2>
+				</div>
+				<!-- PRICES: proposal, to be confirmed before this ships. One place to change them. -->
+				<div class="plans">
+					<article class="plan">
+						<h3>Free</h3>
+						<p class="plan-price"><b>$0</b></p>
+						<ul class="plan-lines">
+							<li>2 machines</li>
+							<li>2 tasks at once</li>
+							<li>Claude Code, Codex and opencode</li>
+							<li>Watch only: see what your agents would have been stopped from doing</li>
+						</ul>
+						<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login">Start free with GitHub</a>
+					</article>
+					<article class="plan">
+						<h3>Pro</h3>
+						<p class="plan-price"><b>$12</b><span>per month, flat</span></p>
+						<ul class="plan-lines">
+							<li>10 machines</li>
+							<li>10 tasks at once</li>
+							<li>Everything in Free</li>
+						</ul>
+						<a class="btn btn-light" href="#demo">Ask for Pro</a>
+					</article>
+					<article class="plan">
+						<h3>Team</h3>
+						<p class="plan-price"><b>$25</b><span>per person per month, 3 people minimum</span></p>
+						<ul class="plan-lines">
+							<li>Balanced and Strict enforcement</li>
+							<li>Your own policies</li>
+							<li>Audit log export</li>
+							<li>Everything in Pro</li>
+						</ul>
+						<a class="btn btn-light" href="#demo">Book a demo</a>
+					</article>
+					<article class="plan">
+						<h3>Self-hosted</h3>
+						<p class="plan-price"><b>Free</b><span>for your own use. Commercial license from $3,000 per year</span></p>
+						<ul class="plan-lines">
+							<li>No machine limits</li>
+							<li>Your servers, your database</li>
+							<li>Support and a license for company use</li>
+						</ul>
+						<a class="btn btn-light" href="#demo">Talk to us</a>
+					</article>
+				</div>
+				<p class="plans-note">Agent usage is separate: Claude Code and Codex run on your own subscriptions.</p>
+			</section>
+
+			<div class="gap"></div>
+
 			<!-- ───────────────────────── FAQ ───────────────────────── -->
 			<section class="cell faq reveal" id="faq" aria-labelledby="faq-title">
 				<h2 id="faq-title">Questions</h2>
 				<div class="qs">
+					<details><summary>What does it cost?</summary><p>Free is $0 for 2 machines, Pro is $12 a month flat, Team is $25 per person per month with a minimum of 3 people, and self-hosting is free for your own use, with a commercial license from $3,000 a year. <a href="#pricing">See what each plan includes</a>.</p></details>
 					<details><summary>Does it need API keys?</summary><p>Not for Claude Code or Codex: Sidefleet uses the login already on each machine, so usage counts against that account's plan. opencode brings any other model through its own providers, like OpenRouter or a local Ollama.</p></details>
 					<details><summary>Where does my code go?</summary><p>Nowhere new. Agents run on your machines, in worktrees of checkouts that are already there. The control plane, yours or the hosted one, sees the agent's messages, its tool calls, up to 2&nbsp;KB of each tool result (which can include parts of files it read) and the diffs of the changes it makes, with secrets redacted.</p></details>
 					<details><summary>Can I use it from my phone?</summary><p>Yes. The page works on any browser that can reach your control plane. Put it on Tailscale and it's reachable from your phone anywhere, without exposing it to the internet.</p></details>
@@ -613,7 +671,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 				<div class="foot-cols">
 					<div><h3>Product</h3><a href="#how">How it works</a><a href="#fleet">Fleet</a><a href="/guardrails">Guardrails</a><a href="#security">Security</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="#faq">Questions</a></div>
 					<div><h3>Docs</h3><a href="/blog">Blog</a><a href="https://github.com/foodaka/side-fleet#readme">README</a><a href="https://github.com/foodaka/side-fleet/blob/main/HOSTING.md">Hosting</a><a href="https://github.com/foodaka/side-fleet/blob/main/docs/API.md">API</a></div>
-					<div><h3>Project</h3><a href="#demo">Book a demo</a><a href="/security">Security</a><a href="/changelog">Changelog</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">License</a></div>
+					<div><h3>Project</h3><a href="#demo">Book a demo</a><a href="#pricing">Pricing</a><a href="/security">Security</a><a href="/changelog">Changelog</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">License</a></div>
 				</div>
 				<p class="copyright"><span>© 2026 Mark Hinschberger</span><span>Made by <a href="https://openagenticlabs.xyz">OpenAgenticLabs</a></span></p>
 			</footer>

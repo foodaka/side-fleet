@@ -5,6 +5,7 @@ struct MachinesScreen: View {
     @Environment(Stores.self) private var stores
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hover: String?
+    @State private var billing: BillingStore?
 
     private var fleet: FleetStore { stores.fleet }
 
@@ -83,8 +84,17 @@ struct MachinesScreen: View {
                         .font(SF.font(12))
                         .foregroundStyle(SF.muted)
                 }
+                if let billing, billing.actions(for: fleet.org).upgrade || billing.actions(for: fleet.org).manage {
+                    BillingButtons(store: billing, actions: billing.actions(for: fleet.org)).padding(.top, 6)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Asked again when the org or its plan changes; only for an owner of an org with limits.
+            .task(id: BillingStore.key(fleet.org)) {
+                let s = billing ?? BillingStore(api: stores.api)
+                billing = s
+                await s.load(org: fleet.org)
+            }
             Button("New project") { stores.newProjectOpen = true }.buttonStyle(SecondaryButtonStyle())
             Button("Choose repos") { stores.repoPickerOpen = true }.buttonStyle(SecondaryButtonStyle())
             Button {
@@ -93,6 +103,33 @@ struct MachinesScreen: View {
                 Label("Add machine", systemImage: "plus")
             }
             .buttonStyle(PrimaryButtonStyle())
+        }
+    }
+}
+
+/// Upgrade to Pro or Manage billing after the plan sentence, for an owner on a control plane with
+/// Stripe set up. Both open the Stripe page in the default browser.
+private struct BillingButtons: View {
+    var store: BillingStore
+    var actions: (upgrade: Bool, manage: Bool)
+    @Environment(Stores.self) private var stores
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if actions.upgrade {
+                Button("Upgrade to Pro") { open(manage: false) }.buttonStyle(PrimaryButtonStyle())
+            }
+            if actions.manage {
+                Button("Manage billing") { open(manage: true) }.buttonStyle(SecondaryButtonStyle())
+            }
+        }
+        .disabled(store.going)
+    }
+
+    private func open(manage: Bool) {
+        let demo = stores.isDemo
+        Task {
+            if let url = await store.session(manage: manage, toasts: stores.toasts), !demo { NSWorkspace.shared.open(url) }
         }
     }
 }

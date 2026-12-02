@@ -130,12 +130,19 @@ private struct ModelSearchList: View {
     var model: String
     var models: [String]
     var agent: AgentID
-    /// What the search box opens with (the tour's preview); empty otherwise.
-    var initialQuery = ""
     var onPick: (String) -> Void
-    @State private var query = ""
+    @State private var query: String
     @State private var active = 0
     @FocusState private var focused: Bool
+
+    /// `initialQuery` is what the search box opens with (the tour's preview), there from the first frame.
+    init(model: String, models: [String], agent: AgentID, initialQuery: String = "", onPick: @escaping (String) -> Void) {
+        self.model = model
+        self.models = models
+        self.agent = agent
+        self.onPick = onPick
+        _query = State(initialValue: initialQuery)
+    }
 
     private enum Row: Hashable {
         case standard, model(String), custom(String)
@@ -209,7 +216,8 @@ private struct ModelSearchList: View {
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 1) {
+                    // Not lazy: a few hundred rows at most, and they must redraw as the search changes.
+                    VStack(alignment: .leading, spacing: 1) {
                         ForEach(Array(rows.enumerated()), id: \.element) { i, row in
                             Button {
                                 pick(i)
@@ -241,7 +249,7 @@ private struct ModelSearchList: View {
                                 .hoverBackground(active: active == i)
                             }
                             .buttonStyle(.plain)
-                            .id(i)
+                            .id(row)
                         }
                         if rows.isEmpty {
                             Text("No model matches \u{201C}\(typed)\u{201D}.")
@@ -254,18 +262,15 @@ private struct ModelSearchList: View {
                 }
                 .frame(maxHeight: 320)
                 .fixedSize(horizontal: false, vertical: true)
-                .onChange(of: active) { _, i in proxy.scrollTo(i) }
+                .onChange(of: active) { _, i in if rows.indices.contains(i) { proxy.scrollTo(rows[i]) } }
                 .onAppear {
-                    if let i = models.firstIndex(of: model), !model.isEmpty { active = i + 1 }
-                    proxy.scrollTo(active, anchor: .center)
+                    if let i = rows.firstIndex(where: { $0 != .standard && $0.id == model }), !model.isEmpty { active = i }
+                    if rows.indices.contains(active) { proxy.scrollTo(rows[active], anchor: .center) }
                 }
             }
         }
         .frame(width: 340)
-        .onAppear {
-            query = initialQuery
-            focused = true
-        }
+        .onAppear { focused = true }
     }
 }
 

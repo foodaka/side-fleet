@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- The social card for /mark (og-mark.png, 1200x630). Render it at 1200x800 and centre-crop to 1200x630 (see the note on html below). -->
+<html><head><meta charset="utf-8"><style>
+@font-face { font-family: Inter; src: url(../fonts/inter.woff2); font-weight: 100 900; }
+html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
+/* Rendered in an 800px-tall window and centre-cropped to 630, so the card sits 85px down. */
+html { height: 800px; padding-top: 85px; box-sizing: border-box; background: #121211; }
+body { background: #121211; color: #ececE8; font-family: Inter; box-sizing: border-box; padding: 72px 88px; display: flex; flex-direction: column; justify-content: space-between;
+	background-image: radial-gradient(rgb(255 255 255 / 0.06) 1px, transparent 1px); background-size: 18px 18px; }
+.top { display: flex; align-items: center; gap: 14px; font-size: 26px; font-weight: 600; letter-spacing: -0.02em; color: #9a9993; }
+.top img { width: 44px; height: 44px; }
+.top span { margin-left: auto; font-weight: 500; font-size: 22px; color: #74736e; }
+h1 { margin: 0; font-size: 72px; line-height: 1.02; letter-spacing: -0.05em; font-weight: 500; }
+h1 em { font-style: normal; color: #9a9993; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid #31312f; padding-top: 30px; }
+.stats div { display: grid; gap: 6px; }
+.stats b { font-size: 44px; font-weight: 500; letter-spacing: -0.045em; }
+.stats small { font-size: 20px; color: #9a9993; }
+.stats div:first-child b { color: #c4b0fb; }
+</style></head><body>
+<div class="top"><img src="mark-dark.svg" alt="">Sidefleet<span>sidefleet.xyz/mark</span></div>
+<h1>Five weeks of my coding agents,<br><em>on my own machines.</em></h1>
+<div class="stats">
+	<div><b>368</b><small>agent runs</small></div>
+	<div><b>27</b><small>merged pull requests</small></div>
+	<div><b>11,657</b><small>tool calls</small></div>
+	<div><b>4</b><small>machines</small></div>
+</div>
+</body></html>

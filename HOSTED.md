@@ -78,12 +78,12 @@ unchanged; their data moves to the default org when migration `0014` runs.
 | `enrollments` | machine name and id, capability summary, code, SHA-256 of the poll secret, status; deleted a day after expiry |
 | `workers` | machine id and name, capabilities reported on every heartbeat: agents and versions, Claude sign-in state, the list of git checkouts (folder name, path, normalised remote such as `github.com/acme/shop`), OS, hostname, CPU / memory / disk numbers, task slots, worker build |
 | `runs` | the task text, model, repo identity, permission mode, status, timings, the final result (text, turns, duration, cost as Claude Code reports it), Claude session id |
-| `run_events` | the agent's narration as it streams: assistant text, tool calls as a name plus a one-line redacted summary, tool results truncated to 2 KB, status changes |
+| `run_events` | the agent's narration as it streams: assistant text, tool calls as a name plus a one-line redacted summary, tool results truncated to 2 KB, status changes; and after each turn, the diff of what changed (redacted, at most 96 KB per file and 384 KB per turn; binary and generated files are listed without their contents) and the commit ids of the worker's local snapshots |
 | `added_repos` | which repos the org chose to show in the composer |
 
-What it does **not** store or receive: repository contents beyond what the agent's narration
-contains (its own text, and tool results capped at 2 KB each, which can include excerpts of files
-the agent read or commands' output); API keys or Claude credentials (workers use the machine's own
+What it does **not** store or receive: repository contents beyond what the agent's narration and
+the diffs contain (its own text, tool results capped at 2 KB each, which can include excerpts of
+files the agent read or commands' output, and the changed lines of each turn); API keys or Claude credentials (workers use the machine's own
 Claude Code sign-in and never send it); worker token values, session cookie values or GitHub
 access tokens (only digests, or nothing). Anything that looks like a credential is redacted on the
 worker before it leaves the machine and again before it is stored; redaction is pattern-based, a

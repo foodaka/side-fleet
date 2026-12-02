@@ -147,7 +147,7 @@
 <h3>Do I need an API key for Claude Code or Codex?</h3>
 <p>No. The worker runs the CLI that is already signed in on that machine, so usage counts against that account's plan. Check your subscription's terms for automated or unattended use, and never share an account through it.</p>
 <h3>Does my code leave my machines?</h3>
-<p>The agents run in checkouts that are already there. The control plane receives the agent's narration and tool calls, with each tool result capped at 2 KB and anything that looks like a credential redacted on the worker and again on the server.</p>
+<p>The agents run in checkouts that are already there. The control plane receives the agent's narration, its tool calls and the diff of each turn's changes, with each tool result capped at 2 KB and anything that looks like a credential redacted on the worker and again on the server.</p>
 <h3>Can the machines be on different networks?</h3>
 <p>Yes. Workers only make outbound HTTP calls to the control plane, so they need no open ports. For a self-hosted control plane, put it on <a href="https://tailscale.com">Tailscale</a> and every machine can reach it without exposing it to the internet.</p>
 <h3>Can I watch the tasks from my phone?</h3>
@@ -164,7 +164,7 @@
 			<section class="cell post-cta" aria-labelledby="cta-title">
 				<div>
 					<h2 id="cta-title">Put your machines to work</h2>
-					<p>Sign in with GitHub and connect a machine. Free for 2 machines, and the agents and your code stay on your machines.</p>
+					<p>Sign in with GitHub and connect a machine. Free for 2 machines, and the agents and your repos stay on your machines.</p>
 				</div>
 				<div class="ctas">
 					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>

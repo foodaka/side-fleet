@@ -73,7 +73,7 @@
 			<article class="cell article" aria-labelledby="post-title">
 				<nav class="toc" aria-label="On this page"><h2>On this page</h2><ol><li><a href="#halves">What are the two halves of Sidefleet?</a></li><li><a href="#compare">How do self-hosted and hosted compare?</a></li><li><a href="#hosted">How do you start on the hosted plan?</a></li><li><a href="#self">How do you self-host the control plane?</a></li><li><a href="#data">What does the hosted service store?</a></li><li><a href="#switch">Can you switch later?</a></li><li><a href="#license">Can you self-host it for work?</a></li><li><a href="#questions">Questions</a></li></ol></nav>
 				<div class="prose">
-<p class="lede">Use the hosted plan to start in two minutes with up to 2 machines. Self-host when you want no machine limits, or want the page and its database on your own network. Either way the agents and your code stay on your machines. The choice is only where the control plane runs, meaning the web page, the API and Postgres.</p>
+<p class="lede">Use the hosted plan to start in two minutes with up to 2 machines. Self-host when you want no machine limits, or want the page and its database on your own network. Either way the agents and your repos stay on your machines. The choice is only where the control plane runs, meaning the web page, the API and Postgres.</p>
 
 <h2 id="halves">What are the two halves of Sidefleet?</h2>
 <p>The <strong>worker</strong> runs on each of your machines. It drives the agent sign-ins already there, runs tasks in git worktrees and streams what the agent does. It is MIT open source, and it is the same whichever control plane you pick.</p>
@@ -112,8 +112,8 @@ sidefleet connect --control https://app.sidefleet.xyz</code></pre>
 <p>The page has a key but no TLS of its own, so keep it off the public internet. Put the host on <a href="https://tailscale.com">Tailscale</a> and every device on your tailnet reaches it, phone included, without port forwarding. For a VPS or an always-on box, the repo's <a href="https://github.com/foodaka/side-fleet/blob/main/HOSTING.md">hosting guide</a> has a systemd unit and update steps.</p>
 
 <h2 id="data">What does the hosted service store?</h2>
-<p>Your GitHub id, login and primary email; your orgs and members; each machine's name and what it reports, such as its agents, its git checkouts with their remotes, its OS and its load; each task's text, settings, status and result; and the agent's narration as it streams, with tool results capped at 2 KB.</p>
-<p>It doesn't receive your repositories beyond what that narration contains, and it never gets API keys or agent credentials, since workers use each machine's own sign-in. Session cookies and worker tokens are stored only as SHA-256 digests. Anything that looks like a credential is redacted on the worker and again before it is stored; redaction matches patterns, so treat it as a safety net. Runs are kept until you delete them.</p>
+<p>Your GitHub id, login and primary email; your orgs and members; each machine's name and what it reports, such as its agents, its git checkouts with their remotes, its OS and its load; each task's text, settings, status and result; the agent's narration as it streams, with tool results capped at 2 KB; and the diff of each turn's changes.</p>
+<p>It doesn't receive your repositories beyond what that narration and those diffs contain, and it never gets API keys or agent credentials, since workers use each machine's own sign-in. Session cookies and worker tokens are stored only as SHA-256 digests. Anything that looks like a credential is redacted on the worker and again before it is stored; redaction matches patterns, so treat it as a safety net. Runs are kept until you delete them.</p>
 
 <h2 id="switch">Can you switch later?</h2>
 <p>Yes. A worker talks to one control plane, so moving means running <code>sidefleet connect --control &lt;new url&gt;</code> on each machine. Task history stays with the control plane it was recorded on.</p>
@@ -143,7 +143,7 @@ sidefleet connect --control https://app.sidefleet.xyz</code></pre>
 			<section class="cell post-cta" aria-labelledby="cta-title">
 				<div>
 					<h2 id="cta-title">Put your machines to work</h2>
-					<p>Sign in with GitHub and connect a machine. Free for 2 machines, and the agents and your code stay on your machines.</p>
+					<p>Sign in with GitHub and connect a machine. Free for 2 machines, and the agents and your repos stay on your machines.</p>
 				</div>
 				<div class="ctas">
 					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>

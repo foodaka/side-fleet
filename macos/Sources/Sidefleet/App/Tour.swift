@@ -102,7 +102,7 @@ enum Tour {
                 }
                 if name == "model-search" {
                     stores.modelSearchPreview = "deepseek"
-                    try? await Task.sleep(for: .seconds(1.5))
+                    try? await Task.sleep(for: .seconds(2))
                     captureWithPopovers(folder.appendingPathComponent("\(name)-\(suffix).png"))
                     stores.modelSearchPreview = nil
                     // Back as it was: the composer on Claude Code.

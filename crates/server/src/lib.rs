@@ -4,6 +4,7 @@
 pub mod approvals;
 pub mod attention;
 pub mod auth;
+pub mod billing;
 pub mod chat_updates;
 pub mod claims;
 pub mod control;
@@ -69,6 +70,8 @@ pub struct Config {
     /// The longest any approval waits for a decision, in seconds (`SIDEFLEET_APPROVAL_TIMEOUT`).
     /// None: what the asker says, 15 minutes by default. Shorter for tests and QA runs.
     pub approval_timeout: Option<u64>,
+    /// Stripe billing for Pro (`SIDEFLEET_STRIPE_*`, hosted only); off without it.
+    pub stripe: Option<billing::Stripe>,
 }
 
 /// A GitHub OAuth app. The URLs are configurable so tests can stand in for GitHub.
@@ -160,7 +163,16 @@ impl Config {
             Some(v) => Some(v.parse::<u64>().ok().filter(|s| *s >= 1).ok_or_else(|| anyhow::anyhow!("SIDEFLEET_APPROVAL_TIMEOUT must be a number of seconds"))?),
             None => None,
         };
-        Ok(Self { dev_key, worker_tokens, build, host_worker, github, public_url, telegram, vapid, private_webhooks, approval_timeout })
+        let stripe = match (env_nonempty("SIDEFLEET_STRIPE_SECRET_KEY"), env_nonempty("SIDEFLEET_STRIPE_WEBHOOK_SECRET"), env_nonempty("SIDEFLEET_STRIPE_PRICE_PRO")) {
+            (Some(key), Some(webhook), Some(price)) => Some(billing::Stripe::new(key, webhook, price)),
+            (None, None, None) => None,
+            _ => anyhow::bail!("set all of SIDEFLEET_STRIPE_SECRET_KEY, SIDEFLEET_STRIPE_WEBHOOK_SECRET and SIDEFLEET_STRIPE_PRICE_PRO for billing, or none"),
+        };
+        if stripe.is_some() {
+            anyhow::ensure!(github.is_some(), "Stripe billing needs hosted mode (SIDEFLEET_GITHUB_CLIENT_ID and SIDEFLEET_GITHUB_CLIENT_SECRET)");
+            anyhow::ensure!(public_url.is_some(), "Stripe billing needs SIDEFLEET_PUBLIC_URL for its return addresses");
+        }
+        Ok(Self { dev_key, worker_tokens, build, host_worker, github, public_url, telegram, vapid, private_webhooks, approval_timeout, stripe })
     }
 
     /// How long an approval that asked for `asked` seconds (None: the default) waits here.

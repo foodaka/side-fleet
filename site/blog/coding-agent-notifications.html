@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+	<meta name="color-scheme" content="light dark" />
+	<meta name="theme-color" content="#fbfbfa" media="(prefers-color-scheme: light)" />
+	<meta name="theme-color" content="#121211" media="(prefers-color-scheme: dark)" />
+	<title>Get notified when Claude Code finishes or needs you · Sidefleet</title>
+	<meta name="description" content="Push alerts when a Claude Code, Codex or opencode task finishes, fails, hits a usage limit or waits for approval: how to set them up and what they contain." />
+	<link rel="canonical" href="https://www.sidefleet.xyz/blog/coding-agent-notifications" />
+	<meta property="og:type" content="article" />
+	<meta property="og:site_name" content="Sidefleet" />
+	<meta property="og:title" content="Phone notifications when your coding agent finishes" />
+	<meta property="og:description" content="Push alerts when a Claude Code, Codex or opencode task finishes, fails, hits a usage limit or waits for approval: how to set them up and what they contain." />
+	<meta property="og:url" content="https://www.sidefleet.xyz/blog/coding-agent-notifications" />
+	<meta property="og:image" content="https://www.sidefleet.xyz/brand/og.png" />
+	<meta property="og:image:width" content="1200" />
+	<meta property="og:image:height" content="630" />
+	<meta property="og:image:alt" content="The Sidefleet mark beside the line: Your machines. Your agents. One page." />
+	<meta property="article:published_time" content="2026-12-02" />
+	<meta property="article:modified_time" content="2026-12-02" />
+	<meta name="twitter:card" content="summary_large_image" />
+	<meta name="twitter:title" content="Phone notifications when your coding agent finishes" />
+	<meta name="twitter:description" content="Push alerts when a Claude Code, Codex or opencode task finishes, fails, hits a usage limit or waits for approval: how to set them up and what they contain." />
+	<meta name="twitter:image" content="https://www.sidefleet.xyz/brand/og.png" />
+	<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","@id":"https://www.sidefleet.xyz/blog/coding-agent-notifications#article","headline":"Get a phone notification when your coding agent finishes or needs you","description":"Push alerts when a Claude Code, Codex or opencode task finishes, fails, hits a usage limit or waits for approval: how to set them up and what they contain.","url":"https://www.sidefleet.xyz/blog/coding-agent-notifications","mainEntityOfPage":"https://www.sidefleet.xyz/blog/coding-agent-notifications","datePublished":"2026-12-02","dateModified":"2026-12-02","image":"https://www.sidefleet.xyz/brand/og.png","inLanguage":"en","wordCount":735,"keywords":["Claude Code notification when done","Claude Code push notifications","coding agent notifications","Codex notifications"],"author":{"@type":"Organization","@id":"https://www.sidefleet.xyz/#org","name":"Sidefleet","url":"https://www.sidefleet.xyz/","logo":{"@type":"ImageObject","url":"https://www.sidefleet.xyz/brand/icon-512.png","width":512,"height":512}},"publisher":{"@id":"https://www.sidefleet.xyz/#org"},"isPartOf":{"@type":"Blog","@id":"https://www.sidefleet.xyz/blog#blog","name":"Sidefleet blog","url":"https://www.sidefleet.xyz/blog"},"about":{"@type":"SoftwareApplication","name":"Sidefleet","url":"https://www.sidefleet.xyz/","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Sidefleet","item":"https://www.sidefleet.xyz/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://www.sidefleet.xyz/blog"},{"@type":"ListItem","position":3,"name":"Get a phone notification when your coding agent finishes or needs you","item":"https://www.sidefleet.xyz/blog/coding-agent-notifications"}]}]}</script>
+	<link rel="icon" href="/brand/favicon.ico" sizes="48x48" />
+	<link rel="icon" type="image/svg+xml" href="/brand/mark-small.svg" />
+	<link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
+	<link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
+	<link rel="stylesheet" href="/styles.css" />
+	<link rel="stylesheet" href="/blog/blog.css" />
+	<!-- Vercel Web Analytics: no cookies; the script is served by Vercel, so it 404s on a local preview. -->
+	<script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>
+	<script defer src="/_vercel/insights/script.js"></script>
+	<script defer src="/blog/blog.js"></script>
+</head>
+<body>
+	<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+		<defs>
+			<symbol id="logo" viewBox="0 0 32 32"><g fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".95"><path d="M6.00 16.00 L6.79 15.73 L7.52 15.49 L8.19 15.23 L8.80 14.96 L9.35 14.69 L9.86 14.40 L10.31 14.11 L10.73 13.81 L11.11 13.52 L11.46 13.22 L11.79 12.92 L12.10 12.62 L12.39 12.32 L12.68 12.02 L12.97 11.71 L13.25 11.41 L13.55 11.10 L13.85 10.78 L14.16 10.47 L14.49 10.15 L14.84 9.83 L15.20 9.51 L15.59 9.20 L16.01 8.89 L16.44 8.59 L16.91 8.31 L17.40 8.04 L17.91 7.79 L18.46 7.57 L19.03 7.37 L19.62 7.21 L20.24 7.08 L20.87 6.99 L21.54 6.93 L22.22 6.92 L22.92 6.94 L23.65 7.00 L24.41 7.11 L25.19 7.26 L26.00 7.50" stroke="#3fb8c9"/><path d="M6.00 16.00 L6.80 15.98 L7.56 15.94 L8.27 15.86 L8.94 15.76 L9.57 15.63 L10.16 15.48 L10.72 15.31 L11.25 15.12 L11.75 14.90 L12.22 14.67 L12.67 14.43 L13.09 14.16 L13.50 13.89 L13.89 13.61 L14.26 13.31 L14.62 13.01 L14.98 12.70 L15.32 12.39 L15.66 12.07 L16.00 11.75 L16.34 11.43 L16.68 11.11 L17.02 10.80 L17.38 10.49 L17.74 10.19 L18.11 9.89 L18.50 9.61 L18.91 9.34 L19.33 9.07 L19.78 8.83 L20.25 8.60 L20.75 8.38 L21.28 8.19 L21.84 8.02 L22.43 7.87 L23.06 7.74 L23.73 7.64 L24.44 7.56 L25.20 7.52 L26.00 7.50" stroke="#5c98ff"/><path d="M6.00 16.00 L6.81 16.24 L7.59 16.39 L8.35 16.50 L9.08 16.56 L9.78 16.58 L10.46 16.57 L11.13 16.51 L11.76 16.42 L12.38 16.29 L12.97 16.13 L13.54 15.93 L14.09 15.71 L14.60 15.46 L15.09 15.19 L15.56 14.91 L15.99 14.61 L16.41 14.30 L16.80 13.99 L17.16 13.67 L17.51 13.35 L17.84 13.03 L18.15 12.72 L18.45 12.40 L18.75 12.09 L19.03 11.79 L19.32 11.48 L19.61 11.18 L19.90 10.88 L20.21 10.58 L20.54 10.28 L20.89 9.98 L21.27 9.69 L21.69 9.39 L22.14 9.10 L22.65 8.81 L23.20 8.54 L23.81 8.27 L24.48 8.01 L25.21 7.77 L26.00 7.50" stroke="#6f7cff"/><path d="M6.00 16.00 L6.81 15.76 L7.59 15.61 L8.35 15.50 L9.08 15.44 L9.78 15.42 L10.46 15.43 L11.13 15.49 L11.76 15.58 L12.38 15.71 L12.97 15.87 L13.54 16.07 L14.09 16.29 L14.60 16.54 L15.09 16.81 L15.56 17.09 L15.99 17.39 L16.41 17.70 L16.80 18.01 L17.16 18.33 L17.51 18.65 L17.84 18.97 L18.15 19.28 L18.45 19.60 L18.75 19.91 L19.03 20.21 L19.32 20.52 L19.61 20.82 L19.90 21.12 L20.21 21.42 L20.54 21.72 L20.89 22.02 L21.27 22.31 L21.69 22.61 L22.14 22.90 L22.65 23.19 L23.20 23.46 L23.81 23.73 L24.48 23.99 L25.21 24.23 L26.00 24.50" stroke="#ff6fae"/><path d="M6.00 16.00 L6.80 16.02 L7.56 16.06 L8.27 16.14 L8.94 16.24 L9.57 16.37 L10.16 16.52 L10.72 16.69 L11.25 16.88 L11.75 17.10 L12.22 17.33 L12.67 17.57 L13.09 17.84 L13.50 18.11 L13.89 18.39 L14.26 18.69 L14.62 18.99 L14.98 19.30 L15.32 19.61 L15.66 19.93 L16.00 20.25 L16.34 20.57 L16.68 20.89 L17.02 21.20 L17.38 21.51 L17.74 21.81 L18.11 22.11 L18.50 22.39 L18.91 22.66 L19.33 22.93 L19.78 23.17 L20.25 23.40 L20.75 23.62 L21.28 23.81 L21.84 23.98 L22.43 24.13 L23.06 24.26 L23.73 24.36 L24.44 24.44 L25.20 24.48 L26.00 24.50" stroke="#f7797d"/><path d="M6.00 16.00 L6.79 16.27 L7.52 16.51 L8.19 16.77 L8.80 17.04 L9.35 17.31 L9.86 17.60 L10.31 17.89 L10.73 18.19 L11.11 18.48 L11.46 18.78 L11.79 19.08 L12.10 19.38 L12.39 19.68 L12.68 19.98 L12.97 20.29 L13.25 20.59 L13.55 20.90 L13.85 21.22 L14.16 21.53 L14.49 21.85 L14.84 22.17 L15.20 22.49 L15.59 22.80 L16.01 23.11 L16.44 23.41 L16.91 23.69 L17.40 23.96 L17.91 24.21 L18.46 24.43 L19.03 24.63 L19.62 24.79 L20.24 24.92 L20.87 25.01 L21.54 25.07 L22.22 25.08 L22.92 25.06 L23.65 25.00 L24.41 24.89 L25.19 24.74 L26.00 24.50" stroke="#f08a2e"/></g><g fill="currentColor"><circle cx="6.0" cy="16.0" r="3.2"/><circle cx="26.0" cy="7.5" r="3.2"/><circle cx="26.0" cy="24.5" r="3.2"/></g></symbol><symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" d="M12 1.5a10.5 10.5 0 0 0-3.32 20.46c.53.1.72-.23.72-.5v-1.8c-2.92.63-3.54-1.25-3.54-1.25-.48-1.22-1.17-1.54-1.17-1.54-.95-.65.08-.64.08-.64 1.05.08 1.6 1.08 1.6 1.08.94 1.6 2.46 1.14 3.06.87.1-.68.37-1.14.66-1.4-2.33-.27-4.78-1.17-4.78-5.18 0-1.15.41-2.08 1.08-2.82-.1-.26-.47-1.33.1-2.78 0 0 .88-.28 2.88 1.07a10 10 0 0 1 5.24 0c2-1.35 2.88-1.07 2.88-1.07.57 1.45.21 2.52.1 2.78.68.74 1.08 1.67 1.08 2.82 0 4.02-2.45 4.9-4.79 5.16.38.33.71.97.71 1.96v2.9c0 .28.19.61.73.5A10.5 10.5 0 0 0 12 1.5Z" /></symbol>
+		</defs>
+	</svg>
+
+	<header class="nav">
+		<div class="nav-in">
+			<a class="brand" href="/" aria-label="Sidefleet home"><svg><use href="#logo" /></svg>Sidefleet</a>
+			<nav class="nav-links" aria-label="Sections">
+				<a href="/#how">How it works</a>
+				<a href="/#fleet">Fleet</a>
+				<a href="/#guardrails">Guardrails</a>
+				<a href="/#security">Security</a>
+				<a href="/#hosted">Hosted</a>
+				<a href="/blog">Blog</a>
+			</nav>
+			<div class="nav-end">
+				<a class="nav-gh" href="https://github.com/foodaka/side-fleet"><svg><use href="#i-github" /></svg><span>GitHub</span></a>
+				<a class="btn btn-light btn-sm nav-demo" href="/#demo">Book a demo</a>
+				<a class="btn btn-dark btn-sm" href="https://app.sidefleet.xyz/auth/github/login">Start free</a>
+			</div>
+		</div>
+	</header>
+
+	<main id="top">
+		<div class="rail blog">
+			<section class="b-hero" aria-labelledby="post-title">
+				<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/blog">Blog</a></li><li><span aria-current="page">Get a phone notification when your coding agent finishes or needs you</span></li></ol></nav>
+				<h1 id="post-title">Get a phone notification when your coding agent finishes or needs you</h1>
+				<p class="b-meta"><span><time datetime="2026-12-02">2 Dec 2026</time> · 3 min read · By the Sidefleet team</span></p>
+			</section>
+
+			<article class="cell article" aria-labelledby="post-title">
+				<nav class="toc" aria-label="On this page"><h2>On this page</h2><ol><li><a href="#hooks">Can you do it yourself with Claude Code hooks?</a></li><li><a href="#reasons">What makes a Sidefleet task wait for you?</a></li><li><a href="#setup">How do you turn on phone notifications?</a></li><li><a href="#contents">What does a notification contain?</a></li><li><a href="#bell">How do the bell and the sidebar work?</a></li><li><a href="#snooze">Can you snooze a task?</a></li><li><a href="#approve">Can you answer approvals from the notification?</a></li><li><a href="#questions">Questions</a></li></ol></nav>
+				<div class="prose">
+<p class="lede">To get a phone notification when a coding agent finishes, run it through something that knows when the task ends and why. In Sidefleet, open the bell and turn on Notify me. Your phone then gets a push when a task starts waiting for you, whether it finished, failed, hit a usage limit or needs an approval.</p>
+<p>That covers Claude Code, Codex and opencode on every connected machine. A hook script works too, for one agent on one machine, and it's worth knowing where it stops being enough.</p>
+
+<h2 id="hooks">Can you do it yourself with Claude Code hooks?</h2>
+<p>For one session on one machine, yes. Claude Code runs hooks on events, and its <code>Stop</code> event fires when it finishes responding. A hook that calls your own notify script looks like this in <code>~/.claude/settings.json</code>:</p>
+<pre><code>{
+  "hooks": {
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "~/bin/notify-phone.sh" }] }
+    ]
+  }
+}</code></pre>
+<p>The script sends the push through whichever service you use. The limits show up once you run more than one agent. You set up a hook per machine and per agent, it fires whenever the agent stops responding without saying why, and it knows nothing about tasks on your other machines.</p>
+
+<h2 id="reasons">What makes a Sidefleet task wait for you?</h2>
+<div class="table-scroll"><table>
+<caption>Reasons a task shows in the bell, and so in a notification.</caption>
+<thead><tr><th scope="col">Reason</th><th scope="col">What happened</th></tr></thead>
+<tbody>
+<tr><th scope="row">Finished</th><td>The agent is done and waiting for your reply</td></tr>
+<tr><th scope="row">Failed</th><td>The run ended with an error</td></tr>
+<tr><th scope="row">Usage limit</th><td>The agent's account hit its limit and no other machine could take the task (<a href="/blog/claude-code-usage-limit">what to do</a>)</td></tr>
+<tr><th scope="row">Machine dropped</th><td>Its machine stopped responding (<a href="/blog/keep-coding-agent-running-when-laptop-sleeps">how to avoid it</a>)</td></tr>
+<tr><th scope="row">Needs approval</th><td>A held command or an "Ask me" prompt is waiting for Approve or Deny</td></tr>
+<tr><th scope="row">Signed out</th><td>The agent's sign-in expired on that machine</td></tr>
+<tr><th scope="row">Approval expired</th><td>Nobody answered a held command in time, so it didn't run</td></tr>
+</tbody>
+</table></div>
+<p>These come from the control plane, not from the agent, so they work the same for all three agents.</p>
+
+<h2 id="setup">How do you turn on phone notifications?</h2>
+<ol>
+<li>Open Sidefleet on your phone. On iPhone, add the page to the Home Screen first with Share, then Add to Home Screen, and open it from there. iOS only allows web push for Home Screen apps.</li>
+<li>Tap the bell and turn on Notify me.</li>
+<li>Allow notifications when the browser asks.</li>
+</ol>
+<p>Browsers only allow push on HTTPS pages or <code>localhost</code>. The hosted control plane is HTTPS. A <a href="/blog/self-hosted-vs-hosted-control-plane">self-hosted control plane</a> reached over plain HTTP won't offer push until you serve it over HTTPS.</p>
+<p>When self-hosting, <code>sidefleet serve</code> creates the VAPID key that signs push messages in <code>~/.sidefleet/server.env</code>. In a container, set <code>SIDEFLEET_VAPID_PRIVATE_KEY</code> as a secret instead, or browsers have to turn push on again after every redeploy.</p>
+
+<h2 id="contents">What does a notification contain?</h2>
+<p>Only the task's title and the reason, such as "Needs approval". Never agent output, code or command text. Tapping it opens the task.</p>
+
+<h2 id="bell">How do the bell and the sidebar work?</h2>
+<p>The bell lists every task that needs you, with the reason and how long it has waited, and each of those tasks gets a marker in the sidebar. A task leaves the list when you open it, reply or dismiss it. Sidefleet keeps what you've seen on the control plane, so the list matches on your phone and your laptop.</p>
+<p>On a team, the bell and push only cover your own tasks.</p>
+
+<h2 id="snooze">Can you snooze a task?</h2>
+<p>Yes. Snooze it from its menu until Tomorrow morning, or any date and time, and it leaves the list and the bell until then. It comes back early if it finishes, fails or asks you something. Edit the snooze choices in Settings.</p>
+
+<h2 id="approve">Can you answer approvals from the notification?</h2>
+<p>A notification opens the task, where Approve and Deny are one tap away. You can also answer on the Approvals page, or from a chat app if you've <a href="/blog/coding-agents-from-chat-apps-mcp">connected one over MCP</a> with updates in chat on.</p>
+
+<h2 id="questions">Questions</h2>
+<div class="qa">
+<h3>Does it work for Codex and opencode, or only Claude Code?</h3>
+<p>All three. The reasons come from the control plane's view of each task, not from a hook inside one agent.</p>
+<h3>Do I need the Mac app?</h3>
+<p>No. Notifications come from the web page through your browser's push service, on Android, iPhone or a desktop browser.</p>
+<h3>Can I get a notification only when approval is needed?</h3>
+<p>Notify me covers every reason in the table. To cut the noise, snooze tasks you don't need to hear about, or set fewer commands to wait for approval under Policies.</p>
+</div>
+				</div>
+			</article>
+
+			<section class="cell related" aria-labelledby="related-title">
+				<h2 id="related-title">Related posts</h2>
+				<ul class="cards"><li><a class="card" href="/blog/coding-agents-from-chat-apps-mcp"><b>Run coding agents from Telegram, WhatsApp or Discord over MCP</b><span>Connect the assistant you already chat with to Sidefleet over MCP, then start, follow and approve Claude Code, Codex or opencode tasks from a chat message.</span><em>4 min read</em></a></li><li><a class="card" href="/blog/run-claude-code-unattended-safely"><b>How to run Claude Code unattended without giving it free rein</b><span>Let Claude Code run for hours with full access while risky commands wait for your OK: permission modes, policy checks, approvals from your phone, an audit log.</span><em>4 min read</em></a></li><li><a class="card" href="/blog/keep-coding-agent-running-when-laptop-sleeps"><b>Keep a coding agent running when your laptop goes to sleep</b><span>A closed lid stops Claude Code or Codex mid-task. Keep the Mac awake, run agents on a machine that stays on, or let the task move to another machine.</span><em>3 min read</em></a></li></ul>
+			</section>
+
+			<section class="cell post-cta" aria-labelledby="cta-title">
+				<div>
+					<h2 id="cta-title">Put your machines to work</h2>
+					<p>Sign in with GitHub and connect a machine. Free for 2 machines, and the agents and your code stay on your machines.</p>
+				</div>
+				<div class="ctas">
+					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>
+					<a class="btn btn-light" href="/#how">How it works</a>
+				</div>
+			</section>
+
+			<footer class="cell foot">
+				<div class="foot-brand">
+					<a class="brand" href="/"><svg><use href="#logo" /></svg>Sidefleet</a>
+					<p>Coding agents on your own machines, from anywhere.</p>
+					<a class="foot-gh" href="https://github.com/foodaka/side-fleet"><svg><use href="#i-github" /></svg>Star on GitHub</a>
+				</div>
+				<div class="foot-cols">
+					<div><h3>Product</h3><a href="/#how">How it works</a><a href="/#fleet">Fleet</a><a href="/#guardrails">Guardrails</a><a href="/#security">Security</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="/#faq">Questions</a></div>
+					<div><h3>Docs</h3><a href="/blog">Blog</a><a href="https://github.com/foodaka/side-fleet#readme">README</a><a href="https://github.com/foodaka/side-fleet/blob/main/HOSTING.md">Hosting</a><a href="https://github.com/foodaka/side-fleet/blob/main/docs/API.md">API</a></div>
+					<div><h3>Project</h3><a href="/#demo">Book a demo</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">License</a></div>
+				</div>
+				<p class="copyright"><span>© 2026 Mark Hinschberger</span><span>Made by <a href="https://openagenticlabs.xyz">OpenAgenticLabs</a></span></p>
+			</footer>
+		</div>
+	</main>
+</body>
+</html>

@@ -1,4 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 	<url><loc>https://www.sidefleet.xyz/</loc></url>
+	<url><loc>https://www.sidefleet.xyz/mark</loc><lastmod>2026-12-02</lastmod></url>
+	<url><loc>https://www.sidefleet.xyz/blog</loc><lastmod>2026-12-02</lastmod></url>
+	<url><loc>https://www.sidefleet.xyz/blog/run-claude-code-on-multiple-machines</loc><lastmod>2026-12-02</lastmod></url>
+	<url><loc>https://www.sidefleet.xyz/blog/git-worktrees-for-parallel-coding-agents</loc><lastmod>2026-12-02</lastmod></url>
+	<url><loc>https://www.sidefleet.xyz/blog/claude-code-usage-limit</loc><lastmod>2026-12-02</lastmod></url>
+	<url><loc>https://www.sidefleet.xyz/blog/opencode-openrouter-coding-agent</loc><lastmod>2026-12-02</lastmod></url>
+	<url><loc>https://www.sidefleet.xyz/blog/coding-agents-from-chat-apps-mcp</loc><lastmod>2026-12-02</lastmod></url>
+	<url><loc>https://www.sidefleet.xyz/blog/coding-agent-notifications</loc><lastmod>2026-12-02</lastmod></url>
+	<url><loc>https://www.sidefleet.xyz/blog/run-claude-code-unattended-safely</loc><lastmod>2026-12-02</lastmod></url>
+	<url><loc>https://www.sidefleet.xyz/blog/keep-coding-agent-running-when-laptop-sleeps</loc><lastmod>2026-12-02</lastmod></url>
+	<url><loc>https://www.sidefleet.xyz/blog/self-hosted-vs-hosted-control-plane</loc><lastmod>2026-12-02</lastmod></url>
+	<url><loc>https://www.sidefleet.xyz/blog/ai-coding-agent-audit-log</loc><lastmod>2026-12-02</lastmod></url>
 </urlset>

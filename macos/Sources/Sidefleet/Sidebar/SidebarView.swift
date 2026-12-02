@@ -37,6 +37,9 @@ struct SidebarView: View {
                 .padding(.vertical, 8)
         }
         .frame(minWidth: 220)
+        // The page's ground, not the system's sidebar material: that material picks up the wallpaper,
+        // which left a blue or grey column beside the warm page.
+        .background(SF.background)
         .sheet(item: $picking) { SnoozePickSheet(run: $0) }
         .focusedSceneValue(\.focusSearch) { searchFocused = true }
         .modifier(SlashFocusesSearch { searchFocused = true })

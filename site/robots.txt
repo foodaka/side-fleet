@@ -2,3 +2,4 @@ User-agent: *
 Allow: /
 
 Sitemap: https://www.sidefleet.xyz/sitemap.xml
+Sitemap: https://www.sidefleet.xyz/sitemap-guides.xml

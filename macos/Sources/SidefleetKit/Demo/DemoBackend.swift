@@ -241,6 +241,9 @@ private actor DemoWorld {
             }
             broadcastInbox()
             return Data()
+        case ("GET", "pages"):
+            guard seg.count > 2, let html = DemoData.pages[seg[2]] else { throw APIError.status(404, "No such page") }
+            return Data(html.utf8)
         case ("GET", "images"):
             guard seg.count > 2, let data = images[seg[2]] else { throw APIError.status(404, "No such image") }
             return data

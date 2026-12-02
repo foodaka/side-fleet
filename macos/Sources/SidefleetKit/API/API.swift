@@ -100,6 +100,10 @@ public struct API: Sendable {
     }
 
     public func image(_ id: String) async throws -> Data { try await backend.send("GET", "/v1/images/\(id)", body: nil) }
+    /// A page an agent showed (`show_html`), as text: the control plane never serves it as HTML.
+    public func page(_ id: String) async throws -> String {
+        String(decoding: try await backend.send("GET", "/v1/pages/\(id)", body: nil), as: UTF8.self)
+    }
 
     // MARK: Inbox
 

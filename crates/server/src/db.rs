@@ -1372,10 +1372,17 @@ pub async fn append_events(
     let mut stored = Vec::with_capacity(events.len());
     let mut session: Option<String> = None;
     for e in events {
-        // Images skip redaction (it would only mangle base64) and go to their own table.
+        // Images skip redaction (it would only mangle base64) and go to their own table, as do pages.
         let mut payload = e.payload.clone();
         let images = payload.as_object_mut().and_then(|o| o.remove("images"));
+        let page = payload.as_object_mut().and_then(|o| o.remove("page"));
         let mut payload = sidefleet_core::redact::redact_json(&payload);
+        if let Some(r) = match &page {
+            Some(p) => store_page(&mut tx, run_id, p).await?,
+            None => None,
+        } {
+            payload["page"] = r;
+        }
         if let Some(Value::Array(images)) = images {
             let mut refs = Vec::new();
             for img in images.iter().take(MAX_IMAGES_PER_EVENT) {
@@ -1434,6 +1441,41 @@ async fn store_image(tx: &mut Transaction<'_, Postgres>, run_id: Uuid, img: &Val
         .execute(&mut **tx)
         .await?;
     Ok(Some(json!({"id": id, "media_type": media_type, "bytes": bytes.len()})))
+}
+
+/// Store one `{title, html}` page an agent showed and return the reference that
+/// replaces it in the event: `{id, title, bytes}`. Secrets in it are redacted like
+/// any other output. A page that is too big or not text is dropped.
+async fn store_page(tx: &mut Transaction<'_, Postgres>, run_id: Uuid, page: &Value) -> sqlx::Result<Option<Value>> {
+    let (Some(html), Some(title)) = (page.get("html").and_then(Value::as_str), page.get("title").and_then(Value::as_str)) else {
+        tracing::warn!(%run_id, "page dropped: no html or title");
+        return Ok(None);
+    };
+    if html.len() > sidefleet_core::MAX_PAGE_BYTES {
+        tracing::warn!(%run_id, len = html.len(), "page dropped: too large");
+        return Ok(None);
+    }
+    let html = sidefleet_core::redact(html);
+    let title = sidefleet_core::page::page_title(Some(&sidefleet_core::redact(title)), "page.html");
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO run_pages (id, run_id, title, html) VALUES ($1, $2, $3, $4)")
+        .bind(id)
+        .bind(run_id)
+        .bind(&title)
+        .bind(&html)
+        .execute(&mut **tx)
+        .await?;
+    Ok(Some(json!({"id": id, "title": title, "bytes": html.len()})))
+}
+
+/// A page's HTML, if its run belongs to `org`.
+pub async fn get_page(pool: &PgPool, org: Uuid, id: Uuid) -> sqlx::Result<Option<String>> {
+    let row = sqlx::query("SELECT p.html FROM run_pages p JOIN runs r ON r.id = p.run_id WHERE p.id = $1 AND r.org_id = $2")
+        .bind(id)
+        .bind(org)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|r| r.get("html")))
 }
 
 /// Store the images attached to a just-inserted message (validated by the route) and list them on it.

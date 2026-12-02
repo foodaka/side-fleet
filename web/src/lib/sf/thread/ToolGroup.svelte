@@ -1,12 +1,13 @@
 <script lang="ts">
 	// A run of consecutive tool calls folded into one line ("Ran 2 commands, read a file"),
-	// like Claude's own app. Opens to the individual rows; images stay visible while folded.
+	// like Claude's own app. Opens to the individual rows; images and pages stay visible while folded.
 	import * as Collapsible from '#lib/components/ui/collapsible';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { Loader } from '#lib/components/ai-elements/loader';
 	import type { Item } from '../thread.svelte';
 	import ToolRow from './ToolRow.svelte';
 	import ToolImages from './ToolImages.svelte';
+	import HtmlPages from './HtmlPages.svelte';
 
 	type Tool = Extract<Item, { kind: 'tool' }>;
 	let { tools, live }: { tools: Tool[]; live: boolean } = $props();
@@ -18,7 +19,8 @@
 		[/^(Grep|Glob)$/, 'searched', 'once', 'times'],
 		[/^Web/, 'browsed', 'a page', 'pages'],
 		[/^TodoWrite$/, 'updated', 'the plan', 'the plan'],
-		[/^(Agent|Task)$/, 'delegated', 'a task', 'tasks']
+		[/^(Agent|Task)$/, 'delegated', 'a task', 'tasks'],
+		[/^mcp__sidefleet__show_html$/, 'showed', 'a page', 'pages']
 	];
 	const summary = $derived.by(() => {
 		const counts = new Map<number, number>();
@@ -38,6 +40,7 @@
 	const failed = $derived(tools.filter((t) => t.isError).length);
 	const pending = $derived(live && tools.some((t) => t.output === null));
 	const images = $derived(tools.flatMap((t) => t.images));
+	const pages = $derived(tools.flatMap((t) => (t.page ? [t.page] : [])));
 	let open = $state(false);
 </script>
 
@@ -55,3 +58,4 @@
 	</Collapsible.Content>
 </Collapsible.Root>
 {#if !open && images.length}<ToolImages {images} inset={false} />{/if}
+{#if !open && pages.length}<HtmlPages {pages} inset={false} />{/if}

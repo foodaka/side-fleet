@@ -208,6 +208,7 @@ is the normal case here.
 | Audit log | `GET /v1/audit?q&agent&before&limit` → `{records, total}`, `GET /v1/audit/verify` → `{intact, records, broken_at, verified_at}`, `GET /v1/audit/export?format=csv\|jsonl` (saved where you pick); the integrity strip, search, the table and an Investigate panel |
 | Dashboard | `GET /v1/control/summary`: agent counts, pending approvals, governed share, decisions over the last 24 hours, plus what needs attention (pending approvals, unowned and suspended agents) and recent policy events |
 | First task | Under "What should run?" on an org's first task: the step strip (Signed in, the machine, the safety level, First task), "Repos you committed to this month" from the machines' `capabilities.repos[].last_commit_at` (the newest is picked; Change opens the repo picker), and ideas about the picked repo plus "See a policy at work" while policies are on |
+| Pages an agent showed | `GET /v1/pages/:id` → the page's HTML as `text/plain` (never served as HTML). A `show_html` tool result carries `page {id, title, bytes}`; the thread shows it under the tool call (and under a folded group), as tall as the page up to 560 pt, with Open for a sheet at Desktop, Tablet (820) or Phone (390) width |
 | Archive, snooze | `POST /archive {archived}`, `POST /snooze {until}`, optimistic with rollback and Undo |
 | Pin | `POST /pin {pinned}`, optimistic with rollback; the list puts pinned threads first |
 | Inbox | `POST /v1/inbox/:id/dismiss`, `POST /v1/inbox/dismiss-all` |
@@ -232,6 +233,11 @@ them; they never change. Limits for attaching: 8 images, 10 MB each, 40 MB per m
 GIF or WebP. Clipboard TIFF becomes PNG, and HEIC from an iPhone becomes JPEG (the page rejects
 HEIC; here it just works).
 
+**Pages.** A page runs in a `WKWebView` with a non-persistent data store, loaded with
+`loadHTMLString(_, baseURL: nil)` after `PageHTML.framed` puts the content security policy first
+(no fetch, XHR, WebSocket, forms or frames). Only `about:` navigations load, so links and
+`window.open` go nowhere. Pages are fetched once and kept: they never change.
+
 ## 6. Thread model
 
 Port `apply()` from `thread.svelte.ts` kind by kind, including the wording of its notes. Tests replay
@@ -242,7 +248,7 @@ event sequences recorded from a real control plane and assert the resulting turn
 | `status` | Run status and times. `moved_to` adds a note and follows the new run. Finishing cancels pending approvals and clears live text. |
 | `workspace`, `started`, `agent_init`, `checkpoint`, `snapshot` | Branch or note, command, session and model, checkpoint sha, restore points |
 | `assistant_thinking`, `assistant_live`, `assistant_text` | Activity line; live text; a text item that replaces the live text |
-| `tool_use`, `tool_result` | Tool item, matched by `tool_use_id`, with output, error flag, truncation, images |
+| `tool_use`, `tool_result` | Tool item, matched by `tool_use_id`, with output, error flag, truncation, images, and the `page` a `show_html` call showed |
 | `approval_requested`, `approval_decided` | Approval item and its outcome. A policy's hold (`kind: "policy"`) carries `policy {id, name}`, `digest`, `command` and `guidance`: the card says which rule held it and what to do, with Approve once, Always allow in this repo, Always allow for this agent and Deny |
 | `policy_denied`, `policy_noted` | A call a policy blocked, with the rule and what to do instead; in watch mode, a quiet line with what Balanced would have done |
 | `result` | Duration, turns, cost or tokens, context fill |

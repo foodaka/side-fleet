@@ -44,6 +44,10 @@ pub const CLAUDE_PAGE_HINT: &str = "The user follows this session on Sidefleet, 
 your tool calls and any image a tool returns. When the user asks to see something visual, such as a screenshot, save it as a \
 PNG or JPEG file and open it with the Read tool: that is how it appears on their page.";
 
+/// Added to [`CLAUDE_PAGE_HINT`] when the `show_html` tool is there.
+pub const CLAUDE_SHOW_HTML_HINT: &str = " When you make an HTML page for the user to look at, such as a mockup, a chart or a report, \
+show it with the show_html tool: the page shows it live, and the user can open it full screen.";
+
 #[derive(Debug, Clone)]
 pub struct AgentSpec {
     pub agent: Agent,
@@ -72,6 +76,9 @@ pub struct AgentSpec {
     /// Claude Code: the `PreToolUse` hook that checks every tool call against the org's
     /// policies. The same socket as `approval`.
     pub policy_hook: Option<ApprovalHook>,
+    /// Claude Code: this binary (`sidefleet`), which serves the `show_html` tool
+    /// (see [`crate::page`]). None: the agent can't show pages.
+    pub mcp_exe: Option<PathBuf>,
 }
 
 /// How Claude Code reaches the page for a permission: `exe approval-mcp --socket <socket>`.
@@ -153,9 +160,16 @@ impl AgentSpec {
             // "Ask me" edits files on its own and asks about everything else.
             if self.permission_mode == ASK_MODE { "acceptEdits".into() } else { self.permission_mode.clone() },
         ];
-        if let (true, Some(h)) = (self.permission_mode == ASK_MODE, &self.approval) {
+        // One `sidefleet` MCP server: `show_html` always, the prompt tool with "Ask me".
+        // Each flag that takes a list is followed by another flag, which ends the list.
+        let ask = self.approval.as_ref().filter(|_| self.permission_mode == ASK_MODE);
+        if let Some(exe) = ask.map(|h| &h.exe).or(self.mcp_exe.as_ref()) {
             a.push("--mcp-config".into());
-            a.push(crate::approval::mcp_config(&h.exe, &h.socket));
+            a.push(crate::approval::mcp_config(exe, ask.map(|h| h.socket.as_path())));
+            a.push("--allowedTools".into());
+            a.push(sidefleet_core::SHOW_HTML_TOOL.into());
+        }
+        if ask.is_some() {
             a.push("--permission-prompt-tool".into());
             a.push(crate::approval::PROMPT_TOOL.into());
         }
@@ -183,7 +197,8 @@ impl AgentSpec {
         }
         if !self.extra_args.iter().any(|x| x.starts_with("--append-system-prompt")) {
             a.push("--append-system-prompt".into());
-            a.push(CLAUDE_PAGE_HINT.into());
+            let show = ask.is_some() || self.mcp_exe.is_some();
+            a.push(if show { format!("{CLAUDE_PAGE_HINT}{CLAUDE_SHOW_HTML_HINT}") } else { CLAUDE_PAGE_HINT.into() });
         }
         a.extend(self.extra_args.iter().cloned());
         a

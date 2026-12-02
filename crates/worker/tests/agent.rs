@@ -36,6 +36,7 @@ fn spec(task: &str) -> AgentSpec {
         files: vec![],
         approval: None,
         policy_hook: None,
+        mcp_exe: None,
     }
 }
 
@@ -392,7 +393,33 @@ fn ask_me_relays_claude_codes_permission_prompts() {
     // Other modes are untouched.
     let s = AgentSpec { permission_mode: "plan".into(), ..spec("t") };
     assert!(s.args().windows(2).any(|w| w == ["--permission-mode", "plan"]));
+    // With "Ask me" the one server also shows pages.
+    let s = AgentSpec { permission_mode: "ask".into(), approval: Some(sidefleet_worker::agent::ApprovalHook {
+        exe: "/opt/sidefleet".into(), socket: "/tmp/sf-ask-1/a.sock".into(), timeout: Duration::from_secs(600), watch: false,
+    }), mcp_exe: Some("/opt/sidefleet".into()), ..spec("t") };
+    assert_eq!(s.args().iter().filter(|a| *a == "--mcp-config").count(), 1);
     // opencode has no prompt relay yet: "Ask me" denies its shell.
     let s = AgentSpec { permission_mode: "ask".into(), ..agent_spec(Agent::Opencode, "t") };
     assert!(s.env().contains(&("OPENCODE_PERMISSION", r#"{"bash":"deny"}"#.to_string())));
+}
+
+#[test]
+fn claude_code_can_show_html_pages_in_every_mode() {
+    for mode in ["acceptEdits", "plan", "bypassPermissions", "default"] {
+        let s = AgentSpec { permission_mode: mode.into(), mcp_exe: Some("/opt/sidefleet".into()), ..spec("t") };
+        let args = s.args();
+        let after = |flag: &str| args[args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("{flag} in {args:?}")) + 1].clone();
+        let config: serde_json::Value = serde_json::from_str(&after("--mcp-config")).unwrap();
+        assert_eq!(config["mcpServers"]["sidefleet"]["args"], serde_json::json!(["approval-mcp"]), "{mode}: no socket, so no prompt tool");
+        assert_eq!(after("--allowedTools"), "mcp__sidefleet__show_html", "{mode}");
+        // The list flags end where the next flag starts.
+        assert!(after("mcp__sidefleet__show_html").starts_with("--"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--permission-prompt-tool"), "{mode}");
+        assert!(after("--append-system-prompt").contains("show_html tool"), "{mode}");
+    }
+    // Without the binary there is no tool to mention.
+    let args = spec("t").args();
+    assert!(!args.iter().any(|a| a == "--mcp-config" || a == "--allowedTools"));
+    let hint = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
+    assert!(!hint.contains("show_html"));
 }

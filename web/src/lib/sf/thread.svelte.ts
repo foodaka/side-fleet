@@ -5,6 +5,10 @@ import type { AgentId, ApprovalStatus, MergeMethod, PrOptions, Run, RunEvent } f
 import { agentName } from './format';
 import type { DiffSet } from './diff/parse';
 import type { AttachedPayload } from './attach.svelte';
+import type { PageRef } from './page';
+
+/** The tool an agent shows an HTML page with (see `page.ts`). */
+export const SHOW_HTML_TOOL = 'mcp__sidefleet__show_html';
 
 /** A file the user attached, stored on the control plane (`GET /v1/files/:id`, always a download). */
 export interface FileRef {
@@ -33,6 +37,8 @@ export type Item =
 			isError: boolean;
 			truncated: boolean;
 			images: ImageRef[];
+			/** The HTML page a `show_html` call showed. */
+			page: PageRef | null;
 			at: string;
 	  }
 	| {
@@ -396,7 +402,7 @@ const isTerminal = (r: Run) => r.status !== 'queued' && r.status !== 'running';
 const verbs: Record<string, string> = {
 	Bash: 'Ran', Read: 'Read', Grep: 'Searched', Glob: 'Listed', Edit: 'Edited', Write: 'Wrote',
 	MultiEdit: 'Edited', NotebookEdit: 'Edited', WebFetch: 'Fetched', WebSearch: 'Searched the web for',
-	Agent: 'Delegated', Task: 'Delegated', TodoWrite: 'Updated the plan'
+	Agent: 'Delegated', Task: 'Delegated', TodoWrite: 'Updated the plan', [SHOW_HTML_TOOL]: 'Showed'
 };
 export const toolVerb = (name: string) => verbs[name] ?? 'Used ' + name;
 
@@ -497,9 +503,9 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 			t.liveText = '';
 			t.items.push({
 				kind: 'tool', key, id: p.id, name: p.name, summary: p.summary ?? '',
-				output: null, isError: false, truncated: false, images: [], at: ev.at
+				output: null, isError: false, truncated: false, images: [], page: null, at: ev.at
 			});
-			t.activity = (verbs[p.name] ?? 'Using ' + p.name).replace(/ for$/, '') + '…';
+			t.activity = p.name === SHOW_HTML_TOOL ? 'Showing a page…' : (verbs[p.name] ?? 'Using ' + p.name).replace(/ for$/, '') + '…';
 			break;
 		case 'tool_result': {
 			const tool = t.items.findLast((x) => x.kind === 'tool' && x.id === p.tool_use_id);
@@ -508,6 +514,7 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 				tool.isError = !!p.is_error;
 				tool.truncated = !!p.truncated;
 				tool.images = p.images ?? [];
+				tool.page = p.page ?? null;
 			}
 			t.activity = 'Thinking';
 			break;

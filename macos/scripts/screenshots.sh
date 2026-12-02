@@ -9,16 +9,16 @@ bin=dist/Sidefleet.app/Contents/MacOS/Sidefleet
 for mode in --light --dark; do
   "$bin" --demo --tour "$PWD/$out" "$mode" &
   pid=$!
-  ( sleep 150; kill "$pid" 2>/dev/null ) &
+  ( sleep 180; kill "$pid" 2>/dev/null ) &
   watchdog=$!
   wait "$pid" || echo "the $mode tour ended early"
   kill "$watchdog" 2>/dev/null || true
 done
 ls "$out"
-# Thirty-six pictures in each appearance. Without this, a tour that saves nothing still passes.
+# Thirty-eight pictures in each appearance. Without this, a tour that saves nothing still passes.
 count="$(find "$out" -name '*.png' | wc -l | tr -d ' ')"
-if [ "$count" -ne 72 ]; then
-  echo "expected 72 screenshots, got $count" >&2
+if [ "$count" -ne 76 ]; then
+  echo "expected 76 screenshots, got $count" >&2
   exit 1
 fi
 # A locked or sleeping screen captures as the same blank image every time.

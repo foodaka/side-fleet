@@ -84,6 +84,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/runs/{id}/approvals/{approval}/deny", post(deny_tool))
         .route("/v1/images/{id}", get(get_image))
         .route("/v1/files/{id}", get(get_file))
+        .route("/v1/pages/{id}", get(get_page))
         .route("/v1/workers", get(list_workers))
         .route("/v1/workers/{id}", axum::routing::delete(delete_worker))
         .route("/v1/workers/{id}/update", post(request_update))
@@ -850,6 +851,26 @@ async fn file_response(state: &AppState, org: Uuid, id: Uuid) -> Result<Response
             (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
         ],
         data,
+    )
+        .into_response())
+}
+
+/// The policy a page's text is served under: were it ever opened as a document, it
+/// would run nothing and reach nothing.
+pub const PAGE_CSP: &str = "default-src 'none'; sandbox";
+
+/// An HTML page an agent showed (`show_html`), as plain text: the page fetches it with
+/// its key and puts it in a sandboxed frame. Never served as HTML from this origin.
+async fn get_page(State(state): State<AppState>, Extension(caller): Extension<Caller>, Path(id): Path<Uuid>) -> Result<Response, ApiError> {
+    let html = db::get_page(&state.pool, caller.org_id(), id).await?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "page not found".into()))?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+            (axum::http::header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string()),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (axum::http::header::CONTENT_SECURITY_POLICY, PAGE_CSP.to_string()),
+        ],
+        html,
     )
         .into_response())
 }

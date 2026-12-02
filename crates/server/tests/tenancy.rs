@@ -532,6 +532,16 @@ async fn restores_forks_archive_and_images_are_scoped_to_the_org() {
     assert_eq!(bob.req(Method::GET, &format!("/v1/images/{img}")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
     assert_eq!(wb.call(Method::GET, &format!("/v1/worker/images/{img}"), None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(alice.req(Method::GET, &format!("/v1/images/{img}")).send().await.unwrap().status(), StatusCode::OK);
+    // Or a page its agent showed.
+    let page = Uuid::new_v4();
+    sqlx::query("INSERT INTO run_pages (id, run_id, title, html) VALUES ($1, $2, 'Plan', '<h1>Plan</h1>')")
+        .bind(page)
+        .bind(id.parse::<Uuid>().unwrap())
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(bob.req(Method::GET, &format!("/v1/pages/{page}")).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(alice.req(Method::GET, &format!("/v1/pages/{page}")).send().await.unwrap().status(), StatusCode::OK);
     assert_eq!(wa.c.get(format!("{}/v1/worker/images/{img}", wa.base)).bearer_auth(&wa.token).send().await.unwrap().status(), StatusCode::OK);
 
     // Alice can't fork onto a machine that is only in bob's org.

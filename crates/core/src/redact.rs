@@ -160,6 +160,7 @@ pub fn summarize_tool_input(tool: &str, input: &Value) -> String {
             }
         }
         "WebFetch" => get("url").unwrap_or_default(),
+        crate::page::SHOW_HTML_TOOL => get("path").unwrap_or_default(),
         "WebSearch" => get("query").unwrap_or_default(),
         "Agent" | "Task" => get("description")
             .or_else(|| get("prompt"))

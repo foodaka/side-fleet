@@ -66,6 +66,8 @@ final class Stores {
     var forkThread: String?
     /// A thread whose screen should open its pull request sheet (the screenshot tour asks).
     var prSheetThread: String?
+    /// A page (`show_html`) whose card should open it full size (the screenshot tour asks).
+    var openPage: String?
     /// The app is in front, so what's on screen counts as seen.
     private(set) var appActive = true
 

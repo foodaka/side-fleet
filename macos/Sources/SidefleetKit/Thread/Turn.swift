@@ -12,6 +12,8 @@ public struct ToolCall: Sendable, Hashable, Identifiable {
     public var isError = false
     public var truncated = false
     public var images: [ImageRef] = []
+    /// The HTML page a `show_html` call showed.
+    public var page: PageRef?
     public var at: Date
     public var id: String { key }
 
@@ -26,7 +28,7 @@ public struct ToolCall: Sendable, Hashable, Identifiable {
     static let verbs: [String: String] = [
         "Bash": "Ran", "Read": "Read", "Grep": "Searched", "Glob": "Listed", "Edit": "Edited", "Write": "Wrote",
         "MultiEdit": "Edited", "NotebookEdit": "Edited", "WebFetch": "Fetched", "WebSearch": "Searched the web for",
-        "Agent": "Delegated", "Task": "Delegated", "TodoWrite": "Updated the plan",
+        "Agent": "Delegated", "Task": "Delegated", "TodoWrite": "Updated the plan", PageHTML.tool: "Showed",
     ]
 }
 
@@ -203,6 +205,7 @@ public enum ToolSummary {
         ({ $0.hasPrefix("Web") }, "browsed", "a page", "pages"),
         ({ $0 == "TodoWrite" }, "updated", "the plan", "the plan"),
         ({ $0 == "Agent" || $0 == "Task" }, "delegated", "a task", "tasks"),
+        ({ $0 == PageHTML.tool }, "showed", "a page", "pages"),
     ]
 
     /// "Ran 2 commands, read a file".
@@ -222,7 +225,7 @@ public enum ToolSummary {
     }
 
     /// Which symbol a tool's row shows.
-    public enum Icon: Sendable { case terminal, file, search, edit, web, plan, tool }
+    public enum Icon: Sendable { case terminal, file, search, edit, web, plan, page, tool }
 
     public static func icon(_ name: String) -> Icon {
         switch name {
@@ -231,6 +234,7 @@ public enum ToolSummary {
         case "Grep", "Glob": .search
         case "Edit", "Write", "MultiEdit", "NotebookEdit": .edit
         case "TodoWrite": .plan
+        case PageHTML.tool: .page
         default: name.hasPrefix("Web") ? .web : .tool
         }
     }
@@ -475,7 +479,7 @@ public struct Turn: Sendable, Hashable, Identifiable {
             items.append(.tool(ToolCall(key: key, toolUseID: p["id"]?.string ?? "", name: name, summary: p["summary"]?.string ?? "", output: nil, at: ev.at)))
             var verb = ToolCall.verbs[name] ?? "Using \(name)"
             if verb.hasSuffix(" for") { verb.removeLast(4) }
-            activity = verb + "…"
+            activity = name == PageHTML.tool ? "Showing a page…" : verb + "…"
         case "tool_result":
             let id = p["tool_use_id"]?.string
             if let i = items.lastIndex(where: { if case .tool(let t) = $0 { t.toolUseID == id } else { false } }),
@@ -484,6 +488,7 @@ public struct Turn: Sendable, Hashable, Identifiable {
                 tool.isError = p["is_error"]?.bool ?? false
                 tool.truncated = p["truncated"]?.bool ?? false
                 tool.images = p["images"]?.decode([ImageRef].self) ?? []
+                tool.page = p["page"]?.decode(PageRef.self)
                 items[i] = .tool(tool)
             }
             activity = "Thinking"

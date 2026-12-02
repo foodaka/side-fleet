@@ -32,6 +32,9 @@ enum Tour {
                 ("thread-policy", .thread("demo-ledger")),
                 ("thread-live", .thread("demo-guide")),
                 ("thread-failed", .thread("demo-stripe")),
+                // A page the agent showed (show_html), under its tool call, then open full size.
+                ("thread-page", .thread("demo-contrast")),
+                ("page-sheet", .thread("demo-contrast")),
                 ("thread-scheduled", .thread("demo-audit")),
                 // An open pull request: a failed check, changes requested, a conflict.
                 ("thread-pr", .thread("demo-coupons")),
@@ -70,6 +73,7 @@ enum Tour {
             for (name, route) in stops {
                 if name == "sidebar-projects" { stores.fleet.projects.setView(.project) }
                 if name == "pr-sheet" { stores.prSheetThread = "demo-checkout" }
+                if name == "page-sheet" { stores.openPage = "page-contrast" }
                 if name == "control-suspend" { stores.suspendAgent = "ag-mac-claude" }
                 if name == "sign-in" { stores.signInTarget = SignInTarget(workerID: "hetzner-vps", machine: "Hetzner VPS", agent: .claude) }
                 if name == "new-task-suspended" {
@@ -116,7 +120,7 @@ enum Tour {
                     try? await Task.sleep(for: .seconds(1))
                     continue
                 }
-                if name == "pr-sheet" {
+                if name == "pr-sheet" || name == "page-sheet" {
                     captureSheet(folder.appendingPathComponent("\(name)-\(suffix).png"))
                     // Close it: the next stop is another screen.
                     if let w = mainWindow, let sheet = w.attachedSheet { w.endSheet(sheet) }

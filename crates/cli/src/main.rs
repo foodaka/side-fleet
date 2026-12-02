@@ -191,12 +191,13 @@ enum Cmd {
         #[arg(long, env = "SIDEFLEET_APPROVAL_TIMEOUT", default_value_t = sidefleet_core::DEFAULT_APPROVAL_TIMEOUT_SECS)]
         approval_timeout: u64,
     },
-    /// Internal: the MCP server Claude Code calls for "Ask me" permission prompts.
+    /// Internal: the MCP server Claude Code calls to show the user an HTML page and,
+    /// with "Ask me", for permission prompts.
     #[command(hide = true)]
     ApprovalMcp {
-        /// The worker's socket for this run.
+        /// The worker's socket for this run; without it only `show_html` is served.
         #[arg(long)]
-        socket: PathBuf,
+        socket: Option<PathBuf>,
     },
     /// Internal: the `PreToolUse` hook Claude Code runs before each tool call, which checks it
     /// against the org's policies through the worker.
@@ -351,7 +352,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     // Speaks MCP on stdout, so nothing else may print there.
     if let Cmd::ApprovalMcp { socket } = &cli.cmd {
-        return Ok(sidefleet_worker::approval::serve_mcp_stdio(socket)?);
+        return Ok(sidefleet_worker::approval::serve_mcp_stdio(socket.as_deref())?);
     }
     // Claude Code reads its answer from stdout and stderr: no logging.
     if let Cmd::PolicyHook { socket, watch } = &cli.cmd {

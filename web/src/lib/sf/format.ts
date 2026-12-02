@@ -45,7 +45,16 @@ export const modelValid = (agent: AgentId, model: string) =>
 		? MODELS.some((m) => m.id === model) || claudeId.test(model)
 		: /^[A-Za-z0-9._:/@+-]*$/.test(model) && !model.startsWith('-');
 
-/** Default model for an agent: Sonnet for Claude Code, the machine's default otherwise. */
+/** The words of a model search, lowercased: `Qwen coder` → `qwen`, `coder`. */
+export const searchTerms = (q: string) => q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+
+/** Models with every word of the search somewhere in their id, in the order given: `qwen coder` finds `qwen/qwen3-coder-plus`. */
+export function searchModels(models: string[], q: string) {
+	const terms = searchTerms(q);
+	return terms.length ? models.filter((m) => terms.every((t) => m.toLowerCase().includes(t))) : models;
+}
+
+/** Default model for an agent:Sonnet for Claude Code, the machine's default otherwise. */
 export const defaultModel = (agent: AgentId) => (agent === 'claude' ? 'sonnet' : '');
 
 /** `Claude Code · Sonnet 5.5`, `opencode · moonshotai/kimi-k2`. */

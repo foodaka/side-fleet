@@ -49,6 +49,8 @@ final class Stores {
     var addMachineOpen = false
     /// The screenshot tour's look at the first run in an org that has already done it.
     var onboardingPreview: OnboardingPreview?
+    /// The tour's look at the new-task composer's model search, open with this typed.
+    var modelSearchPreview: String?
     /// The same for the sheets the org switcher and the Settings menu open.
     var machinesOpen = false
     var renameOrgOpen = false

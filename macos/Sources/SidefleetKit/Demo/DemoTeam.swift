@@ -78,6 +78,10 @@ struct DemoTeam {
                 "id": "at1", "name": "Hermes", "scope": "tasks", "prefix": "sfa_h3rm", "created_at": ago(60 * 24 * 12), "revoked_at": .null, "last_used_at": ago(22),
                 "updates": ["kind": "hermes", "url": "https://hermes.example.com:8644/webhooks/sidefleet", "all_tasks": false, "last_at": ago(35), "last_error": .null],
             ],
+            [
+                "id": "at2", "name": "Slack", "scope": "full", "prefix": "sfa_s1ck", "created_at": ago(60 * 24 * 3), "revoked_at": .null, "last_used_at": .null,
+                "updates": ["kind": "slack", "url": "https://hooks.slack.com/services/T0000/B0000/made-up", "all_tasks": true, "last_at": ago(80), "last_error": .null],
+            ],
         ]
     }
 
@@ -230,6 +234,21 @@ struct DemoTeam {
                 token["updates"] = .null
                 apiTokens[i] = .object(token)
                 return Data()
+            }
+            // Slack, as the server has it: its webhook, the app's signing secret (never handed back), access to approve.
+            if body?["kind"]?.string == "slack" {
+                guard body?["url"]?.string?.hasPrefix("https://hooks.slack.com/services/") == true else {
+                    throw APIError.status(400, "That isn't a Slack webhook URL: it starts with https://hooks.slack.com/services/")
+                }
+                guard (body?["secret"]?.string ?? "").trimmingCharacters(in: .whitespaces).count >= 16 else {
+                    throw APIError.status(400, "Paste the Slack app's signing secret (Basic Information, App Credentials).")
+                }
+                guard token["scope"]?.string == "full" else {
+                    throw APIError.status(400, "A Slack connection needs \"Run tasks and approve commands\" access to approve from Slack.")
+                }
+                token["updates"] = ["kind": "slack", "url": body?["url"] ?? "", "all_tasks": true, "last_at": .null, "last_error": .null]
+                apiTokens[i] = .object(token)
+                return try encode(.object(token))
             }
             token["updates"] = ["kind": body?["kind"] ?? "webhook", "url": body?["url"] ?? "", "all_tasks": body?["all_tasks"] ?? false, "last_at": .null, "last_error": .null]
             apiTokens[i] = .object(token)

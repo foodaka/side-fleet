@@ -4,7 +4,8 @@ import SwiftUI
 /// Chat apps: connect the assistant you already chat with (Hermes, OpenClaw, Claude Code) so it can
 /// run and check tasks on the fleet. Three steps on one card: pick the app, pick what it may do, add
 /// the setup it gets; then the screen waits until the app first calls in, and offers updates in chat.
-/// Each connection is a personal API token.
+/// Each connection is a personal API token. Slack skips the assistant setup: its connection may
+/// approve, and step 3 is making the Slack app and pasting its webhook and signing secret.
 struct ChatAppsScreen: View {
     @Environment(Stores.self) private var stores
     @State private var disconnecting: ApiToken?
@@ -66,21 +67,24 @@ struct ChatAppsScreen: View {
             VStack(spacing: 0) {
                 ForEach(Array(store.listed.enumerated()), id: \.element.id) { i, t in
                     if i > 0 { Divider() }
+                    let app = ChatApps.appOf(name: t.name)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 16) {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(t.name).font(SF.font(13, .medium)).lineLimit(1)
-                                Text(ChatApps.access(of: t.scope).short).font(SF.font(12)).foregroundStyle(SF.muted)
+                                Text(app == .slack ? ChatApps.Slack.listed : ChatApps.access(of: t.scope).short).font(SF.font(12)).foregroundStyle(SF.muted)
                             }
                             Spacer(minLength: 0)
-                            Text(t.lastUsedAt != nil ? "Last active \(Format.rel(t.lastUsedAt, now: stores.fleet.now))" : "Not connected yet")
-                                .font(SF.font(12))
-                                .foregroundStyle(SF.muted)
+                            // Slack never calls in with its token; its line below says how the last message went.
+                            if app != .slack {
+                                Text(t.lastUsedAt != nil ? "Last active \(Format.rel(t.lastUsedAt, now: stores.fleet.now))" : "Not connected yet")
+                                    .font(SF.font(12))
+                                    .foregroundStyle(SF.muted)
+                            }
                             Button("Disconnect") { disconnecting = t }
                                 .buttonStyle(LinkButtonStyle(color: SF.errInk, hoverColor: SF.err))
                                 .font(SF.font(12))
                         }
-                        let app = ChatApps.appOf(name: t.name)
                         if ChatApps.hasUpdates(app) {
                             ChatUpdatesView(token: t, app: app, open: false).id(t.id)
                         }
@@ -115,7 +119,21 @@ struct ChatAppsScreen: View {
                 }
             }
             step(2, on: store.app != nil, title: "What can it do?") {
-                if store.app != nil {
+                if store.app == .slack {
+                    Text(ChatApps.Slack.scopeNote).font(SF.font(13)).foregroundStyle(SF.muted).fixedSize(horizontal: false, vertical: true)
+                    if store.fresh == nil {
+                        Button {
+                            Task { await store.connect() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if store.busy { ProgressView().controlSize(.small) }
+                                Text("Connect Slack")
+                            }
+                        }
+                        .buttonStyle(PrimaryButtonStyle(height: 34))
+                        .disabled(store.busy)
+                    }
+                } else if store.app != nil {
                     VStack(spacing: 8) {
                         ForEach(ChatApps.access) { a in
                             Tile(on: store.scope == a.scope, disabled: store.fresh != nil, action: { store.scope = a.scope }) {
@@ -148,10 +166,26 @@ struct ChatAppsScreen: View {
                     }
                 }
             }
-            step(3, on: store.fresh != nil, title: "Add Sidefleet to \(store.chosen.map { $0.id == .other ? "your app" : $0.name } ?? "your app")") {
-                add
+            if store.app == .slack {
+                step(3, on: store.fresh != nil, title: "Connect it to a channel") {
+                    if store.fresh != nil, let current = store.current {
+                        ChatUpdatesView(token: current, app: .slack, open: true).id(current.id)
+                        Button(current.updates != nil ? "Done" : "Finish later") { store.reset() }
+                            .buttonStyle(LinkButtonStyle())
+                            .font(SF.font(12))
+                    } else {
+                        Text("Then make a Slack app in your workspace and pick the channel approval requests go to.")
+                            .font(SF.font(13))
+                            .foregroundStyle(SF.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } else {
+                step(3, on: store.fresh != nil, title: "Add Sidefleet to \(store.chosen.map { $0.id == .other ? "your app" : $0.name } ?? "your app")") {
+                    add
+                }
             }
-            if let chosen = store.chosen, ChatApps.hasUpdates(chosen.id), let current = store.current {
+            if let chosen = store.chosen, chosen.id != .slack, ChatApps.hasUpdates(chosen.id), let current = store.current {
                 step(4, on: store.connected, title: "Let \(chosen.id == .other ? "it" : chosen.name) message you", note: "Optional") {
                     if store.connected {
                         ChatUpdatesView(token: current, app: chosen.id, open: true).id(current.id)
@@ -328,7 +362,7 @@ private struct ChatUpdatesView: View {
             if open { m.openOnce(on: token.updates) }
             model = m
         }
-        .alert("Stop updates in chat?", isPresented: $turningOff) {
+        .alert(app == .slack ? "Stop approvals in Slack?" as String : "Stop updates in chat?", isPresented: $turningOff) {
             Button("Turn off", role: .destructive) {
                 Task {
                     if await model?.turnOff() == true { await stores.chatApps.load() }
@@ -336,7 +370,11 @@ private struct ChatUpdatesView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("\(model?.capitalName ?? "It") won't hear about tasks from Sidefleet any more. It can still run and check them.")
+            if app == .slack {
+                Text("Requests stop going to the channel, and the buttons already there stop working.")
+            } else {
+                Text("\(model?.capitalName ?? "It") won't hear about tasks from Sidefleet any more. It can still run and check them.")
+            }
         }
     }
 
@@ -348,7 +386,9 @@ private struct ChatUpdatesView: View {
     }
 
     @ViewBuilder private func content(_ model: ChatUpdatesModel) -> some View {
-        if model.stage == .idle {
+        if app == .slack {
+            slack(model)
+        } else if model.stage == .idle {
             if let on = token.updates {
                 FlowRow(spacing: 12, lineSpacing: 4) {
                     if let error = on.lastError {
@@ -391,6 +431,105 @@ private struct ChatUpdatesView: View {
             .card()
         }
     }
+
+    // MARK: Slack
+
+    @ViewBuilder private func slack(_ model: ChatUpdatesModel) -> some View {
+        if model.stage == .idle {
+            if let on = token.updates {
+                FlowRow(spacing: 12, lineSpacing: 4) {
+                    if let error = on.lastError {
+                        Text("Slack: the last message didn't arrive. \(error)").foregroundStyle(SF.errInk)
+                    } else {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(SF.okInk)
+                            Text("Approvals go to Slack" + (on.lastAt != nil ? ", last sent \(Format.rel(on.lastAt, now: stores.fleet.now))" : ""))
+                        }
+                        .foregroundStyle(SF.muted)
+                    }
+                    Button("Send a test") { test(model) }.buttonStyle(LinkButtonStyle()).disabled(model.busy)
+                    Button("Change") { model.edit(on: token.updates) }.buttonStyle(LinkButtonStyle())
+                    Button("Turn off") { turningOff = true }.buttonStyle(LinkButtonStyle())
+                    if let t = model.test { Text(t.text).foregroundStyle(t.ok ? SF.okInk : SF.errInk) }
+                }
+                .font(SF.font(12))
+            } else {
+                Button("Set up approvals in Slack \u{2192}") { model.edit(on: nil) }
+                    .buttonStyle(LinkButtonStyle())
+                    .font(SF.font(12))
+            }
+        } else {
+            slackForm(model)
+        }
+    }
+
+    /// Make the Slack app from the manifest, paste its webhook URL and signing secret, send a test.
+    @ViewBuilder private func slackForm(_ model: ChatUpdatesModel) -> some View {
+        @Bindable var model = model
+        let hosted = stores.fleet.setup?.hosted ?? false
+        let link = "[\(ChatApps.Slack.step1Link)](\(ChatApps.slackNewApp)), \(ChatApps.Slack.step1Hint)"
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(ChatApps.Slack.title).font(SF.font(13, .medium))
+                Text(ChatApps.Slack.intro).font(SF.font(12)).foregroundStyle(SF.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("1. \(ChatApps.Slack.step1)").font(SF.font(13, .medium))
+                Text(LocalizedStringKey(link)).font(SF.font(13)).foregroundStyle(SF.muted).fixedSize(horizontal: false, vertical: true)
+                CopyBlock(shown: ChatApps.slackManifest(ChatApps.slackActionsURL(stores.controlURL)), label: "Copy manifest")
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("2. \(ChatApps.Slack.step2)").font(SF.font(13, .medium))
+                Text(ChatApps.Slack.step2Hint).font(SF.font(13)).foregroundStyle(SF.muted).fixedSize(horizontal: false, vertical: true)
+                Text("Webhook URL").font(SF.font(13))
+                TextField(ChatApps.updatesPlaceholder(.slack), text: $model.address)
+                    .font(SF.font(13))
+                    .modifier(BoxedField())
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("Webhook URL")
+                Text("Signing secret").font(SF.font(13))
+                SecureField("", text: $model.signing)
+                    .font(SF.font(13))
+                    .modifier(BoxedField())
+                    .accessibilityLabel("Signing secret")
+                Text(ChatApps.Slack.warning).font(SF.font(12, .medium)).fixedSize(horizontal: false, vertical: true)
+                if !hosted {
+                    Text(ChatApps.Slack.notHosted).font(SF.font(12)).foregroundStyle(SF.muted).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("3. \(ChatApps.Slack.step3)").font(SF.font(13, .medium))
+                HStack(spacing: 12) {
+                    Button {
+                        Task {
+                            await model.saveSlack()
+                            await stores.chatApps.load()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if model.busy { ProgressView().controlSize(.small) }
+                            Text("Save and send a test")
+                        }
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(model.busy || model.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.signing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if !open {
+                        Button(model.test?.ok == true ? "Done" : "Cancel") { model.stage = .idle }
+                            .buttonStyle(LinkButtonStyle())
+                            .font(SF.font(12))
+                    }
+                }
+                if let t = model.test {
+                    Text(t.text).font(SF.font(13)).foregroundStyle(t.ok ? SF.okInk : SF.errInk).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+
+    // MARK: The other apps
 
     @ViewBuilder private func form(_ model: ChatUpdatesModel) -> some View {
         @Bindable var model = model

@@ -46,9 +46,25 @@ final class TeamTests: XCTestCase {
         for app in [ChatAppID.hermes, .openclaw] {
             XCTAssertEqual(ChatApps.updatesMessage(app, secret: "sec", platform: "slack"), g["updatesMessage"]?[app.rawValue]?.string)
         }
-        for name in ["Hermes", "openclaw", "Claude Code", "Other app", "Something else"] {
+        for name in ["Hermes", "openclaw", "Claude Code", "Slack", "Other app", "Something else"] {
             XCTAssertEqual(ChatApps.appOf(name: name).rawValue, g["appOf"]?[name]?.string, name)
         }
+
+        // Slack: the manifest with this control plane's address in it, and the setup's words.
+        let slack = try XCTUnwrap(g["slack"])
+        XCTAssertEqual(ChatApps.slackActionsURL(control), slack["actionsUrl"]?.string)
+        XCTAssertEqual(ChatApps.slackManifest(ChatApps.slackActionsURL(control)), slack["manifest"]?.string)
+        XCTAssertEqual(ChatApps.slackNewApp, slack["newApp"]?.string)
+        let words: [(String, String)] = [
+            ("title", ChatApps.Slack.title), ("intro", ChatApps.Slack.intro), ("step1", ChatApps.Slack.step1), ("step1Link", ChatApps.Slack.step1Link),
+            ("step1Hint", ChatApps.Slack.step1Hint), ("step2", ChatApps.Slack.step2), ("step2Hint", ChatApps.Slack.step2Hint), ("step3", ChatApps.Slack.step3),
+            ("warning", ChatApps.Slack.warning), ("notHosted", ChatApps.Slack.notHosted), ("scopeNote", ChatApps.Slack.scopeNote),
+            ("listed", ChatApps.Slack.listed), ("tested", ChatApps.Slack.tested),
+        ]
+        for (key, mine) in words {
+            XCTAssertEqual(mine, slack[key]?.string, key)
+        }
+        XCTAssertEqual(slack.object?.count, words.count + 3, "every word of the web's is here")
     }
 
     // MARK: Rooms
@@ -205,8 +221,9 @@ final class TeamTests: XCTestCase {
         let fleet = await fleet()
         let chat = ChatAppsStore(fleet: fleet)
         await chat.load()
-        XCTAssertEqual(chat.listed.map(\.name), ["Hermes"])
+        XCTAssertEqual(chat.listed.map(\.name), ["Hermes", "Slack"])
         XCTAssertNotNil(chat.listed[0].updates)
+        XCTAssertEqual(chat.listed[1].updates?.kind, "slack")
         XCTAssertFalse(chat.showSetup)
 
         chat.adding = true
@@ -218,7 +235,7 @@ final class TeamTests: XCTestCase {
         XCTAssertEqual(chat.fresh?.token, "sfa_demo-key-not-real")
         XCTAssertEqual(chat.fresh?.name, "OpenClaw")
         // The one being set up stays out of the list above the card.
-        XCTAssertEqual(chat.listed.count, 1)
+        XCTAssertEqual(chat.listed.count, 2)
         XCTAssertTrue(chat.waiting)
         XCTAssertFalse(chat.connected)
 
@@ -244,6 +261,47 @@ final class TeamTests: XCTestCase {
 
         await chat.disconnect(current)
         XCTAssertNil(chat.fresh)
-        XCTAssertEqual(chat.live.count, 1)
+        XCTAssertEqual(chat.live.count, 2)
+    }
+
+    func testConnectingSlack() async throws {
+        let fleet = await fleet()
+        let chat = ChatAppsStore(fleet: fleet)
+        await chat.load()
+        chat.adding = true
+        chat.pick(.slack)
+        XCTAssertEqual(chat.scope, "full", "approving from Slack needs it")
+        XCTAssertEqual(chat.how, .yourself)
+        chat.pick(.hermes)
+        XCTAssertEqual(chat.scope, "tasks")
+        chat.pick(.slack)
+        await chat.connect()
+        XCTAssertEqual(chat.fresh?.name, "Slack")
+        XCTAssertEqual(chat.fresh?.scope, "full")
+        XCTAssertFalse(chat.waiting, "Slack never calls in with its token")
+        XCTAssertEqual(ChatApps.setupSnippet(.slack, token: "sfa_x", control: nil), "", "no assistant to set up")
+
+        let current = try XCTUnwrap(chat.current)
+        let slack = ChatUpdatesModel(tokenID: current.id, app: .slack, fleet: fleet)
+        slack.edit(on: nil)
+        // It asks for the signing secret, and only takes a Slack webhook.
+        slack.address = "https://hooks.slack.com/services/T0000/B0000/made-up"
+        await slack.saveSlack()
+        XCTAssertEqual(slack.test?.ok, false)
+        XCTAssertTrue(slack.test?.text.contains("signing secret") == true, slack.test?.text ?? "")
+        XCTAssertEqual(slack.stage, .form)
+        slack.address = "https://example.com/services/x"
+        slack.signing = "made-up-signing-secret-0000"
+        await slack.saveSlack()
+        XCTAssertEqual(slack.test?.ok, false)
+        slack.address = " https://hooks.slack.com/services/T0000/B0000/made-up "
+        await slack.saveSlack()
+        XCTAssertEqual(slack.test?.ok, true)
+        XCTAssertEqual(slack.test?.text, "Sent. Check the channel for the message.")
+        XCTAssertEqual(slack.signing, "", "not kept once saved")
+        await chat.load()
+        XCTAssertEqual(chat.current?.updates?.kind, "slack")
+        XCTAssertEqual(chat.current?.updates?.allTasks, true)
+        XCTAssertNil(chat.current?.secret)
     }
 }

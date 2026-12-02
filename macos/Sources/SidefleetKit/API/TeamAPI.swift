@@ -75,8 +75,11 @@ extension API {
     public func revokeApiToken(_ id: String) async throws { try await call("DELETE", "/v1/api-tokens/\(id)") }
 
     /// Turn updates in chat on. The response carries the signing secret, once.
-    public func setChatUpdates(token: String, kind: String, url: String, allTasks: Bool) async throws -> ApiToken {
-        try Self.decode(try await backend.send("PUT", "/v1/api-tokens/\(token)/updates", body: ["kind": .string(kind), "url": .string(url), "all_tasks": .bool(allTasks)]))
+    /// `secret`: Slack only, the Slack app's signing secret.
+    public func setChatUpdates(token: String, kind: String, url: String, allTasks: Bool, secret: String? = nil) async throws -> ApiToken {
+        var body: [String: JSONValue] = ["kind": .string(kind), "url": .string(url), "all_tasks": .bool(allTasks)]
+        if let secret { body["secret"] = .string(secret) }
+        return try Self.decode(try await backend.send("PUT", "/v1/api-tokens/\(token)/updates", body: .object(body)))
     }
 
     public func clearChatUpdates(token: String) async throws { try await call("DELETE", "/v1/api-tokens/\(token)/updates") }

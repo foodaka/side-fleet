@@ -1,9 +1,10 @@
 // Chat apps: the assistants people already chat with (Hermes, OpenClaw, Claude
 // Code, Grok Bot) connect to the fleet over MCP at `/mcp`, with an API token. This is what
-// the Chat apps page offers and the setup it hands out for each one.
+// the Chat apps page offers and the setup it hands out for each one. Slack is the odd one
+// out: no assistant, only approval requests with Approve and Deny buttons.
 import type { ApiScope } from './types';
 
-export type ChatAppId = 'hermes' | 'openclaw' | 'claude' | 'grok' | 'other';
+export type ChatAppId = 'hermes' | 'openclaw' | 'claude' | 'grok' | 'slack' | 'other';
 
 export interface ChatApp {
 	id: ChatAppId;
@@ -18,6 +19,7 @@ export const CHAT_APPS: ChatApp[] = [
 	{ id: 'openclaw', name: 'OpenClaw', hint: 'Your OpenClaw assistant', canSelfSetup: true },
 	{ id: 'claude', name: 'Claude Code', hint: 'On your computer', canSelfSetup: true },
 	{ id: 'grok', name: 'Grok Bot', hint: 'Your Grok Bot assistant', canSelfSetup: false },
+	{ id: 'slack', name: 'Slack', hint: 'Approve from a channel', canSelfSetup: false },
 	{ id: 'other', name: 'Something else', hint: 'Any app with MCP, or a script', canSelfSetup: false }
 ];
 
@@ -67,6 +69,9 @@ export function setupSnippet(app: ChatAppId, token: string): string {
 		case 'grok':
 		case 'other':
 			return `URL: ${url}\nHeader: Authorization: Bearer ${token}`;
+		case 'slack':
+			// Slack doesn't call Sidefleet with the token: there's nothing to add.
+			return '';
 	}
 }
 
@@ -99,17 +104,19 @@ export function setupSteps(app: ChatAppId): { before: string; after: string } {
 				before: 'Add an MCP server to your app with this address and header (Streamable HTTP). A script can call the API at the same address with the same header.',
 				after: ''
 			};
+		case 'slack':
+			return { before: '', after: '' };
 	}
 }
 
 /** A message to send the assistant so it sets itself up. */
 export function setupMessage(app: ChatAppId, token: string): string {
-	const how: Record<Exclude<ChatAppId, 'other' | 'grok'>, string> = {
+	const how: Record<Exclude<ChatAppId, 'other' | 'grok' | 'slack'>, string> = {
 		hermes: 'Add this MCP server to your config in ~/.hermes/config.yaml (under mcp_servers), then reload your MCP servers:',
 		openclaw: 'Run this command to add the Sidefleet MCP server:',
 		claude: 'Run this command to add the Sidefleet MCP server for all my projects:'
 	};
-	if (app === 'other' || app === 'grok') return setupSnippet(app, token);
+	if (app === 'other' || app === 'grok' || app === 'slack') return setupSnippet(app, token);
 	return [
 		'Please connect yourself to my Sidefleet, so you can run coding tasks on my machines for me.',
 		how[app],
@@ -140,7 +147,7 @@ export function appOf(name: string): ChatAppId {
 
 export const hasUpdates = (app: ChatAppId) => app !== 'claude' && app !== 'grok';
 
-export const updatesKind = (app: ChatAppId) => (app === 'hermes' ? 'hermes' : app === 'openclaw' ? 'openclaw' : 'webhook');
+export const updatesKind = (app: ChatAppId) => (app === 'hermes' ? 'hermes' : app === 'openclaw' ? 'openclaw' : app === 'slack' ? 'slack' : 'webhook');
 
 /** Where the app listens by default, to show as an example. */
 export const updatesPlaceholder: Record<ChatAppId, string> = {
@@ -148,6 +155,7 @@ export const updatesPlaceholder: Record<ChatAppId, string> = {
 	openclaw: 'https://my-server.example.com:18789',
 	claude: '',
 	grok: '',
+	slack: 'https://hooks.slack.com/services/T0000/B0000/XXXXXXXX',
 	other: 'https://example.com/sidefleet-webhook'
 };
 
@@ -222,3 +230,56 @@ export function updatesMessage(app: ChatAppId, secret: string, platform: string)
 		'When a Sidefleet update arrives, tell me about it in a short message and help me act on it with the Sidefleet tools.'
 	].join('\n\n');
 }
+
+// ---- Slack ----
+// A Slack app the person makes in their own workspace, from the manifest below: its
+// incoming webhook posts approval requests to one channel, and its buttons come back to
+// `/v1/slack/actions`, signed with the app's signing secret.
+
+export const SLACK_NEW_APP = 'https://api.slack.com/apps?new_app=1';
+
+/** Where Slack sends button presses. */
+export const slackActionsUrl = () => `${location.origin}/v1/slack/actions`;
+
+/** The Slack app to paste into "Create an app" > "From a manifest" (YAML, Slack's default there). */
+export function slackManifest(actionsUrl: string): string {
+	return `display_information:
+  name: Sidefleet
+  description: Approve or deny the commands your coding agents ask to run.
+features:
+  bot_user:
+    display_name: Sidefleet
+    always_online: false
+oauth_config:
+  scopes:
+    bot:
+      - incoming-webhook
+settings:
+  incoming_webhooks:
+    incoming_webhooks_enabled: true
+  interactivity:
+    is_enabled: true
+    request_url: ${JSON.stringify(actionsUrl)}
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false`;
+}
+
+/** The words of the Slack setup, shared with the Mac app. */
+export const SLACK = {
+	title: 'Approve from Slack',
+	intro: 'When a task asks to run a command, it shows up in a Slack channel with Approve and Deny buttons.',
+	step1: 'Create a Slack app',
+	step1Link: 'Open Slack’s app page',
+	step1Hint: 'choose From an app manifest, pick your workspace and paste this:',
+	step2: 'Install it and pick the channel',
+	step2Hint:
+		'Install the app to your workspace and pick the channel for approvals. Then copy the webhook URL from Incoming Webhooks and the signing secret from Basic Information.',
+	step3: 'Send a test',
+	warning: 'Anyone in that channel can approve or deny as you. Use a channel only approvers are in.',
+	notHosted: 'Slack has to reach this control plane from the internet to deliver button presses.',
+	scopeNote:
+		'Slack gets “Run tasks and approve commands” access, since approving needs it. It never starts tasks: it only hears about approvals.',
+	listed: 'Approvals in Slack',
+	tested: 'Sent. Check the channel for the message.'
+};

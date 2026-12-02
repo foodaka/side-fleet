@@ -183,16 +183,23 @@ public final class ChatAppsStore {
     public var current: ApiToken? { live.first { $0.id == fresh?.id } }
     public var connected: Bool { current?.lastUsedAt != nil }
     public var showSetup: Bool { adding || fresh != nil || (tokens != nil && live.isEmpty) }
-    /// Waiting for the app's first call: worth asking again every few seconds.
-    public var waiting: Bool { fresh != nil && !connected }
+    /// Waiting for the app's first call: worth asking again every few seconds. Slack never calls with it.
+    public var waiting: Bool { fresh != nil && !connected && app != .slack }
 
     public func load() async {
         tokens = (try? await fleet.api.apiTokens()) ?? []
     }
 
     public func pick(_ id: ChatAppID) {
+        let was = app
         app = id
         how = ChatApps.app(id).canSelfSetup ? .ask : .yourself
+        // Approving from Slack needs it; Slack never starts tasks.
+        if id == .slack {
+            scope = "full"
+        } else if was == .slack {
+            scope = "tasks"
+        }
     }
 
     public func reset() {
@@ -207,7 +214,7 @@ public final class ChatAppsStore {
         busy = true
         defer { busy = false }
         do {
-            fresh = try await fleet.api.createApiToken(name: ChatApps.tokenName(app), scope: scope)
+            fresh = try await fleet.api.createApiToken(name: ChatApps.tokenName(app), scope: app == .slack ? "full" : scope)
             await load()
         } catch {
             fleet.toasts.error("Could not connect", error)
@@ -240,6 +247,8 @@ public final class ChatUpdatesModel {
     public var platform = "telegram"
     public var allTasks = false
     public private(set) var secret = ""
+    /// Slack: the app's signing secret, typed in; never shown back.
+    public var signing = ""
     public var how: ChatAppsStore.How = .ask
     public private(set) var busy = false
     public private(set) var test: (ok: Bool, text: String)?
@@ -268,8 +277,26 @@ public final class ChatUpdatesModel {
     public func edit(on: ChatUpdates?) {
         address = on.map { ChatApps.updatesAddress(app, url: $0.url) } ?? ""
         allTasks = on?.allTasks ?? false
+        signing = ""
         test = nil
         stage = .form
+    }
+
+    /// Slack: save the webhook and signing secret, then send a test to the channel.
+    public func saveSlack() async {
+        busy = true
+        do {
+            let url = address.trimmingCharacters(in: .whitespacesAndNewlines)
+            let secret = signing.trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = try await fleet.api.setChatUpdates(token: tokenID, kind: "slack", url: url, allTasks: true, secret: secret)
+            signing = ""
+        } catch {
+            test = (false, error.localizedDescription)
+            busy = false
+            return
+        }
+        busy = false
+        await sendTest()
     }
 
     public func save() async {
@@ -291,7 +318,7 @@ public final class ChatUpdatesModel {
         defer { busy = false }
         do {
             try await fleet.api.testChatUpdates(token: tokenID)
-            test = (true, app == .other ? "Sent: your app got it." : "Sent. \(capitalName) should message you in a moment.")
+            test = (true, app == .other ? "Sent: your app got it." : app == .slack ? ChatApps.Slack.tested : "Sent. \(capitalName) should message you in a moment.")
         } catch {
             test = (false, error.localizedDescription)
         }

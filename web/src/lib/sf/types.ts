@@ -463,7 +463,7 @@ export interface ApiToken {
 }
 
 export interface ChatUpdates {
-	kind: 'hermes' | 'openclaw' | 'webhook';
+	kind: 'hermes' | 'openclaw' | 'webhook' | 'slack';
 	url: string;
 	/** Every task, not only the ones this app started or replied to. */
 	all_tasks: boolean;

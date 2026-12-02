@@ -4,6 +4,8 @@
 	// about it, so you can answer right there. Off: an offer to set it up. Setting
 	// up: where the app listens, then what to add on its side, then a test. On:
 	// how the last update went, with Send a test, Change and Turn off.
+	// Slack has its own form: make a Slack app from a manifest, paste its webhook URL
+	// and signing secret, send a test. It hears approval requests only.
 	import { Button } from '#lib/components/ui/button';
 	import { Input } from '#lib/components/ui/input';
 	import Check from '@lucide/svelte/icons/check';
@@ -16,6 +18,10 @@
 	import {
 		CHAT_APPS,
 		PLATFORMS,
+		SLACK,
+		SLACK_NEW_APP,
+		slackActionsUrl,
+		slackManifest,
 		updatesAddress,
 		updatesKind,
 		updatesMessage,
@@ -46,6 +52,8 @@
 	let platform = $state('telegram');
 	let allTasks = $state(false);
 	let secret = $state('');
+	/** Slack: the app's signing secret, typed in; never shown back. */
+	let signing = $state('');
 	let how = $state<'ask' | 'self'>('ask');
 	let busy = $state(false);
 	let test = $state<{ ok: boolean; text: string } | null>(null);
@@ -53,8 +61,27 @@
 	function edit() {
 		address = on ? updatesAddress(app, on.url) : '';
 		allTasks = on?.all_tasks ?? false;
+		signing = '';
 		test = null;
 		stage = 'form';
+	}
+
+	/** Slack: save the webhook and signing secret, then send a test to the channel. */
+	async function saveSlack(e: SubmitEvent) {
+		e.preventDefault();
+		busy = true;
+		try {
+			await api(`/v1/api-tokens/${token.id}/updates`, {
+				method: 'PUT',
+				body: JSON.stringify({ kind: 'slack', url: address.trim(), secret: signing.trim(), all_tasks: true })
+			});
+			signing = '';
+		} catch (err) {
+			test = { ok: false, text: (err as Error).message };
+			busy = false;
+			return;
+		}
+		await sendTest();
 	}
 
 	async function save(e: SubmitEvent) {
@@ -81,7 +108,7 @@
 		test = null;
 		try {
 			await api(`/v1/api-tokens/${token.id}/updates/test`, { method: 'POST' });
-			test = { ok: true, text: app === 'other' ? 'Sent: your app got it.' : `Sent. ${Name} should message you in a moment.` };
+			test = { ok: true, text: app === 'other' ? 'Sent: your app got it.' : app === 'slack' ? SLACK.tested : `Sent. ${Name} should message you in a moment.` };
 		} catch (err) {
 			test = { ok: false, text: (err as Error).message };
 		} finally {
@@ -91,7 +118,11 @@
 	}
 
 	async function turnOff() {
-		if (!confirm(`Stop updates in chat? ${Name} won't hear about tasks from Sidefleet any more. It can still run and check them.`)) return;
+		const ask =
+			app === 'slack'
+				? 'Stop approvals in Slack? Requests stop going to the channel, and the buttons already there stop working.'
+				: `Stop updates in chat? ${Name} won't hear about tasks from Sidefleet any more. It can still run and check them.`;
+		if (!confirm(ask)) return;
 		try {
 			await api(`/v1/api-tokens/${token.id}/updates`, { method: 'DELETE' });
 			stage = 'idle';
@@ -105,7 +136,65 @@
 	const local = $derived(!fleet.methods?.hosted);
 </script>
 
-{#if stage === 'idle'}
+{#if app === 'slack'}
+	{#if stage === 'idle'}
+		{#if on}
+			<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+				{#if on.last_error}
+					<span class="text-err-ink">Slack: the last message didn't arrive. {on.last_error}</span>
+				{:else}
+					<span class="flex items-center gap-1 text-muted-foreground"><Check class="size-3.5 text-ok-ink" />Approvals go to Slack{on.last_at ? `, last sent ${rel(on.last_at, fleet.now)}` : ''}</span>
+				{/if}
+				<button type="button" class="text-muted-foreground hover:text-foreground disabled:opacity-50" disabled={busy} onclick={sendTest}>Send a test</button>
+				<button type="button" class="text-muted-foreground hover:text-foreground" onclick={edit}>Change</button>
+				<button type="button" class="text-muted-foreground hover:text-foreground" onclick={turnOff}>Turn off</button>
+				{#if test}<span class={test.ok ? 'text-ok-ink' : 'text-err-ink'}>{test.text}</span>{/if}
+			</div>
+		{:else}
+			<button type="button" class="w-fit text-xs text-muted-foreground hover:text-foreground" onclick={edit}>Set up approvals in Slack →</button>
+		{/if}
+	{:else}
+		<form class="flex flex-col gap-4 rounded-xl border bg-card p-4" onsubmit={saveSlack}>
+			<div>
+				<p class="text-[13px] font-medium">{SLACK.title}</p>
+				<p class="text-xs text-muted-foreground">{SLACK.intro}</p>
+			</div>
+			<div class="flex min-w-0 flex-col gap-2">
+				<p class="text-[13px] font-medium">1. {SLACK.step1}</p>
+				<p class="text-[13px] text-muted-foreground">
+					<a href={SLACK_NEW_APP} target="_blank" rel="noreferrer" class="text-foreground underline underline-offset-2">{SLACK.step1Link}</a>, {SLACK.step1Hint}
+				</p>
+				<Command shown={slackManifest(slackActionsUrl())} label="Copy manifest" />
+			</div>
+			<div class="flex min-w-0 flex-col gap-2">
+				<p class="text-[13px] font-medium">2. {SLACK.step2}</p>
+				<p class="text-[13px] text-muted-foreground">{SLACK.step2Hint}</p>
+				<label class="flex flex-col gap-1.5">
+					<span class="text-[13px]">Webhook URL</span>
+					<Input bind:value={address} required placeholder={updatesPlaceholder.slack} class="h-9 text-[13px]" inputmode="url" autocomplete="off" />
+				</label>
+				<label class="flex flex-col gap-1.5">
+					<span class="text-[13px]">Signing secret</span>
+					<Input bind:value={signing} type="password" required class="h-9 text-[13px]" autocomplete="off" />
+				</label>
+				<p class="text-xs font-medium text-foreground">{SLACK.warning}</p>
+				{#if local}<p class="text-xs text-muted-foreground">{SLACK.notHosted}</p>{/if}
+			</div>
+			<div class="flex min-w-0 flex-col gap-2">
+				<p class="text-[13px] font-medium">3. {SLACK.step3}</p>
+				<div class="flex flex-wrap items-center gap-3">
+					<Button type="submit" class="h-8 rounded-full text-[13px]" disabled={busy || !address.trim() || !signing.trim()}>
+						{#if busy}<LoaderCircle class="size-4 animate-spin" />{/if}Save and send a test
+					</Button>
+					{#if !open}
+						<button type="button" class="text-xs text-muted-foreground hover:text-foreground" onclick={() => (stage = 'idle')}>{test?.ok ? 'Done' : 'Cancel'}</button>
+					{/if}
+				</div>
+				{#if test}<p class="text-[13px] {test.ok ? 'text-ok-ink' : 'text-err-ink'}">{test.text}</p>{/if}
+			</div>
+		</form>
+	{/if}
+{:else if stage === 'idle'}
 	{#if on}
 		<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
 			{#if on.last_error}

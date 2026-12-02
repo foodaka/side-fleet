@@ -4,7 +4,8 @@
 	// card: pick the app, pick what it may do, add the setup it gets; then the page
 	// waits until the app first calls in, and offers updates in chat (the app
 	// messages you when a task finishes or needs an OK). Each connection is a
-	// personal API token.
+	// personal API token. Slack skips the assistant setup: its connection may approve,
+	// and step 3 is making the Slack app and pasting its webhook and signing secret.
 	import { onDestroy, untrack } from 'svelte';
 	import { Button } from '#lib/components/ui/button';
 	import Check from '@lucide/svelte/icons/check';
@@ -15,7 +16,7 @@
 	import { rel } from '#lib/sf/format';
 	import Command from '#lib/sf/ui/Command.svelte';
 	import ChatUpdates from '#lib/sf/ui/ChatUpdates.svelte';
-	import { ACCESS, CHAT_APPS, EXAMPLES, accessOf, appOf, hasUpdates, setupMessage, setupSnippet, setupSteps, type ChatAppId } from '#lib/sf/chat';
+	import { ACCESS, CHAT_APPS, EXAMPLES, SLACK, accessOf, appOf, hasUpdates, setupMessage, setupSnippet, setupSteps, type ChatAppId } from '#lib/sf/chat';
 	import type { ApiScope, ApiToken } from '#lib/sf/types';
 
 	let tokens = $state<ApiToken[] | null>(null);
@@ -63,8 +64,12 @@
 	});
 
 	function pick(id: ChatAppId) {
+		const was = app;
 		app = id;
 		how = CHAT_APPS.find((a) => a.id === id)?.canSelfSetup ? 'ask' : 'self';
+		// Approving from Slack needs it; Slack never starts tasks.
+		if (id === 'slack') scope = 'full';
+		else if (was === 'slack') scope = 'tasks';
 	}
 
 	function reset() {
@@ -80,11 +85,12 @@
 		busy = true;
 		try {
 			const name = chosen.id === 'other' ? 'Other app' : chosen.name;
-			fresh = await api<ApiToken>('/v1/api-tokens', { method: 'POST', body: JSON.stringify({ name, scope }) });
+			const slack = chosen.id === 'slack';
+			fresh = await api<ApiToken>('/v1/api-tokens', { method: 'POST', body: JSON.stringify({ name, scope: slack ? 'full' : scope }) });
 			await load();
-			// Wait for the app's first call.
+			// Wait for the app's first call. Slack never calls with the token.
 			clearInterval(poll);
-			poll = setInterval(load, 3000);
+			if (!slack) poll = setInterval(load, 3000);
 		} catch (err) {
 			toast.error('Could not connect', { description: (err as Error).message });
 		} finally {
@@ -137,11 +143,13 @@
 						<li class="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-[13px]">
 							<div class="min-w-0 flex-1">
 								<p class="truncate font-medium">{t.name}</p>
-								<p class="text-xs text-muted-foreground">{accessOf(t.scope).short}</p>
+								<p class="text-xs text-muted-foreground">{appOf(t.name) === 'slack' ? SLACK.listed : accessOf(t.scope).short}</p>
 							</div>
-							<span class="text-xs text-muted-foreground">
-								{#if t.last_used_at}Last active {rel(t.last_used_at, fleet.now)}{:else}Not connected yet{/if}
-							</span>
+							{#if appOf(t.name) !== 'slack'}
+								<span class="text-xs text-muted-foreground">
+									{#if t.last_used_at}Last active {rel(t.last_used_at, fleet.now)}{:else}Not connected yet{/if}
+								</span>
+							{/if}
 							<button type="button" class="text-xs text-err-ink hover:underline" onclick={() => disconnect(t)}>Disconnect</button>
 							{#if hasUpdates(appOf(t.name))}
 								<div class="basis-full pt-1"><ChatUpdates token={t} app={appOf(t.name)} onchange={load} /></div>
@@ -180,7 +188,14 @@
 				<div class="flex flex-col gap-3 {app ? '' : 'opacity-50'}">
 					<p class="flex items-center gap-3 text-[14px] font-medium"><span class={step(!!app)}>2</span>What can it do?</p>
 					<div class="flex min-w-0 flex-col gap-3 sm:pl-9">
-						{#if app}
+						{#if app === 'slack'}
+							<p class="text-[13px] text-muted-foreground">{SLACK.scopeNote}</p>
+							{#if !fresh}
+								<Button class="h-9 w-fit rounded-full text-[13px]" disabled={busy} onclick={connect}>
+									{#if busy}<LoaderCircle class="size-4 animate-spin" />{/if}Connect Slack
+								</Button>
+							{/if}
+						{:else if app}
 							<div class="flex flex-col gap-2" role="radiogroup" aria-label="What it can do">
 								{#each ACCESS as a (a.scope)}
 									<button type="button" role="radio" aria-checked={scope === a.scope} disabled={!!fresh} class="{tile(scope === a.scope)} disabled:opacity-60" onclick={() => (scope = a.scope)}>
@@ -201,6 +216,22 @@
 					</div>
 				</div>
 
+				<!-- 3. Slack: make the Slack app and pick the channel -->
+				{#if app === 'slack'}
+					<div class="flex flex-col gap-3 {fresh ? '' : 'opacity-50'}">
+						<p class="flex items-center gap-3 text-[14px] font-medium"><span class={step(!!fresh)}>3</span>Connect it to a channel</p>
+						<div class="flex min-w-0 flex-col gap-3 sm:pl-9">
+							{#if fresh && current}
+								<ChatUpdates token={current} app="slack" onchange={load} open />
+								<button type="button" class="w-fit text-xs text-muted-foreground hover:text-foreground" onclick={reset}>
+									{current.updates ? 'Done' : 'Finish later'}
+								</button>
+							{:else}
+								<p class="text-[13px] text-muted-foreground">Then make a Slack app in your workspace and pick the channel approval requests go to.</p>
+							{/if}
+						</div>
+					</div>
+				{:else}
 				<!-- 3. Add it to the app -->
 				<div class="flex flex-col gap-3 {fresh ? '' : 'opacity-50'}">
 					<p class="flex items-center gap-3 text-[14px] font-medium"><span class={step(!!fresh)}>3</span>Add Sidefleet to {chosen && chosen.id !== 'other' ? chosen.name : 'your app'}</p>
@@ -253,8 +284,10 @@
 					</div>
 				</div>
 
+				{/if}
+
 				<!-- 4. Updates in chat (not for Claude Code: it has no chat to message) -->
-				{#if chosen && hasUpdates(chosen.id) && current}
+				{#if chosen && chosen.id !== 'slack' && hasUpdates(chosen.id) && current}
 					<div class="flex flex-col gap-3 {connected ? '' : 'opacity-50'}">
 						<p class="flex items-center gap-3 text-[14px] font-medium">
 							<span class={step(connected)}>4</span>Let {chosen.id === 'other' ? 'it' : chosen.name} message you

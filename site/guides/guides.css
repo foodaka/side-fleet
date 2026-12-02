@@ -1,0 +1,64 @@
+/*
+ * Guides: long-form how-to pages under /guides. Loaded after /styles.css, which provides the
+ * tokens, nav, cells, buttons, closing section and footer; this file only adds the article.
+ */
+.g-main { padding-top: 32px; }
+
+.guide { padding: 64px 64px 72px; }
+.guide > * { max-width: 700px; margin-inline: auto; }
+.guide > * + * { margin-top: 18px; }
+.crumbs { font-size: 13.5px; color: var(--muted); }
+.crumbs a { text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.crumbs a:hover { color: var(--ink); text-decoration-color: currentColor; }
+.guide h1 { font-size: clamp(36px, 4.4vw, 52px); line-height: 1.04; letter-spacing: -0.045em; }
+.guide > .crumbs + h1 { margin-top: 14px; }
+.guide .lede { margin-top: 22px; font-size: 18.5px; }
+.guide > h2 { margin-top: 56px; font-size: clamp(24px, 2.4vw, 30px); line-height: 1.15; letter-spacing: -0.03em; }
+.guide > h2 + * { margin-top: 16px; }
+.guide p, .guide li { font-size: 16.5px; line-height: 1.7; color: var(--ink-2); }
+.guide b { font-weight: 600; color: var(--ink); }
+.guide p a, .guide li a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.guide p a:hover, .guide li a:hover { text-decoration-color: currentColor; }
+.guide ol, .guide ul { margin-bottom: 0; padding-left: 1.4em; }
+.guide li + li { margin-top: 12px; }
+.guide li::marker { color: var(--muted); }
+.guide li > pre { margin-top: 10px; margin-bottom: 10px; }
+
+/* Commands: dark in both themes, like the homepage's install lines. Select to copy. */
+.guide pre {
+	margin-bottom: 0; padding: 14px 18px; overflow-x: auto;
+	background: #161615; color: #e7e6e1; border: 1px solid var(--line-2); border-radius: 12px;
+	font-size: 13.5px; line-height: 1.6;
+}
+.guide pre code { font-size: inherit; background: none; padding: 0; border-radius: 0; color: inherit; }
+
+/* What doesn't work yet */
+.guide .limits { padding: 20px 24px 22px; background: var(--tint); border: 1px solid var(--line); border-radius: 14px; }
+.guide .limits h2 { font-size: 18px; letter-spacing: -0.02em; }
+.guide .limits ul { margin-top: 12px; }
+.guide .limits li { font-size: 15.5px; }
+
+/* Lists of guides: the index, and "More guides" at the end of each one */
+.g-more { padding: 48px 64px 56px; }
+.g-more h2 { font-size: clamp(24px, 2.4vw, 30px); letter-spacing: -0.03em; }
+.g-cards { list-style: none; margin: 24px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.g-cards.stack { grid-template-columns: minmax(0, 1fr); }
+.g-cards a { display: flex; flex-direction: column; gap: 6px; height: 100%; padding: 20px 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--ground); transition: border-color 0.15s, background 0.15s; }
+.g-cards a:hover { border-color: var(--line-2); background: var(--tint); }
+.g-cards b { font-size: 16.5px; font-weight: 500; letter-spacing: -0.01em; color: var(--ink); }
+.g-cards span { font-size: 14.5px; line-height: 1.55; color: var(--muted); }
+.guide .g-cards { margin: 32px auto 0; padding-left: 0; }
+.guide .g-cards li + li { margin-top: 0; }
+.guide .g-cards a { text-decoration: none; }
+
+@media (max-width: 1000px) {
+	.g-main { padding-top: 16px; }
+	.guide { padding: 40px 24px 48px; }
+	.g-more { padding: 40px 24px 44px; }
+	.g-cards { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 520px) {
+	.guide p, .guide li { font-size: 16px; }
+	.guide .lede { font-size: 17px; }
+	.guide pre { font-size: 12.5px; padding: 12px 14px; }
+}

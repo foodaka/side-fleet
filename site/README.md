@@ -55,7 +55,8 @@ files directly, or run `vercel dev` from `site/`.
 `security.html` and `changelog.html` are plain pages served at `/security` and `/changelog`
 (`cleanUrls`). They copy the head, the SVG symbols, the nav and the footer from `index.html`
 with links pointing at `/#…`, and load only `styles.css` and the analytics lines, so nothing on
-them may use the `reveal` class. A change to the nav or footer goes into all three. Keep
+them may use the `reveal` class. A change to the nav or footer goes into every page: these two, `index.html`, `guardrails.html`,
+`mark.html` and the blog. Keep
 `/security` in step with `HOSTED.md` and the code: it claims nothing else. To add a release to
 the changelog, copy the top `<section class="doc-sec">` in `changelog.html`, change the tag, id,
 date and `datetime`, and write three to six bullets of changes people can see, each ending with

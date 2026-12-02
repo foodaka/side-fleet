@@ -2301,6 +2301,20 @@ pub async fn worker_owns_token(pool: &PgPool, org: Uuid, id: &str, token_hash: &
     Ok(row.is_some())
 }
 
+/// The orgs among `orgs` where machine `id` is registered with this token, in the order given.
+/// Ids are only unique per org: another member can hold the same id in an org this token also
+/// serves, and that org's row is theirs, not this machine's.
+pub async fn machine_orgs(pool: &PgPool, orgs: &[Uuid], id: &str, token_hash: &str) -> sqlx::Result<Vec<Uuid>> {
+    let rows = sqlx::query("SELECT org_id FROM workers WHERE id = $1 AND token_hash = $2 AND org_id = ANY($3)")
+        .bind(id)
+        .bind(token_hash)
+        .bind(orgs)
+        .fetch_all(pool)
+        .await?;
+    let bound: Vec<Uuid> = rows.iter().map(|r| r.get("org_id")).collect();
+    Ok(orgs.iter().copied().filter(|o| bound.contains(o)).collect())
+}
+
 pub async fn worker_exists(pool: &PgPool, org: Uuid, id: &str) -> sqlx::Result<bool> {
     let row = sqlx::query("SELECT 1 AS ok FROM workers WHERE id = $1 AND org_id = $2").bind(id).bind(org).fetch_optional(pool).await?;
     Ok(row.is_some())

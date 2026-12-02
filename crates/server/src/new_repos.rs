@@ -193,9 +193,10 @@ pub async fn take(pool: &PgPool, orgs: &[Uuid], worker: &str) -> sqlx::Result<Ve
 /// The machine made the project, or couldn't. A made one joins the machine's repo list now,
 /// not at its next heartbeat, and the org's chosen repos when it has chosen some.
 async fn done(State(state): State<AppState>, Extension(auth): Extension<WorkerAuth>, Path(id): Path<Uuid>, Json(req): Json<NewRepoDone>) -> Result<StatusCode, ApiError> {
-    if !crate::db::worker_owns_token(&state.pool, auth.org, &req.worker_id, &auth.token_hash).await? {
+    // Only the orgs where it is this machine: a teammate can hold the same id in another.
+    let Some(auth) = auth.for_machine(&state.pool, &req.worker_id).await? else {
         return Err(ApiError(StatusCode::NOT_FOUND, "worker not registered".into()));
-    }
+    };
     let mut tx = state.pool.begin().await?;
     let Some(row) = sqlx::query("SELECT org_id FROM new_repos WHERE id = $1 AND worker_id = $2 AND org_id = ANY($3) AND status IN ('pending', 'running') FOR UPDATE")
         .bind(id)

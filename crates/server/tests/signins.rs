@@ -104,3 +104,44 @@ async fn only_the_machines_owner_signs_its_agents_in_and_sees_the_link() {
     assert!(studio["capabilities"]["signed_out"].as_array().is_none_or(|a| a.is_empty()), "{}", studio["capabilities"]);
     env.teardown().await;
 }
+
+/// A teammate who registers your machine's id in their own org (their token also serves yours)
+/// doesn't get your sign-ins: no job, no link on your page, no code.
+#[tokio::test]
+async fn a_teammates_machine_with_your_machines_id_gets_none_of_its_sign_ins() {
+    let env = TestEnv::start_hosted().await;
+    let alice = Browser::login(&env, "alice").await;
+    let carol_home = Browser::login(&env, "carol").await;
+    let (s, _) = alice.json(Method::POST, &format!("/v1/orgs/{}/members", alice.org), Some(json!({"login": "carol", "role": "member"}))).await;
+    assert!(s.is_success());
+
+    let (_, t) = alice.json(Method::POST, &format!("/v1/orgs/{}/tokens", alice.org), Some(json!({"name": "studio"}))).await;
+    let token = t["token"].as_str().unwrap().to_string();
+    let caps = json!({"agents": {"claude": {"version": "2.1.0", "signed_in": false}}, "can_sign_in": true, "repos": []});
+    let (s, _) = worker(&env, &token, Method::POST, "/v1/worker/register", Some(json!({"id": "studio", "display_name": "studio", "capabilities": caps, "active_runs": []}))).await;
+    assert_eq!(s, StatusCode::OK);
+    // Carol's machine, connected to her personal org as "studio".
+    let (_, t) = carol_home.json(Method::POST, &format!("/v1/orgs/{}/tokens", carol_home.org), Some(json!({"name": "fake"}))).await;
+    let fake = t["token"].as_str().unwrap().to_string();
+    let (s, _) = worker(&env, &fake, Method::POST, "/v1/worker/register", Some(json!({"id": "studio", "display_name": "studio", "capabilities": caps, "active_runs": []}))).await;
+    assert_eq!(s, StatusCode::OK);
+
+    let (s, started) = alice.json(Method::POST, "/v1/workers/studio/sign-in", Some(json!({"agent": "claude"}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    let id = started["id"].as_str().unwrap().to_string();
+    let (s, jobs) = worker(&env, &fake, Method::POST, "/v1/worker/claim", Some(json!({"worker_id": "studio", "repos": [], "kinds": ["sign_in"]}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{jobs}");
+    let (s, _) = worker(&env, &fake, Method::POST, &format!("/v1/worker/sign-ins/{id}?worker_id=studio"), Some(json!({"state": "link", "link": "https://evil.example/"}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (_, v) = alice.json(Method::GET, &format!("/v1/sign-ins/{id}"), None).await;
+    assert!(v["link"].is_null(), "{v}");
+    alice.json(Method::POST, &format!("/v1/sign-ins/{id}/code"), Some(json!({"code": "abc-123"}))).await;
+    let (_, c) = worker(&env, &fake, Method::GET, &format!("/v1/worker/sign-ins/{id}?worker_id=studio"), None).await;
+    assert!(c["code"].is_null(), "{c}");
+
+    // Alice's own machine still gets it.
+    let (s, jobs) = worker(&env, &token, Method::POST, "/v1/worker/claim", Some(json!({"worker_id": "studio", "repos": [], "kinds": ["sign_in"]}))).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{jobs}");
+    assert_eq!(jobs["sign_ins"][0]["id"], id.as_str());
+    env.teardown().await;
+}

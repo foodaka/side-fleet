@@ -1475,6 +1475,7 @@ async fn register_worker(
         return Err(ApiError(StatusCode::CONFLICT, format!("a teammate's machine is already registered as {}; pick another machine id (--id)", req.id)));
     };
     let serves = db::sync_worker(&state.pool, auth.org, &auth.orgs, &req.id, &auth.token_hash, true).await?;
+    let auth = as_machine(&state, &auth, &req.id).await?;
     tracing::info!(worker = %w.id, org = %auth.org, also_in = serves, repos = w.capabilities.repos.len(), "worker registered");
     // Its agents join the inventory of each org it serves.
     crate::control::agents::discover_machine(&state.pool, &auth.orgs, &req.id, &req.capabilities).await?;
@@ -1512,6 +1513,7 @@ async fn heartbeat(
         }
         // Its owner's other orgs see it too (and pick it up in an org they've just joined).
         db::sync_worker(&state.pool, auth.org, &auth.orgs, &req.id, &auth.token_hash, false).await?;
+        let auth = as_machine(&state, &auth, &req.id).await?;
         for org in &auth.orgs {
             for ev in db::reconcile_worker_runs(&state.pool, *org, &req.id, &req.active_runs).await? {
                 tracing::warn!(run_id = %ev.run_id, worker = %req.id, "run no longer executing on its worker; marked finished");
@@ -1554,9 +1556,7 @@ async fn claim_run(
     Extension(auth): Extension<WorkerAuth>,
     Json(req): Json<ClaimRequest>,
 ) -> Result<Response, ApiError> {
-    if !db::worker_owns_token(&state.pool, auth.org, &req.worker_id, &auth.token_hash).await? {
-        return Err(ApiError(StatusCode::NOT_FOUND, "worker not registered".into()));
-    }
+    let auth = as_machine(&state, &auth, &req.worker_id).await?;
     // Workers that make new projects take them here too: at once, when they are waiting for work.
     let takes_new_repos = req.kinds.iter().any(|k| k == NEW_REPO_KIND);
     // And sign-ins the page asked for.
@@ -1635,9 +1635,7 @@ async fn report_prs(
     Extension(auth): Extension<WorkerAuth>,
     Json(req): Json<sidefleet_core::PrReports>,
 ) -> Result<StatusCode, ApiError> {
-    if !db::worker_owns_token(&state.pool, auth.org, &req.worker_id, &auth.token_hash).await? {
-        return Err(ApiError(StatusCode::NOT_FOUND, "worker not registered".into()));
-    }
+    let auth = as_machine(&state, &auth, &req.worker_id).await?;
     if req.prs.len() > 100 || req.prs.iter().any(|r| !matches!(r.pr.state.as_str(), "open" | "merged" | "closed") || !r.pr.url.starts_with("https://")) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "bad pull request report".into()));
     }
@@ -1655,9 +1653,7 @@ async fn report_authored_prs(
     Extension(auth): Extension<WorkerAuth>,
     Json(req): Json<sidefleet_core::AuthoredPrsReport>,
 ) -> Result<StatusCode, ApiError> {
-    if !db::worker_owns_token(&state.pool, auth.org, &req.worker_id, &auth.token_hash).await? {
-        return Err(ApiError(StatusCode::NOT_FOUND, "worker not registered".into()));
-    }
+    let auth = as_machine(&state, &auth, &req.worker_id).await?;
     let cut = |s: String, n: usize| s.chars().take(n).collect::<String>();
     let prs: Vec<_> = req
         .prs
@@ -1698,12 +1694,14 @@ async fn run_org(state: &AppState, auth: &WorkerAuth, id: Uuid) -> Result<Uuid, 
 
 /// A worker acting on a run names itself; its token must be the one that machine registered with,
 /// or another member's token could write to, finish or ask approvals in someone else's runs.
-async fn worker_is(state: &AppState, auth: &WorkerAuth, worker_id: &str) -> Result<(), ApiError> {
-    if db::worker_owns_token(&state.pool, auth.org, worker_id, &auth.token_hash).await? {
-        Ok(())
-    } else {
-        Err(ApiError(StatusCode::FORBIDDEN, "this token doesn't belong to that machine".into()))
-    }
+/// Returns the token acting as that machine: only the orgs where it is that machine's.
+async fn worker_is(state: &AppState, auth: &WorkerAuth, worker_id: &str) -> Result<WorkerAuth, ApiError> {
+    auth.for_machine(&state.pool, worker_id).await?.ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "this token doesn't belong to that machine".into()))
+}
+
+/// The token acting as machine `id`, or 404 when no machine is registered as `id` with it.
+async fn as_machine(state: &AppState, auth: &WorkerAuth, id: &str) -> Result<WorkerAuth, ApiError> {
+    auth.for_machine(&state.pool, id).await?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "worker not registered".into()))
 }
 
 async fn post_events(
@@ -1716,7 +1714,7 @@ async fn post_events(
     if req.events.len() > 1000 {
         return Err(ApiError(StatusCode::BAD_REQUEST, "too many events in one batch".into()));
     }
-    worker_is(&state, &auth, &q.worker_id).await?;
+    let auth = worker_is(&state, &auth, &q.worker_id).await?;
     let org = run_org(&state, &auth, id).await?;
     match db::append_events(&state.pool, org, id, &q.worker_id, &req.events).await? {
         AppendOutcome::Appended(stored, run) => {
@@ -1750,8 +1748,8 @@ async fn post_live_text(
     if !state.events.watched(id) {
         return Ok(StatusCode::NO_CONTENT);
     }
+    let auth = worker_is(&state, &auth, &q.worker_id).await?;
     let run = db::get_run(&state.pool, run_org(&state, &auth, id).await?, id).await?.ok_or_else(not_found)?;
-    worker_is(&state, &auth, &q.worker_id).await?;
     if run.worker_id.as_deref() != Some(q.worker_id.as_str()) {
         return Err(ApiError(StatusCode::FORBIDDEN, "run belongs to another worker".into()));
     }
@@ -1786,7 +1784,7 @@ async fn request_approval(
     if req.tool_name.trim().is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "tool_name must not be empty".into()));
     }
-    worker_is(&state, &auth, &q.worker_id).await?;
+    let auth = worker_is(&state, &auth, &q.worker_id).await?;
     let org = run_org(&state, &auth, id).await?;
     let run = db::get_run(&state.pool, org, id).await?.ok_or_else(not_found)?;
     let agent = crate::control::agents::ensure_discovered(&state.pool, org, &q.worker_id, run.agent, &run.model).await?;
@@ -1884,7 +1882,7 @@ async fn check_policy(
     Query(q): Query<WorkerQuery>,
     Json(req): Json<crate::control::gateway::CheckRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    worker_is(&state, &auth, &q.worker_id).await?;
+    let auth = worker_is(&state, &auth, &q.worker_id).await?;
     let org = run_org(&state, &auth, id).await?;
     let run = db::get_run(&state.pool, org, id).await?.ok_or_else(not_found)?;
     if run.worker_id.as_deref() != Some(q.worker_id.as_str()) {
@@ -1920,7 +1918,7 @@ async fn finish_run(
     if !req.status.is_terminal() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "finish status must be terminal".into()));
     }
-    worker_is(&state, &auth, &q.worker_id).await?;
+    let auth = worker_is(&state, &auth, &q.worker_id).await?;
     let org = run_org(&state, &auth, id).await?;
     match db::finish_run(&state.pool, org, id, &q.worker_id, req.status, req.result, req.usage_limit.as_ref(), req.signed_out.as_deref()).await? {
         FinishOutcome::Finished(run, evs) => {

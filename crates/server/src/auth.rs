@@ -218,6 +218,17 @@ pub struct WorkerAuth {
     pub orgs: Vec<Uuid>,
 }
 
+impl WorkerAuth {
+    /// This token acting as machine `id`: `orgs` cut down to those where `id` is registered with
+    /// this token. A machine id is only unique per org, so in an org the token serves for its
+    /// owner, the same id can belong to a teammate's machine; this token must not act as it
+    /// there. `None` when the machine isn't registered with this token in its home org.
+    pub async fn for_machine(&self, pool: &sqlx::PgPool, id: &str) -> sqlx::Result<Option<WorkerAuth>> {
+        let orgs = crate::db::machine_orgs(pool, &self.orgs, id, &self.token_hash).await?;
+        Ok(orgs.contains(&self.org).then(|| WorkerAuth { token_hash: self.token_hash.clone(), org: self.org, orgs }))
+    }
+}
+
 /// Worker API: a static `SIDEFLEET_WORKER_TOKENS` entry (default org) or a live
 /// per-org token. A revoked token gets 401 on its next call.
 pub async fn require_worker(State(state): State<AppState>, mut req: Request, next: Next) -> Response {

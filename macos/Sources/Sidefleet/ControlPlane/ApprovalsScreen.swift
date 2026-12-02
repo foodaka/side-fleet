@@ -193,7 +193,7 @@ private struct PendingApprovalCard: View {
     @ViewBuilder private func choices(_ a: ControlApproval) -> some View {
         if a.canDecide {
             // The same choices as the task's thread.
-            ApprovalChoiceButtons(choices: a.choices, held: a.kind == "policy", busy: choosing, height: 30) { c in
+            ApprovalChoiceButtons(choices: a.choices(isOwner: stores.fleet.isOwner), held: a.kind == "policy", busy: choosing, height: 30) { c in
                 choosing = c
                 Task {
                     switch c {

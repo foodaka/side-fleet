@@ -358,7 +358,7 @@ struct ApprovalCard: View {
     @ViewBuilder private var choiceRow: some View {
         if onDecide != nil {
             // The same choices as the Approvals page.
-            ApprovalChoiceButtons(choices: ApprovalChoice.choices(held: item.isPolicyHold, repo: onAlways != nil, agent: onAlways != nil),
+            ApprovalChoiceButtons(choices: ApprovalChoice.choices(held: item.isPolicyHold, repo: onAlways != nil && stores.fleet.isOwner, agent: onAlways != nil),
                                   held: item.isPolicyHold, busy: choosing, choose: choose)
         } else {
             Text("Only the task's owner can answer: it runs on their machine.").font(SF.font(12.5)).foregroundStyle(SF.muted)

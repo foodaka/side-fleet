@@ -454,8 +454,11 @@ public struct ControlApproval: Sendable, Hashable, Decodable, Identifiable {
     }
 
     public var isPending: Bool { status == "pending" }
-    /// The choices its card offers, the same as the task's thread.
-    public var choices: [ApprovalChoice] { ApprovalChoice.choices(held: kind == "policy", repo: !repo.isEmpty, agent: agent != nil) }
+    /// The choices its card offers, the same as the task's thread. Only org owners add a rule
+    /// for a whole repo; the agent's owner can add one for their agent.
+    public func choices(isOwner: Bool) -> [ApprovalChoice] {
+        ApprovalChoice.choices(held: kind == "policy", repo: isOwner && !repo.isEmpty, agent: agent != nil)
+    }
     public var statusLabel: Labelled { ControlLabels.approvalStatus(status) }
     /// Where it runs, under the agent's name; nil when it would only say the name again
     /// (a discovered agent is named after its runtime and machine).

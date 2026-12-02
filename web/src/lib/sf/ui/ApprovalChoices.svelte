@@ -65,7 +65,8 @@
 	<Button size="sm" class="h-9 rounded-full px-4 max-sm:flex-1" disabled={!!busy} onclick={() => choose(true)}>
 		<Check class="size-4" />{busy === 'approve' ? 'Approving…' : 'Approve once'}
 	</Button>
-	{#if repo}
+	<!-- Only org owners add a rule for a whole repo; the agent's owner can add one for their agent. -->
+	{#if repo && fleet.isOwner}
 		<Button size="sm" variant="outline" class="h-9 rounded-full px-3.5 max-sm:flex-1" disabled={!!busy} onclick={() => always('repo')}>
 			{busy === 'repo' ? 'Allowing…' : 'Always allow in this repo'}
 		</Button>

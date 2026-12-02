@@ -263,9 +263,12 @@ fn owned_by(s: &Session, auth: &WorkerAuth, worker_id: &str) -> bool {
 
 /// The worker reads back a pasted code (once) or a cancel.
 async fn control(State(state): State<AppState>, Extension(auth): Extension<WorkerAuth>, Path(id): Path<Uuid>, Query(q): Query<WorkerQuery>) -> Response {
-    if !crate::db::worker_owns_token(&state.pool, auth.org, &q.worker_id, &auth.token_hash).await.unwrap_or(false) {
-        return err(StatusCode::FORBIDDEN, "this token doesn't belong to that machine");
-    }
+    // Only the orgs where it is this machine: a teammate can hold the same id in another.
+    let auth = match auth.for_machine(&state.pool, &q.worker_id).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return err(StatusCode::FORBIDDEN, "this token doesn't belong to that machine"),
+        Err(e) => return db_err(e),
+    };
     match state.sign_ins.with(|m| m.get_mut(&id).filter(|s| owned_by(s, &auth, &q.worker_id)).map(|s| SignInControl { code: s.code.take(), cancelled: s.cancelled || s.finished() })) {
         Some(c) => Json(c).into_response(),
         None => Json(SignInControl { code: None, cancelled: true }).into_response(),
@@ -275,9 +278,12 @@ async fn control(State(state): State<AppState>, Extension(auth): Extension<Worke
 /// The worker says how the sign-in is going. When it worked, the agent's signed-out mark
 /// goes and its queued tasks can start again.
 async fn update(State(state): State<AppState>, Extension(auth): Extension<WorkerAuth>, Path(id): Path<Uuid>, Query(q): Query<WorkerQuery>, Json(u): Json<SignInUpdate>) -> Response {
-    if !crate::db::worker_owns_token(&state.pool, auth.org, &q.worker_id, &auth.token_hash).await.unwrap_or(false) {
-        return err(StatusCode::FORBIDDEN, "this token doesn't belong to that machine");
-    }
+    // Only the orgs where it is this machine: a teammate can hold the same id in another.
+    let auth = match auth.for_machine(&state.pool, &q.worker_id).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return err(StatusCode::FORBIDDEN, "this token doesn't belong to that machine"),
+        Err(e) => return db_err(e),
+    };
     let Some(session) = state.sign_ins.with(|m| m.get(&id).filter(|s| owned_by(s, &auth, &q.worker_id)).cloned()) else {
         return err(StatusCode::NOT_FOUND, "sign-in not found");
     };

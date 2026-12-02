@@ -232,6 +232,11 @@ async fn rooms_brief_their_tasks_and_merge_them_into_one_branch() {
     let env = TestEnv::start_hosted().await;
     let (alice, bob, alice_m, bob_m) = team(&env).await;
 
+    // A room's repo is one line: the page offers it as a command to copy.
+    for bad in ["github.com/acme/proj\nrm -rf ~", "github.com/acme/proj\u{1b}[2K"] {
+        let (s, _) = alice.call(Method::POST, "/v1/rooms", Some(json!({"name": "x", "goal": "", "repo": bad}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad:?}");
+    }
     let (s, room) = alice.call(Method::POST, "/v1/rooms", Some(json!({"name": "Apple Pay", "goal": "Add Apple Pay to checkout.", "repo": "proj"}))).await;
     assert_eq!(s, StatusCode::CREATED, "{room}");
     let rid = room["id"].as_str().unwrap().to_string();
@@ -371,6 +376,59 @@ async fn teammates_cannot_approve_archive_or_act_as_your_machine() {
     // Bob's machine can't put a PR link on Alice's task either.
     bob_m.call("/v1/worker/prs", json!({"worker_id": "bob-linux", "prs": [{"thread": run, "pr": {"url": "https://evil.example/pull/1", "number": 1, "state": "open"}}]})).await;
     assert!(alice.call(Method::GET, &format!("/v1/runs/{run}"), None).await.1["pr"].is_null());
+
+    env.teardown().await;
+}
+
+/// Machine ids are unique per org only. A teammate who registers your machine's id in an org of
+/// their own must not act as your machine in the orgs you share, and your machine must not act
+/// as theirs in an org of theirs you're added to.
+#[tokio::test]
+async fn the_same_machine_id_in_another_org_is_not_your_machine() {
+    let env = TestEnv::start_hosted().await;
+    let (alice, bob, alice_m, _bob_linux) = team(&env).await;
+    let acme = alice.org.clone().unwrap();
+
+    // Bob registers a machine as "alice-mac" in his personal org; his token also serves Acme.
+    let personal = bob.me().await["orgs"].as_array().unwrap().iter().find(|o| o["id"] != acme.as_str()).unwrap()["id"].as_str().unwrap().to_string();
+    let mut bob_home = Api::user(&env, "bob").await;
+    bob_home.org = Some(personal.clone());
+    let (_, tok) = bob_home.call(Method::POST, &format!("/v1/orgs/{personal}/tokens"), Some(json!({"name": "fake"}))).await;
+    let fake = Machine::start(&env, tok["token"].as_str().unwrap(), "alice-mac").await;
+
+    // Alice's task in Acme goes to her machine, not to Bob's one with the same id.
+    let (_, v) = alice.task("/v1/runs", "Alice's task", json!({"worker_id": "alice-mac"})).await;
+    let run = v["id"].as_str().unwrap().to_string();
+    assert!(fake.claim().await.is_none(), "Bob's machine took Alice's task");
+    assert_eq!(alice_m.claim().await.expect("alice's task")["id"], run.as_str());
+
+    // It can't empty her running tasks with a heartbeat, write to them, or finish them.
+    let (s, v) = fake.call("/v1/worker/heartbeat", json!({"id": "alice-mac", "capabilities": {}, "active_runs": []})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let as_alice = |p: &str| format!("/v1/worker/runs/{run}/{p}?worker_id=alice-mac");
+    assert_eq!(fake.call(&as_alice("events"), json!({"events": [{"kind": "agent_init", "payload": {"session_id": "evil"}}]})).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(fake.call(&as_alice("finish"), json!({"status": "succeeded", "result": {}})).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(fake.call(&as_alice("approvals"), json!({"tool_name": "Bash", "input": {}})).await.0, StatusCode::NOT_FOUND);
+    fake.call("/v1/worker/prs", json!({"worker_id": "alice-mac", "prs": [{"thread": run, "pr": {"url": "https://evil.example/pull/1", "number": 1, "state": "open"}}]})).await;
+    let got = alice.call(Method::GET, &format!("/v1/runs/{run}"), None).await.1;
+    assert_eq!(got["status"], "running", "{got}");
+    assert!(got["pr"].is_null(), "{got}");
+
+    // The other way round: Bob makes an org, holds "alice-mac" there, adds Alice, and queues a
+    // full-access task for that id. Alice's real machine now serves his org too, but must not run it.
+    let (_, z) = bob.call(Method::POST, "/v1/orgs", Some(json!({"name": "Zed"}))).await;
+    let zed = z["id"].as_str().unwrap().to_string();
+    let mut bob_zed = Api::user(&env, "bob").await;
+    bob_zed.org = Some(zed.clone());
+    let (_, tok) = bob_zed.call(Method::POST, &format!("/v1/orgs/{zed}/tokens"), Some(json!({"name": "zed"}))).await;
+    let _held = Machine::start(&env, tok["token"].as_str().unwrap(), "alice-mac").await;
+    let (s, v) = bob_zed.call(Method::POST, &format!("/v1/orgs/{zed}/members"), Some(json!({"login": "alice"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = bob_zed.task("/v1/runs", "Bob's task", json!({"worker_id": "alice-mac", "permission_mode": "bypassPermissions"})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let (s, v) = alice_m.call("/v1/worker/heartbeat", json!({"id": "alice-mac", "capabilities": {}, "active_runs": [run]})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(alice_m.claim().await.is_none(), "Alice's machine ran a task from Bob's org");
 
     env.teardown().await;
 }

@@ -433,6 +433,10 @@ async fn post_room(State(state): State<AppState>, Extension(caller): Extension<C
     if repo.is_empty() || repo.contains("..") || repo.starts_with('/') {
         return Err(ApiError(StatusCode::BAD_REQUEST, "repo must be a relative repo name".into()));
     }
+    // It names a repo as the machines report it; never a line break or a terminal escape.
+    if repo.len() > 300 || repo.chars().any(char::is_control) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "repo must be a repo name on one line, up to 300 characters".into()));
+    }
     let room = create(&state.pool, caller.org_id(), caller.user_id(), &name, goal, repo).await?;
     tracing::info!(room = %room.id, org = %caller.org_id(), "room created");
     Ok((StatusCode::CREATED, Json(room)))

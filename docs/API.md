@@ -322,7 +322,7 @@ Sidefleet does not run. `suspension` is `{at, by, reason}` while suspended.
 | `POST` | `/v1/agents` `{name, description?, kind?, provider?, model?, runtime?, host?, environment?, team?, risk?, owner_id?}` | register a custom agent (`kind` defaults to `custom`, the owner to the caller). `201 {agent, key}`: the key is shown this once and only its SHA-256 is stored |
 | `GET` | `/v1/agents/:id` | `{agent, permissions, policies, incidents}`: what it may do now (one row per action category with the decision and the policy that made it), the active policies that apply to it, and its suspensions |
 | `PATCH` | `/v1/agents/:id` `{name?, description?, team?, environment?, risk?, owner_id?, owner_name?}` | by an org owner or the agent's owner. Changing the team changes which team policies apply and is audited as `permission.changed`. Only org owners give an agent to someone else: `owner_id` for a member, or `owner_name` for someone without an account here (a single-user install has no members), never both; the agent's `owner` is then `{id: null, login: <the name>}`. A new owner is audited as `agent.owner_assigned` |
-| `POST` | `/v1/agents/:id/claim` `{name?}` | become the owner of an agent nobody owns (`409` when someone does). The developer key isn't a person, so with it `name` says who is claiming (`400` without one) |
+| `POST` | `/v1/agents/:id/claim` `{name?}` | become the owner of an agent nobody owns (`409` when someone does). An agent found on a machine can only be claimed by that machine's owner or an org owner (`403`). The developer key isn't a person, so with it `name` says who is claiming (`400` without one) |
 | `POST` | `/v1/agents/:id/suspend` `{reason, revoke_credentials?, cancel_running?}` | org owners. Blocks new tasks (the agent's machine no longer claims runs for that agent kind) and every tool call at the gateway, cancels its pending approvals, revokes its agent key when `revoke_credentials` (default true), and stops its running tasks when `cancel_running` (default true) and the runtime supports it. `{agent, incident}`; `incident.not_stopped` explains when a running process could not be stopped |
 | `POST` | `/v1/agents/:id/reactivate` | org owners. Revoked keys stay revoked |
 | `POST` | `/v1/agents/:id/key` | issue a new agent key for a registered agent (org owner or its owner; not while suspended). `{key}` once |
@@ -376,7 +376,8 @@ repo). `decision` is `allow`, `require_approval` or `deny`. Each `tools` entry i
 pattern, optionally followed by `:` and comma-separated arguments: `shell.exec`, `deploy.*`,
 `git.push: main, release/*`, `database.write: DELETE, DROP`. A pattern with arguments matches
 when the action (or one of the shell command's parts) starts with one of them, word for word, or
-matches it as a glob.
+matches it as a glob. `tool: =text` matches only an action that is exactly `text` (commas and `*`
+included): what "Always allow" saves.
 
 Tool calls are turned into actions before they are checked. Claude Code's `Read`, `Glob`, `Grep`
 are `fs.read`; `Write`, `Edit`, `MultiEdit`, `NotebookEdit` are `fs.write` inside the task's
@@ -419,7 +420,7 @@ call needs a new approval.
 | `GET` | `/v1/approvals?status=pending\|resolved` | `{approvals, counts: {pending, resolved}}`, newest first. Each has the `command`, the `task_id` of the task (thread) it belongs to, and once decided `decided_by` and `how` it ended in a sentence (`Approved once`, `Approved, and allowed from now on by the rule “…”.`, `Denied: <reason>`, `Nobody answered within 15 minutes, so it was denied`) |
 | `POST` | `/v1/approvals/:id/approve` `{message?}` | approve once |
 | `POST` | `/v1/approvals/:id/reject` `{message?}` | reject; the message is what the agent is told |
-| `POST` | `/v1/approvals/:id/always` `{scope: "repo" \| "agent"}` | approve once and stop asking: adds a narrow `allow` policy for exactly this action, either for tasks in this repo or for this agent, one priority number ahead of the policy that held it. `{approval, policy}`; audited as `policy.created` |
+| `POST` | `/v1/approvals/:id/always` `{scope: "repo" \| "agent"}` | approve once and stop asking: adds a narrow `allow` policy for exactly this action (`tool: =target`), either for tasks in the task's repo or for this agent, one priority number ahead of the policy that held it. Org owners may use either scope; the agent's owner only `agent`. Only for a policy's hold, not an "Ask me" prompt. `{approval, policy}`; audited as `policy.created` |
 
 Each approval has `id`, `kind` (`policy` or `ask`), `status` (`pending`, `approved`, `denied`
 (shown as rejected), `expired`, `cancelled`), `agent`, `owner`, `runtime` (`Claude Code on

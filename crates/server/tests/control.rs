@@ -639,6 +639,11 @@ async fn the_thread_explains_holds_and_blocks_and_always_allow_adds_a_narrow_rul
     assert_eq!(again["decision"], "allow", "{again}");
     let (_, other) = api.check("w", run, "Bash", json!({"command": "psql \"$PROD_DB\" -c 'drop table runs'"})).await;
     assert_ne!(other["decision"], "allow", "only that action: {other}");
+    // Exactly that action: not with more arguments, and not with something chained onto it.
+    for longer in [format!("{cmd} -f migrations/9999-anything.sql"), format!("{cmd} -c 'drop table runs'"), format!("{cmd}; psql \"$PROD_DB\" -c 'drop table runs'"), format!("{cmd} | psql \"$PROD_DB\"")] {
+        let (_, v) = api.check("w", run, "Bash", json!({"command": longer})).await;
+        assert_ne!(v["decision"], "allow", "{longer}: {v}");
+    }
     let (s, _) = api.dev(Method::POST, &format!("/v1/approvals/{approval}/always"), Some(json!({"scope": "agent"}))).await;
     assert_eq!(s, StatusCode::CONFLICT, "already decided");
     let audit = api.ok(Method::GET, "/v1/audit?event=policy.created", None).await;
@@ -796,6 +801,69 @@ async fn members_claim_for_themselves_and_only_org_owners_assign() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["owner"]["login"], "carol");
     assert_eq!(v["owner"]["id"], carol_id.as_str());
+    env.teardown().await;
+}
+
+/// Adding a rule from a held call is changing policy. A member who owns the agent may add one
+/// for their agent, not for a whole repo; a discovered agent is claimed by its machine's owner.
+#[tokio::test]
+async fn only_owners_add_repo_rules_and_claim_agents_on_their_machines() {
+    let env = TestEnv::start_hosted().await;
+    let alice = Browser::login(&env, "alice").await;
+    let _carol = Browser::login(&env, "carol").await;
+    let (s, _) = alice.json(Method::POST, &format!("/v1/orgs/{}/members", alice.org), Some(json!({"login": "carol", "role": "member"}))).await;
+    assert!(s.is_success());
+    let mut carol = Browser::login(&env, "carol").await;
+    carol.org = alice.org.clone();
+    assert_eq!(alice.json(Method::PUT, "/v1/control/mode", Some(json!({"mode": "balanced"}))).await.0, StatusCode::OK);
+
+    // Alice's machine, running one of her tasks.
+    let (_, t) = alice.json(Method::POST, &format!("/v1/orgs/{}/tokens", alice.org), Some(json!({"name": "studio"}))).await;
+    let token = t["token"].as_str().unwrap().to_string();
+    let api = Api::new(&env);
+    let caps = json!({"agents": {"claude": {"version": "2.0.0", "signed_in": true}}, "repos": [{"name": "acme/api", "path": "/tmp/acme-api"}]});
+    let (s, _) = api.call(&token, Method::POST, "/v1/worker/register", Some(json!({"id": "studio", "display_name": "studio", "capabilities": caps, "active_runs": []}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, run) = alice.json(Method::POST, "/v1/runs", Some(json!({"task": "Split invoice lines", "model": "claude-sonnet-5-5", "repo": "acme/api"}))).await;
+    let run = run["id"].as_str().unwrap().to_string();
+    let (s, _) = api.call(&token, Method::POST, "/v1/worker/claim", Some(json!({"worker_id": "studio", "repos": ["acme/api"], "busy_repos": [], "agents": ["claude"]}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let hold = |command: &str| {
+        let body = json!({"tool_name": "Bash", "input": {"command": command}, "workdir": "/tmp/acme-api", "timeout_secs": 600});
+        let (api, token, run) = (&api, &token, &run);
+        async move {
+            let (_, v) = api.call(token, Method::POST, &format!("/v1/worker/runs/{run}/policy?worker_id=studio"), Some(body)).await;
+            assert_eq!(v["decision"], "require_approval", "{v}");
+            v["approval"]["id"].as_str().unwrap().to_string()
+        }
+    };
+
+    // Carol can't claim the agent on Alice's machine.
+    let (_, agents) = alice.json(Method::GET, "/v1/agents", None).await;
+    let agent = agents.as_array().unwrap().iter().find(|a| a["worker_id"] == "studio").unwrap()["id"].as_str().unwrap().to_string();
+    let (s, _) = carol.json(Method::POST, &format!("/v1/agents/{agent}/claim"), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, v) = alice.json(Method::POST, &format!("/v1/agents/{agent}/claim"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // Alice gives it to Carol. As its owner Carol decides its holds, and may add a rule for
+    // the agent, but not one for the whole repo.
+    let members = alice.json(Method::GET, &format!("/v1/orgs/{}/members", alice.org), None).await.1;
+    let carol_id = members.as_array().unwrap().iter().find(|m| m["login"] == "carol").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(alice.json(Method::PATCH, &format!("/v1/agents/{agent}"), Some(json!({"owner_id": carol_id}))).await.0, StatusCode::OK);
+    let first = hold("psql \"$PROD_DB\" -f migrations/0142.sql").await;
+    let (s, v) = carol.json(Method::POST, &format!("/v1/approvals/{first}/always"), Some(json!({"scope": "repo"}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    let (s, v) = carol.json(Method::POST, &format!("/v1/approvals/{first}/always"), Some(json!({"scope": "agent"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["policy"]["scope"], "agent");
+    assert_eq!(v["policy"]["tools"], json!(["shell.exec: =psql \"$PROD_DB\" -f migrations/0142.sql", "database.query: =psql \"$PROD_DB\" -f migrations/0142.sql"]), "{v}");
+
+    // An org owner may add one for the repo, which is the task's repo.
+    let second = hold("psql \"$PROD_DB\" -f migrations/0143.sql").await;
+    let (s, v) = alice.json(Method::POST, &format!("/v1/approvals/{second}/always"), Some(json!({"scope": "repo"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["policy"]["applies_to"], "acme/api");
     env.teardown().await;
 }
 

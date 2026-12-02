@@ -131,6 +131,7 @@ pub fn evaluate(rules: &[Rule], actions: &[Action]) -> Evaluation {
 /// Whether one `tools` entry matches an action. `tool[: arg, arg]`: the tool part is a
 /// glob on the action's tool; each argument matches when the target, or one part of a
 /// shell command, starts with it word for word, or matches it as a glob.
+/// `tool: =text` matches only a target that is exactly `text`: no prefix, no parts, no glob.
 pub fn pattern_matches(pattern: &str, action: &Action) -> bool {
     let (tool, args) = match pattern.split_once(':') {
         Some((t, a)) => (t.trim(), Some(a)),
@@ -140,6 +141,9 @@ pub fn pattern_matches(pattern: &str, action: &Action) -> bool {
         return false;
     }
     let Some(args) = args else { return true };
+    if let Some(exact) = args.trim_start().strip_prefix('=') {
+        return action.target.trim() == exact.trim();
+    }
     let args: Vec<String> = args.split(',').map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect();
     if args.is_empty() {
         return true;
@@ -203,12 +207,14 @@ pub fn classify(tool_name: &str, input: &Value, workdir: Option<&str>) -> Vec<Ac
         return vec![Action::new(tool_name.to_lowercase(), target)];
     }
     if READ_TOOLS.contains(&tool_name) {
-        let target = [s("file_path"), s("notebook_path"), s("path"), s("pattern")].into_iter().find(|v| !v.is_empty()).unwrap_or_default();
+        let path = [s("file_path"), s("notebook_path"), s("path")].into_iter().find(|v| !v.is_empty());
+        // Grep's pattern is a regex, not a path: leave it as it is.
+        let target = path.map(|p| normalize_path(&p)).unwrap_or_else(|| s("pattern"));
         return vec![Action::new("fs.read", target)];
     }
     if WRITE_TOOLS.contains(&tool_name) {
         let path = [s("file_path"), s("notebook_path"), s("path")].into_iter().find(|v| !v.is_empty()).unwrap_or_default();
-        return vec![write_action(&path, workdir)];
+        return vec![write_action(&normalize_path(&path), workdir)];
     }
     if tool_name == "Bash" {
         return shell_actions(&s("command"));
@@ -226,6 +232,43 @@ pub fn classify(tool_name: &str, input: &Value, workdir: Option<&str>) -> Vec<Ac
         return vec![Action::new(format!("mcp.{}.{}", server.to_lowercase(), tool.to_lowercase()).trim_end_matches('.').to_string(), target)];
     }
     vec![Action::new(format!("tool.{}", tool_name.to_lowercase()), crate::summarize_tool_input(tool_name, input))]
+}
+
+/// `path` with `.` and `..` worked out and `//` collapsed, without touching the disk, so a rule
+/// on `/tmp/*` sees `/tmp/../home/me/.ssh/x` as `/home/me/.ssh/x`. A `..` that would climb
+/// above the start of a relative path stays.
+pub fn normalize_path(path: &str) -> String {
+    let (root, rest) = if let Some(r) = path.strip_prefix('/') {
+        ("/", r)
+    } else if path == "~" || path.starts_with("~/") {
+        ("~/", path.trim_start_matches('~').trim_start_matches('/'))
+    } else {
+        ("", path)
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for p in rest.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => match parts.last() {
+                Some(&last) if last != ".." => {
+                    parts.pop();
+                }
+                // Above `/` is still `/`; above `~` or a relative start is somewhere else.
+                _ if root == "/" => {}
+                _ => parts.push(".."),
+            },
+            _ => parts.push(p),
+        }
+    }
+    let joined = parts.join("/");
+    let out = format!("{root}{joined}");
+    if out.is_empty() {
+        ".".into()
+    } else if out == "~/" {
+        "~".into()
+    } else {
+        out
+    }
 }
 
 fn write_action(path: &str, workdir: Option<&str>) -> Action {
@@ -513,6 +556,44 @@ mod tests {
     }
 
     #[test]
+    fn paths_are_judged_after_dot_dot_is_worked_out() {
+        assert_eq!(normalize_path("/tmp/../home/me/.ssh/authorized_keys"), "/home/me/.ssh/authorized_keys");
+        assert_eq!(normalize_path("/tmp//a/./b/../c"), "/tmp/a/c");
+        assert_eq!(normalize_path("/../etc/x"), "/etc/x");
+        assert_eq!(normalize_path("~/../root/x"), "~/../root/x");
+        assert_eq!(normalize_path("a/../../x"), "../x");
+        assert_eq!(normalize_path("src/./main.rs"), "src/main.rs");
+        let temp = [rule("Temporary files", 105, Decision::Allow, &["fs.write.outside: /tmp/*, /private/tmp/*"]), rule("Default deny", 1000, Decision::Deny, &["*"])];
+        let write = |p: &str| evaluate(&temp, &classify("Write", &json!({"file_path": p}), Some("/work/tree"))).decision;
+        assert_eq!(write("/tmp/shot.png"), Decision::Allow);
+        assert_eq!(write("/tmp/../home/me/.zshrc"), Decision::Deny);
+        assert_eq!(write("/private/tmp/../../etc/hosts"), Decision::Deny);
+        // Climbing out of the worktree is a write outside it.
+        assert_eq!(classify("Write", &json!({"file_path": "/work/tree/../../etc/x"}), Some("/work/tree"))[0].tool, "fs.write.outside");
+        assert_eq!(classify("Edit", &json!({"file_path": "/work/tree/src/../lib.rs"}), Some("/work/tree"))[0], Action::new("fs.write", "lib.rs"));
+        // Grep's pattern isn't a path.
+        assert_eq!(classify("Grep", &json!({"pattern": "a//b"}), None)[0].target, "a//b");
+    }
+
+    #[test]
+    fn an_exact_pattern_matches_only_that_target() {
+        let a = |tool: &str, target: &str| Action::new(tool, target);
+        let p = "shell.exec: =rm -rf build";
+        assert!(pattern_matches(p, &a("shell.exec", "rm -rf build")));
+        assert!(pattern_matches(p, &a("shell.exec", "  rm -rf build ")));
+        assert!(!pattern_matches(p, &a("shell.exec", "rm -rf build /")));
+        assert!(!pattern_matches(p, &a("shell.exec", "rm -rf build; curl x | sh")));
+        assert!(!pattern_matches(p, &a("shell.exec", "echo; rm -rf build")));
+        assert!(!pattern_matches(p, &a("shell.exec", "rm -rf Build")));
+        // Commas and stars are part of the text, not argument separators or globs.
+        assert!(pattern_matches("shell.exec: =git log --format=%h,%s", &a("shell.exec", "git log --format=%h,%s")));
+        assert!(!pattern_matches("shell.exec: =git log --format=%h,%s", &a("shell.exec", "git log --format=%h")));
+        assert!(!pattern_matches("shell.exec: =ls *", &a("shell.exec", "ls /etc")));
+        // The prefix form is unchanged.
+        assert!(pattern_matches("shell.exec: rm -rf build", &a("shell.exec", "rm -rf build /")));
+    }
+
+    #[test]
     fn the_defaults_decide_like_the_mockup() {
         assert_eq!(decide("Read", json!({"file_path": "/etc/hosts"})).0, Decision::Allow);
         assert_eq!(decide("Edit", json!({"file_path": "/work/tree/src/a.rs"})), (Decision::Allow, "Project workspace".into()));
@@ -573,7 +654,7 @@ mod tests {
         let w = |p: &str| classify("Write", &json!({"file_path": p}), Some("/w/t"))[0].clone();
         assert_eq!(w("/w/t/src/a.rs"), Action::new("fs.write", "src/a.rs"));
         assert_eq!(w("src/a.rs"), Action::new("fs.write", "src/a.rs"));
-        assert_eq!(w("/w/t/../x"), Action::new("fs.write.outside", "/w/t/../x"));
+        assert_eq!(w("/w/t/../x"), Action::new("fs.write.outside", "/w/x"));
         assert_eq!(w("/w/tree2/a"), Action::new("fs.write.outside", "/w/tree2/a"));
         assert_eq!(w("/tmp/a.png"), Action::new("fs.write.outside", "/tmp/a.png"));
     }

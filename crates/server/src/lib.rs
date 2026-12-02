@@ -24,6 +24,7 @@ pub mod rooms;
 pub mod routes;
 pub mod signin;
 pub mod signins;
+pub mod slack;
 pub mod summary;
 pub mod team;
 pub mod tenancy;

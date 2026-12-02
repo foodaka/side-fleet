@@ -158,6 +158,7 @@ pub fn router(state: AppState) -> Router {
         .route("/service-worker.js", get(|| web_file("service-worker.js")))
         .route("/healthz", get(healthz))
         .route("/connect.md", get(connect_md))
+        .route("/v1/slack/actions", post(crate::slack::actions).layer(DefaultBodyLimit::max(crate::slack::MAX_BODY_BYTES)))
         .route("/auth/github/login", get(oauth::login))
         .route("/auth/github/callback", get(oauth::callback))
         .route("/auth/logout", post(oauth::logout))
@@ -231,7 +232,7 @@ async fn healthz(State(state): State<AppState>) -> Response {
 
 // ---- errors ----
 
-struct ApiError(StatusCode, String);
+pub(crate) struct ApiError(StatusCode, String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -1198,7 +1199,8 @@ async fn deny_tool(state: State<AppState>, caller: Extension<Caller>, path: Path
 }
 
 /// Approve or deny a tool call the agent is waiting on. The body (`{message?}`) is optional.
-async fn decide_tool(
+/// Also how a button pressed in Slack decides, as that Slack connection (`slack::actions`).
+pub(crate) async fn decide_tool(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
     Path((id, approval)): Path<(Uuid, Uuid)>,
@@ -2115,10 +2117,14 @@ struct ChatUpdatesReq {
     url: String,
     #[serde(default)]
     all_tasks: bool,
+    /// Slack only: the Slack app's signing secret. Ignored for the other kinds.
+    #[serde(default)]
+    secret: Option<String>,
 }
 
 /// Turn on updates in chat for one of the caller's connections. The response carries the
-/// secret the app checks updates with (Hermes route secret, OpenClaw hook token).
+/// secret the app checks updates with (Hermes route secret, OpenClaw hook token), except
+/// for Slack, whose signing secret the caller gave and never gets back.
 async fn set_chat_updates(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
@@ -2133,13 +2139,37 @@ async fn set_chat_updates(
     if url.len() > 2000 {
         return Err(ApiError(StatusCode::BAD_REQUEST, "that address is too long".into()));
     }
+    let slack = kind == "slack";
+    let (all_tasks, secret) = if slack {
+        if !crate::slack::is_webhook_url(url) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "That isn't a Slack webhook URL: it starts with https://hooks.slack.com/services/".into()));
+        }
+        let secret = req.secret.as_deref().map(str::trim).unwrap_or("");
+        if secret.len() < 16 || secret.len() > 200 || !secret.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "Paste the Slack app's signing secret (Basic Information, App Credentials).".into()));
+        }
+        let mine = tenancy::list_api_tokens(&state.pool, caller.org_id(), caller.user_id()).await?;
+        match mine.iter().find(|t| t.id == id && t.revoked_at.is_none()) {
+            None => return Err(ApiError(StatusCode::NOT_FOUND, "token not found".into())),
+            Some(t) if t.scope != tenancy::Scope::Full => {
+                return Err(ApiError(StatusCode::BAD_REQUEST, "A Slack connection needs \"Run tasks and approve commands\" access to approve from Slack.".into()));
+            }
+            Some(_) => {}
+        }
+        // A Slack connection never starts a task, so it hears about every one.
+        (true, Some(secret))
+    } else {
+        (req.all_tasks, None)
+    };
     crate::chat_updates::check_url(url, state.config.private_webhooks).await.map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
-    let (token, secret) = tenancy::set_chat_updates(&state.pool, caller.org_id(), caller.user_id(), id, kind, url, req.all_tasks)
+    let (token, secret) = tenancy::set_chat_updates(&state.pool, caller.org_id(), caller.user_id(), id, kind, url, all_tasks, secret)
         .await?
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "token not found".into()))?;
     tracing::info!(org = %caller.org_id(), token = %id, kind, "chat updates on");
     let mut v = json!(token);
-    v["secret"] = json!(secret);
+    if !slack {
+        v["secret"] = json!(secret);
+    }
     Ok(Json(v))
 }
 

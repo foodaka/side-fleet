@@ -9,6 +9,8 @@
 //!   route's prompt is `{text}`.
 //! - `openclaw`: OpenClaw's `POST /hooks/agent` with its hook token, `{message, name}`.
 //! - `webhook`: the JSON payload, signed like Hermes.
+//! - `slack`: a Slack app's incoming webhook. Only approval requests (with Approve and Deny
+//!   buttons), what became of them, and the test; see [`crate::slack`].
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -23,7 +25,7 @@ use crate::{db, AppState};
 
 /// Waits before each retry of an update that failed.
 const RETRY_AFTER: &[u64] = &[2, 10];
-pub const KINDS: &[&str] = &["hermes", "openclaw", "webhook"];
+pub const KINDS: &[&str] = &["hermes", "openclaw", "webhook", "slack"];
 
 /// A message of the thread finished: tell its connections, unless another message waits behind it.
 pub fn run_finished(state: &AppState, org: Uuid, run: &Run) {
@@ -109,8 +111,24 @@ pub fn approval_decided(state: &AppState, org: Uuid, approval: &Approval, decide
         }
         let text = decided_text(&task, &approval);
         let payload = json!({ "event_type": "task.approval_decided", "text": text, "task": task, "approval": approval });
-        deliver_all(&state, &targets, &payload).await;
+        let (slack, others): (Vec<_>, Vec<_>) = targets.into_iter().partition(|t| t.kind == "slack");
+        deliver_all(&state, &others, &payload).await;
+        if !slack.is_empty() {
+            // Slack's line says where it was decided; the other kinds' payload stays as it was.
+            let mut payload = payload;
+            payload["decided_in"] = json!(decided_in(&state, decided_by).await);
+            deliver_all(&state, &slack, &payload).await;
+        }
     });
+}
+
+/// Where a decision was made, for Slack: `on the page`, `in Slack` or `from a chat app`.
+/// Not the connection's name: it may be someone else's.
+async fn decided_in(state: &AppState, token: Option<Uuid>) -> &'static str {
+    let Some(token) = token else { return "on the page" };
+    let kind: Option<Option<String>> =
+        sqlx::query_scalar("SELECT notify_kind FROM api_tokens WHERE id = $1").bind(token).fetch_optional(&state.pool).await.ok().flatten();
+    if kind.flatten().as_deref() == Some("slack") { "in Slack" } else { "from a chat app" }
 }
 
 /// Send a test update to one connection, once, and say how it went.
@@ -129,6 +147,9 @@ async fn deliver_all(state: &AppState, targets: &[UpdateTarget], payload: &Value
     // One id per update: retries carry the same one, so the app can drop repeats.
     let id = Uuid::new_v4().to_string();
     for t in targets {
+        if t.kind == "slack" && !crate::slack::hears(payload["event_type"].as_str().unwrap_or("")) {
+            continue;
+        }
         let mut result = send(state, t, payload, &id).await;
         for wait in RETRY_AFTER {
             if result.is_ok() {
@@ -152,6 +173,7 @@ fn app_name(kind: &str) -> &'static str {
     match kind {
         "hermes" => "Hermes",
         "openclaw" => "OpenClaw",
+        "slack" => "Slack",
         _ => "The webhook",
     }
 }
@@ -170,6 +192,13 @@ async fn send(state: &AppState, t: &UpdateTarget, payload: &Value, id: &str) -> 
             .bearer_auth(&t.secret)
             .header("Idempotency-Key", id)
             .json(&json!({ "message": payload["text"], "name": "Sidefleet" })),
+        "slack" => {
+            // The buttons are tagged with the connection's stored token hash (see `slack::tag`).
+            let key: Option<String> =
+                sqlx::query_scalar("SELECT token_hash FROM api_tokens WHERE id = $1").bind(t.token).fetch_optional(&state.pool).await.map_err(|e| e.to_string())?;
+            let Some(message) = key.and_then(|k| crate::slack::message(t.token, &k, payload)) else { return Ok(()) };
+            http.post(url).json(&message)
+        }
         _ => {
             let body = payload.to_string();
             let ts = chrono::Utc::now().timestamp().to_string();
@@ -186,6 +215,12 @@ async fn send(state: &AppState, t: &UpdateTarget, payload: &Value, id: &str) -> 
     let app = app_name(&t.kind);
     match req.send().await {
         Ok(r) if r.status().is_success() => Ok(()),
+        // Slack says why in a word or two: `no_service`, `channel_not_found`, `invalid_payload`.
+        Ok(r) if t.kind == "slack" => {
+            let status = r.status();
+            let why: String = r.text().await.unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(60).collect();
+            Err(if why.is_empty() { format!("Slack answered {status}.") } else { format!("Slack answered {status}: {why}.") })
+        }
         Ok(r) => Err(match r.status().as_u16() {
             401 | 403 => format!("{app} refused the update ({}): its secret doesn't match.", r.status()),
             404 => format!("{app} answered 404: nothing listens at that address. Check the address and that its webhooks are on."),
@@ -266,12 +301,12 @@ pub fn hex(b: &[u8]) -> String {
 // Each update is written for the assistant, which turns it into a message in the
 // user's words: what happened, then what it can do next with Sidefleet's tools.
 
-fn title(task: &Value) -> String {
+pub(crate) fn title(task: &Value) -> String {
     let t = task["task"].as_str().unwrap_or("").lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     if t.chars().count() > 100 { format!("{}…", t.chars().take(100).collect::<String>()) } else { t.to_string() }
 }
 
-fn repo(task: &Value) -> String {
+pub(crate) fn repo(task: &Value) -> String {
     let r = task["repo"].as_str().unwrap_or("");
     let parts: Vec<&str> = r.split('/').collect();
     if parts.len() >= 3 && parts[0].contains('.') { parts[1..].join("/") } else { r.to_string() }
@@ -392,11 +427,15 @@ fn decided_text(task: &Value, a: &Approval) -> String {
 
 /// `: \`pnpm test\`` for the command (or file, URL...) a tool call is about.
 fn command_part(a: &Approval) -> String {
+    command(a).map(|v| format!(": `{v}`")).unwrap_or_default()
+}
+
+/// The command (or file, URL...) a tool call is about: its first line, at most 300 characters.
+pub(crate) fn command(a: &Approval) -> Option<String> {
     ["command", "file_path", "url", "pattern", "path"]
         .iter()
         .find_map(|k| a.input[*k].as_str())
-        .map(|v| format!(": `{}`", v.lines().next().unwrap_or("").chars().take(300).collect::<String>()))
-        .unwrap_or_default()
+        .map(|v| v.lines().next().unwrap_or("").chars().take(300).collect())
 }
 
 #[cfg(test)]

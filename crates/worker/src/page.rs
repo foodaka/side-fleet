@@ -15,8 +15,9 @@ use sidefleet_core::{NewEvent, MAX_PAGE_BYTES, SHOW_HTML_TOOL};
 pub const TOOL: &str = "show_html";
 
 /// What the agent is told the tool is for.
-const DESCRIPTION: &str = "Show an HTML page you made (a mockup, a chart, a report) to the user on their Sidefleet page. \
+const DESCRIPTION: &str = "Show an HTML page (a mockup, a chart, a report) to the user on their Sidefleet page. \
 It appears under this tool call in a sandboxed frame they can open full screen, at desktop, tablet or phone width. \
+It only reads the file and changes nothing, so it is fine to use in plan mode and read-only sessions. \
 Write the page to a file first. Keep it self-contained: inline its CSS, scripts and images, or load them over https. \
 The frame cannot make network requests (fetch, XHR, WebSocket) or submit forms. \
 Call it again after changing the file to show the new version.";

@@ -20,6 +20,10 @@ this folder with `vercel deploy --prod --scope stepracers --project sidefleet`; 
 sets caching and `.vercelignore` keeps the brand sources out. Vercel Web Analytics is on for
 the project, with events for the sign-in, install, copy and GitHub clicks.
 
+`llms.txt` is a plain-text summary of the product with links to the docs, for AI assistants and
+agents. It repeats facts from `index.html` (agents, platforms, the free plan, licenses), so change
+it when those change.
+
 The "Book a demo" form posts to `api/demo.mjs`, which sends the request to Telegram, the same
 chat as `api/feedback.mjs` (feedback from the app). Both need `TELEGRAM_BOT_TOKEN` and
 `TELEGRAM_CHAT_ID` on the Vercel project.

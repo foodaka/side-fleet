@@ -137,7 +137,7 @@ message, changed files, and what it can do next with the tools), `task` is the t
 
 | Method | Path | |
 |---|---|---|
-| `PUT` | `/v1/api-tokens/:id/updates` `{kind, url, all_tasks?}` | turn on or change; `kind` is `hermes`, `openclaw` or `webhook`. Returns the token with `secret`, made the first time and kept across changes |
+| `PUT` | `/v1/api-tokens/:id/updates` `{kind, url, all_tasks?, secret?}` | turn on or change; `kind` is `hermes`, `openclaw`, `webhook` or `slack`. Returns the token with `secret`, made the first time and kept across changes (not for `slack`: see below) |
 | `DELETE` | `/v1/api-tokens/:id/updates` | turn off (the secret goes too) |
 | `POST` | `/v1/api-tokens/:id/updates/test` | send a test update now; `502` with the reason when it didn't arrive |
 
@@ -147,6 +147,23 @@ message, changed files, and what it can do next with the tools), `task` is the t
 - `openclaw`: OpenClaw's `POST /hooks/agent` with `Authorization: Bearer <secret>` (its
   `hooks.token`) and `{message: text, name: "Sidefleet"}`, plus an `Idempotency-Key`.
 - `webhook`: the JSON as is, signed like `hermes`, with `X-Sidefleet-Event` and `X-Sidefleet-Delivery`.
+- `slack`: a Slack app's incoming webhook (see [SLACK.md](SLACK.md)). `url` must start with
+  `https://hooks.slack.com/services/`, `secret` (the Slack app's signing secret) is required and
+  replaces the stored one, `all_tasks` is always true, and the token's scope must be `full`
+  (else `400`). The response never carries the secret back. Slack only gets `task.needs_approval`,
+  as a message with **Approve**, **Deny** and **Open task** buttons, `task.approval_decided` as one
+  line (`Approved by dana on the page: ...`) and the test; no other events.
+  For the other kinds `secret` is ignored.
+
+`POST /v1/slack/actions` is where Slack sends a button press. It's public: a press is taken only
+when its `X-Slack-Signature` is `v0=` and the hex HMAC-SHA256 of
+`v0:<X-Slack-Request-Timestamp>:<body>` under the signing secret of the live `slack` connection
+the button names, the button's value carries the tag the server made for that connection, run
+and approval, and the timestamp is within 5 minutes. Anything else gets a bare `401`, whatever
+failed. A press decides as that connection, exactly as if its token had called
+`POST /v1/runs/:id/approvals/:approval/approve` (or `/deny`): same org, user, scope and checks, and
+the audit record names the connection. The answer is an empty `200`; the result replaces the
+Slack message through the press's `response_url` (only a `https://hooks.slack.com/` one).
 
 A token's list entry shows `updates: {kind, url, all_tasks, last_at, last_error}`, never the secret.
 On a hosted control plane, updates only go to public addresses: the name must resolve to public IPs

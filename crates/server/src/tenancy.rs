@@ -454,7 +454,9 @@ pub async fn revoke_api_token(pool: &PgPool, org: Uuid, user: Option<Uuid>, id: 
 
 /// Turn on (or change) updates in chat for one of the caller's live tokens. Returns
 /// the token and the secret its app checks updates with: kept across changes,
-/// made the first time.
+/// made the first time. `secret` is one the app made (a Slack app's signing secret):
+/// it replaces the stored one. A Slack secret is never kept for another kind.
+#[allow(clippy::too_many_arguments)]
 pub async fn set_chat_updates(
     pool: &PgPool,
     org: Uuid,
@@ -463,10 +465,12 @@ pub async fn set_chat_updates(
     kind: &str,
     url: &str,
     all_tasks: bool,
+    secret: Option<&str>,
 ) -> sqlx::Result<Option<(ApiToken, String)>> {
     let row = sqlx::query(&format!(
         "UPDATE api_tokens SET notify_kind = $4, notify_url = $5, notify_all = $6,
-             notify_secret = COALESCE(notify_secret, $7), notify_last_error = NULL
+             notify_secret = CASE WHEN $8::text IS NOT NULL THEN $8 WHEN notify_kind = 'slack' THEN $7 ELSE COALESCE(notify_secret, $7) END,
+             notify_last_error = NULL
          WHERE id = $1 AND org_id = $2 AND user_id IS NOT DISTINCT FROM $3 AND revoked_at IS NULL
          RETURNING {API_TOKEN_COLS}, notify_secret"
     ))
@@ -477,6 +481,7 @@ pub async fn set_chat_updates(
     .bind(url)
     .bind(all_tasks)
     .bind(random_hex(24))
+    .bind(secret)
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|r| (row_to_api_token(&r), r.get("notify_secret"))))

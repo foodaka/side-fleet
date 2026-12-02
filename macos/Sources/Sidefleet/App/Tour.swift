@@ -24,6 +24,8 @@ enum Tour {
                 ("onboarding-safety", .newTask),
                 ("first-task", .newTask),
                 ("new-task", .newTask),
+                // opencode's models, searched.
+                ("model-search", .newTask),
                 ("thread-finished", .thread("demo-checkout")),
                 ("thread-approval", .thread("demo-rate")),
                 // A push to main blocked by a policy, then a query on production held for an OK.
@@ -77,6 +79,10 @@ enum Tour {
                     stores.newTask.pick(agent: .codex)
                     stores.newTask.task = "Fix the broken links in the API reference"
                 }
+                if name == "model-search" {
+                    stores.newTask.pick(repo: "github.com/acme/storefront")
+                    stores.newTask.pick(agent: .opencode)
+                }
                 if name == "onboarding-safety" { stores.onboardingPreview = .safety }
                 if name == "first-task" { stores.onboardingPreview = .firstTask }
                 if name == "overview-insight" {
@@ -91,6 +97,16 @@ enum Tour {
                 if name == "sign-in" {
                     captureSheet(folder.appendingPathComponent("\(name)-\(suffix).png"))
                     stores.signInTarget = nil
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
+                if name == "model-search" {
+                    stores.modelSearchPreview = "deepseek"
+                    try? await Task.sleep(for: .seconds(1.5))
+                    captureWithPopovers(folder.appendingPathComponent("\(name)-\(suffix).png"))
+                    stores.modelSearchPreview = nil
+                    // Back as it was: the composer on Claude Code.
+                    stores.newTask.pick(agent: .claude)
                     try? await Task.sleep(for: .seconds(1))
                     continue
                 }
@@ -160,6 +176,18 @@ enum Tour {
     /// The sheet open on the main window, which the window's own picture leaves out; the window if there is none.
     private static func captureSheet(_ url: URL) {
         capture(url, window: mainWindow?.attachedSheet ?? mainWindow)
+    }
+
+    /// The main window with the popovers open over it, which are windows of their own.
+    private static func captureWithPopovers(_ url: URL) {
+        guard let main = mainWindow else { return }
+        let popovers = NSApp.windows.filter { $0.isVisible && $0 !== main && String(describing: type(of: $0)).contains("Popover") }
+        // Front to back: the popovers over the window.
+        var ids = (popovers + [main]).map { UnsafeRawPointer(bitPattern: UInt($0.windowNumber)) }
+        guard let array = CFArrayCreate(kCFAllocatorDefault, &ids, ids.count, nil),
+              let image = CGImage(windowListFromArrayScreenBounds: .null, windowArray: array, imageOption: [.boundsIgnoreFraming, .bestResolution])
+        else { return capture(url) }
+        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
     }
 
     private static func capture(_ url: URL) {

@@ -1,12 +1,13 @@
 <script lang="ts">
 	// The agent menu and, next to it, the model control that suits that agent:
-	// Claude's model aliases, the machine's Codex models, or a searchable field for opencode;
+	// Claude's model aliases, the machine's Codex models, or a searchable list for opencode;
 	// then the reasoning effort, for the agents that take one.
 	import * as Select from '#lib/components/ui/select';
 	import GaugeIcon from '@lucide/svelte/icons/gauge';
-	import { AGENTS, EFFORTS, MODELS, agentName, effortName, effortValid, modelValid, pickerModelName } from '../format';
+	import { AGENTS, EFFORTS, MODELS, agentName, effortName, effortValid, pickerModelName } from '../format';
 	import type { AgentId } from '../types';
 	import AgentIcon from './AgentIcon.svelte';
+	import ModelSearch from './ModelSearch.svelte';
 
 	let {
 		agent = $bindable(),
@@ -38,7 +39,6 @@
 
 	const efforts = $derived(EFFORTS[agent]);
 
-	const ok = $derived(modelValid(agent, model));
 	// Quiet controls: no fill at rest, the same hover as the composer's other buttons.
 	const pill = $derived(`${size === 'sm' ? 'h-7' : 'h-8'} rounded-full border-transparent bg-transparent px-2.5 shadow-none hover:bg-accent dark:bg-transparent dark:hover:bg-accent data-[state=open]:bg-accent [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-60`);
 	const text = $derived(size === 'sm' ? 'text-xs' : 'text-[13px]');
@@ -90,20 +90,7 @@
 		</Select.Content>
 	</Select.Root>
 {:else}
-	<!-- opencode can offer hundreds of models (OpenRouter alone): type to search them. -->
-	<label class="sr-only" for={id}>Model</label>
-	<input
-		{id}
-		list="{id}-options"
-		value={model}
-		oninput={(e) => (model = e.currentTarget.value.trim())}
-		onchange={(e) => pickModel(e.currentTarget.value)}
-		placeholder="Default model"
-		spellcheck="false"
-		autocomplete="off"
-		class="{size === 'sm' ? 'h-7 w-[13rem]' : 'h-8 w-[15rem]'} max-w-full rounded-full bg-transparent px-3 font-mono {mono} outline-none placeholder:text-muted-foreground hover:bg-accent focus:bg-accent {ok ? '' : 'text-err-ink'}"
-	/>
-	<datalist id="{id}-options">{#each models as m (m)}<option value={m}></option>{/each}</datalist>
+	<ModelSearch {agent} {model} {models} onpick={pickModel} {id} {pill} {text} {mono} />
 {/if}
 
 {#if efforts.length}

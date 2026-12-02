@@ -101,6 +101,22 @@ public enum Format {
         return id
     }
 
+    /// The words of a model search, lowercased: `Qwen coder` → `qwen`, `coder`.
+    public static func searchTerms(_ q: String) -> [String] {
+        q.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    }
+
+    /// Models with every word of the search somewhere in their id, in the order given: `qwen coder`
+    /// finds `qwen/qwen3-coder-plus`.
+    public static func searchModels(_ models: [String], query: String) -> [String] {
+        let terms = searchTerms(query)
+        if terms.isEmpty { return models }
+        return models.filter { m in
+            let lower = m.lowercased()
+            return terms.allSatisfy { lower.contains($0) }
+        }
+    }
+
     /// Claude Code takes one of its aliases or a full id; Codex and opencode any id that can't pass as a flag.
     public static func modelValid(agent: AgentID, model: String) -> Bool {
         if agent == .claude {

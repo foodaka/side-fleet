@@ -2,7 +2,7 @@ import SidefleetKit
 import SwiftUI
 
 /// The agent menu and, next to it, the model control that suits that agent: Claude's aliases, the
-/// machine's Codex models, or a searchable field for opencode; then the reasoning effort.
+/// machine's Codex models, or a searchable list for opencode; then the reasoning effort.
 struct AgentModelPicker: View {
     var agent: AgentID
     var model: String
@@ -68,7 +68,7 @@ struct AgentModelPicker: View {
                 Text(model.isEmpty ? "Default model" : model).font(model.isEmpty ? text : mono)
             }
         } else {
-            ModelSearchField(model: model, models: models, height: height, font: mono, agent: agent, onModel: pick)
+            ModelSearchPill(model: model, models: models, height: height, font: mono, agent: agent, onModel: pick)
         }
     }
 
@@ -76,59 +76,196 @@ struct AgentModelPicker: View {
     private func pick(_ m: String) { onModel(m.trimmingCharacters(in: .whitespacesAndNewlines)) }
 }
 
-/// opencode can offer hundreds of models (OpenRouter alone): type to search them.
-private struct ModelSearchField: View {
+/// opencode can offer hundreds of models (OpenRouter alone): a pill that opens a search box over the
+/// list. Any other id can be typed and used as it is.
+private struct ModelSearchPill: View {
     var model: String
     var models: [String]
     var height: CGFloat
     var font: Font
     var agent: AgentID
     var onModel: (String) -> Void
-    @State private var draft = ""
+    @Environment(Stores.self) private var stores: Stores?
     @State private var open = false
+    @State private var preview = ""
+
+    var body: some View {
+        Button {
+            preview = ""
+            open.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                if model.isEmpty {
+                    Text("Default model").font(SF.font(height < 30 ? 12 : 13))
+                } else {
+                    Text(model).font(font).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220, alignment: .leading)
+                        .foregroundStyle(Format.modelValid(agent: agent, model: model) ? SF.ink : SF.errInk)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .opacity(0.5)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: height)
+            .hoverBackground(active: open, cornerRadius: height / 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Model: \(model.isEmpty ? "default" : model)")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            ModelSearchList(model: model, models: models, agent: agent, initialQuery: preview) { m in
+                open = false
+                onModel(m)
+            }
+        }
+        .onChange(of: stores?.modelSearchPreview) { _, q in
+            guard let q else { return open = false }
+            preview = q
+            open = true
+        }
+    }
+}
+
+/// The search box and the models matching it, with arrow keys and Return working as in a menu.
+private struct ModelSearchList: View {
+    var model: String
+    var models: [String]
+    var agent: AgentID
+    /// What the search box opens with (the tour's preview); empty otherwise.
+    var initialQuery = ""
+    var onPick: (String) -> Void
+    @State private var query = ""
+    @State private var active = 0
     @FocusState private var focused: Bool
 
-    private var matches: [String] {
-        let q = draft.lowercased()
-        return Array((q.isEmpty || q == model.lowercased() ? models : models.filter { $0.lowercased().contains(q) }).prefix(60))
+    private enum Row: Hashable {
+        case standard, model(String), custom(String)
+        var id: String {
+            switch self {
+            case .standard: ""
+            case .model(let m), .custom(let m): m
+            }
+        }
+    }
+
+    private var typed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var matches: [String] { Format.searchModels(models, query: query) }
+    private var rows: [Row] {
+        var r: [Row] = typed.isEmpty ? [.standard] : []
+        r += matches.map { .model($0) }
+        // A model the machines didn't list (a new one, a local server): use it as typed.
+        if !typed.isEmpty, !models.contains(typed), Format.modelValid(agent: agent, model: typed) { r.append(.custom(typed)) }
+        return r
+    }
+
+    private func move(_ by: Int) {
+        let n = rows.count
+        guard n > 0 else { return }
+        active = (active + by + n) % n
+    }
+
+    private func pick(_ i: Int) {
+        guard rows.indices.contains(i) else { return }
+        if case .standard = rows[i] { onPick("") } else { onPick(rows[i].id) }
+    }
+
+    /// The id with the search words marked.
+    private func marked(_ id: String) -> AttributedString {
+        var a = AttributedString(id)
+        let lower = id.lowercased()
+        for t in Format.searchTerms(query) {
+            guard let r = lower.range(of: t),
+                  let lo = AttributedString.Index(r.lowerBound, within: a),
+                  let hi = AttributedString.Index(r.upperBound, within: a) else { continue }
+            a[lo..<hi].backgroundColor = SF.queueSoft
+        }
+        return a
     }
 
     var body: some View {
-        TextField("Default model", text: $draft)
-            .textFieldStyle(.plain)
-            .font(font)
-            .foregroundStyle(Format.modelValid(agent: agent, model: draft) ? SF.ink : SF.errInk)
-            .padding(.horizontal, 12)
-            .frame(width: 210, height: height)
-            .background(focused ? SF.hover : .clear, in: Capsule())
-            .focused($focused)
-            .accessibilityLabel("Model")
-            .onAppear { draft = model }
-            // The parent trims what it's given: don't take the space you just typed back out of the box.
-            .onChange(of: model) { _, m in if m != draft.trimmingCharacters(in: .whitespacesAndNewlines) { draft = m } }
-            // As you type, not only on leaving the box: Send doesn't take the focus away, and must
-            // send the model that's on screen.
-            .onChange(of: draft) { _, d in
-                if d.trimmingCharacters(in: .whitespacesAndNewlines) != model { onModel(d) }
-            }
-            .onChange(of: focused) { _, on in
-                if on {
-                    open = !models.isEmpty
-                } else {
-                    onModel(draft)
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(SF.muted)
+                TextField(models.isEmpty ? "Type a model id" : "Search \(Format.plural(models.count, "model"))", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(SF.mono(12.5))
+                    .focused($focused)
+                    .accessibilityLabel("Search models")
+                    .onChange(of: query) { _, _ in active = 0 }
+                    .onKeyPress(.downArrow) {
+                        move(1)
+                        return .handled
+                    }
+                    .onKeyPress(.upArrow) {
+                        move(-1)
+                        return .handled
+                    }
+                    .onSubmit { pick(active) }
+                if !typed.isEmpty, !models.isEmpty {
+                    Text("\(matches.count) of \(models.count)").font(SF.font(11)).monospacedDigit().foregroundStyle(SF.muted)
                 }
             }
-            .onSubmit {
-                onModel(draft)
-                open = false
-            }
-            .popover(isPresented: $open, arrowEdge: .bottom) {
-                OptionList(options: matches.map { PickerOption(id: $0, title: $0, mono: true) }, selected: model, width: 300) { id in
-                    draft = id
-                    onModel(id)
-                    open = false
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(Array(rows.enumerated()), id: \.element) { i, row in
+                            Button {
+                                pick(i)
+                            } label: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    switch row {
+                                    case .standard:
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text("Default model").font(SF.font(13))
+                                            Text("Whatever \(Format.agentName(agent)) uses on that machine").font(SF.font(12)).foregroundStyle(SF.muted)
+                                        }
+                                    case .model(let m):
+                                        Text(marked(m)).font(SF.mono(12.5)).lineLimit(1).truncationMode(.middle)
+                                    case .custom(let m):
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            (Text("Use ").font(SF.font(13)) + Text(m).font(SF.mono(12.5))).lineLimit(1)
+                                            Text(models.isEmpty ? "Any model the machine is set up for" : "Not one the machines listed").font(SF.font(12)).foregroundStyle(SF.muted)
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                    if row.id == model, row != .custom(model) {
+                                        Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).padding(.top, 2)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                                .hoverBackground(active: active == i)
+                            }
+                            .buttonStyle(.plain)
+                            .id(i)
+                        }
+                        if rows.isEmpty {
+                            Text("No model matches \u{201C}\(typed)\u{201D}.")
+                                .font(SF.font(13)).foregroundStyle(SF.muted)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 20)
+                        }
+                    }
+                    .padding(5)
+                }
+                .frame(maxHeight: 320)
+                .fixedSize(horizontal: false, vertical: true)
+                .onChange(of: active) { _, i in proxy.scrollTo(i) }
+                .onAppear {
+                    if let i = models.firstIndex(of: model), !model.isEmpty { active = i + 1 }
+                    proxy.scrollTo(active, anchor: .center)
                 }
             }
+        }
+        .frame(width: 340)
+        .onAppear {
+            query = initialQuery
+            focused = true
+        }
     }
 }
 

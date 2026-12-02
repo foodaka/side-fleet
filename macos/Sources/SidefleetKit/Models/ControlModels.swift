@@ -73,6 +73,10 @@ public struct ControlMode: Sendable, Hashable, Decodable {
     public var pendingApprovals: Int
     /// From `PUT`: the hand-edited policies the preset left as they were.
     public var skipped: [PolicyRef]
+    /// The org's plan; nil from an older control plane.
+    public var plan: String?
+    /// What the plan includes; nil (an older control plane) means everything.
+    public var entitlements: Entitlements?
 
     public init(from decoder: Decoder) throws {
         let f = try Fields(decoder)
@@ -83,6 +87,53 @@ public struct ControlMode: Sendable, Hashable, Decodable {
         decisions = f.int("decisions")
         pendingApprovals = f.int("pending_approvals")
         skipped = f.opt("skipped") ?? []
+        plan = f.opt("plan")
+        entitlements = f.opt("entitlements")
+    }
+}
+
+/// What an org's plan includes. Everything, unless the control plane gates plans
+/// (`SIDEFLEET_PLAN_GATES`) and the org isn't on Team.
+public struct Entitlements: Sendable, Hashable, Decodable {
+    /// Balanced and Strict.
+    public var enforcement: Bool
+    /// Adding policies of its own (editing the ones it has stays open).
+    public var customPolicies: Bool
+    public var auditExport: Bool
+
+    public static let all = Entitlements(enforcement: true, customPolicies: true, auditExport: true)
+
+    public init(enforcement: Bool, customPolicies: Bool, auditExport: Bool) {
+        self.enforcement = enforcement
+        self.customPolicies = customPolicies
+        self.auditExport = auditExport
+    }
+
+    public init(from decoder: Decoder) throws {
+        let f = try Fields(decoder)
+        enforcement = f.opt("enforcement") ?? true
+        customPolicies = f.opt("custom_policies") ?? true
+        auditExport = f.opt("audit_export") ?? true
+    }
+
+    /// The modes the org can't switch to. The one it's in is never locked.
+    public func lockedModes(current: EnforcementMode) -> Set<EnforcementMode> {
+        enforcement ? [] : Set([EnforcementMode.balanced, .strict].filter { $0 != current })
+    }
+
+    /// Leaving `from` for `to` can't be undone on this plan, so the app asks first.
+    public func leavingForGood(from: EnforcementMode, to: EnforcementMode) -> Bool {
+        !enforcement && from != to && (from == .balanced || from == .strict)
+    }
+
+    public static let plansURL = URL(string: "https://www.sidefleet.xyz/#pricing")!
+    public static let enforcementLine = "Balanced and Strict are part of the Team plan."
+    public static let customPoliciesLine = "Adding your own policies is part of the Team plan."
+    public static let auditExportLine = "Exporting the audit log is part of the Team plan. Viewing and checking it stay free."
+
+    /// The question before leaving Balanced or Strict for good.
+    public static func leaveQuestion(to: EnforcementMode) -> (title: String, message: String) {
+        ("Switch to \(to.title)?", "This org's plan doesn't include Balanced or Strict, so you won't be able to switch back.")
     }
 }
 

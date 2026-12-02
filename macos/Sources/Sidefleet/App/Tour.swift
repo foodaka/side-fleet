@@ -60,6 +60,8 @@ enum Tour {
                 ("control-approvals", .control(.approvals)),
                 ("control-policies", .control(.policies)),
                 ("control-audit", .control(.audit)),
+                // An org whose plan doesn't include governance: Strict and New policy locked.
+                ("policies-locked", .control(.policies)),
                 // Last, as it adds a task: Codex suspended on its machine, the composer warns,
                 // then the task says why it waits.
                 ("new-task-suspended", .newTask),
@@ -76,6 +78,10 @@ enum Tour {
                     stores.newTask.pick(repo: "github.com/acme/docs")
                     stores.newTask.pick(agent: .codex)
                     stores.newTask.task = "Fix the broken links in the API reference"
+                }
+                if name == "policies-locked" {
+                    await (stores.api.backend as? DemoBackend)?.setEntitled(false)
+                    await stores.fleet.refresh()
                 }
                 if name == "onboarding-safety" { stores.onboardingPreview = .safety }
                 if name == "first-task" { stores.onboardingPreview = .firstTask }
@@ -111,6 +117,10 @@ enum Tour {
                 if name == "onboarding-safety" || name == "first-task" { stores.onboardingPreview = nil }
                 // Back to the demo's own level, which the rest of the tour (and the next run) expects.
                 if name == "overview-insight" { await stores.fleet.setEnforcement(.balanced, quiet: true) }
+                if name == "policies-locked" {
+                    await (stores.api.backend as? DemoBackend)?.setEntitled(true)
+                    await stores.fleet.refresh()
+                }
                 if name == "new-task-suspended" {
                     if let id = await stores.newTask.run() {
                         await stores.fleet.refresh()

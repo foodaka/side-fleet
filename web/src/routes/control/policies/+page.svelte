@@ -6,6 +6,7 @@
 	import { Input } from '#lib/components/ui/input';
 	import { Textarea } from '#lib/components/ui/textarea';
 	import * as Select from '#lib/components/ui/select';
+	import Lock from '@lucide/svelte/icons/lock';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import { fleet } from '#lib/sf/state.svelte';
@@ -31,8 +32,9 @@
 	import Chip from '#lib/sf/ui/control/Chip.svelte';
 	import PageHead from '#lib/sf/ui/control/PageHead.svelte';
 	import Switch from '#lib/sf/ui/Switch.svelte';
+	import PlanLine from '#lib/sf/ui/control/PlanLine.svelte';
 	import { control } from '#lib/sf/control.svelte';
-	import { MODES, type Mode } from '#lib/sf/control';
+	import { leavingForGood, ENFORCEMENT_ON_TEAM, MODES, type Mode } from '#lib/sf/control';
 
 	let policies = $state<Policy[] | null>(null);
 	let agents = $state<Agent[]>([]);
@@ -69,7 +71,8 @@
 	const MODE_ORDER: Mode[] = ['off', 'watch', 'balanced', 'strict'];
 	let switching = $state<Mode | null>(null);
 	async function changeMode(m: Mode) {
-		if (m === control.mode || switching) return;
+		if (m === control.mode || switching || control.locked.includes(m)) return;
+		if (leavingForGood(control.entitlements, control.mode, m) && !confirm(`Switch to ${MODES[m].title}? This org's plan doesn't include Balanced or Strict, so you won't be able to switch back.`)) return;
 		switching = m;
 		try {
 			const r = await control.set(m);
@@ -112,6 +115,9 @@
 
 	const current = $derived(policies?.find((p) => p.id === selected) ?? null);
 	const canWrite = $derived(fleet.isOwner);
+	/** Adding a policy of its own isn't on the org's plan (editing the ones it has is). */
+	const newLocked = $derived(!control.entitlements.custom_policies);
+	const NEW_ON_TEAM = 'Adding your own policies is part of the Team plan.';
 	const appliesLabel = (p: Pick<Policy, 'scope' | 'applies_to'>) =>
 		p.scope === 'org' ? 'All agents'
 		: p.scope === 'team' ? p.applies_to || 'No team chosen'
@@ -279,7 +285,11 @@
 
 <section class="mx-auto flex w-full max-w-6xl flex-col gap-4.5 px-4 pt-8 pb-[calc(3rem+env(safe-area-inset-bottom))] md:px-8">
 	<PageHead title="Policies" sub="Checked at the tool-call boundary before anything runs. Lowest priority number wins. If evaluation is unavailable, protected actions are denied.">
-		{#snippet actions()}<Button class="h-8 text-[13px]" onclick={startNew} disabled={!canWrite} title={canWrite ? undefined : 'Only org owners can change policies'}><Plus class="size-3.5" />New policy</Button>{/snippet}
+		{#snippet actions()}
+			<Button class="h-8 text-[13px]" onclick={startNew} disabled={!canWrite || newLocked} title={!canWrite ? 'Only org owners can change policies' : newLocked ? NEW_ON_TEAM : undefined}
+				>{#if newLocked}<Lock class="size-3.5" />{:else}<Plus class="size-3.5" />{/if}New policy{#if newLocked}<Chip class="ml-0.5 h-5" dot={false}>Team plan</Chip>{/if}</Button
+			>
+		{/snippet}
 	</PageHead>
 
 	{#if control.mode}
@@ -291,18 +301,21 @@
 				</div>
 				<div class="flex" role="radiogroup" aria-label="Enforcement mode">
 					{#each MODE_ORDER as m, i (m)}
+						{@const locked = control.locked.includes(m)}
 						<button
 							type="button"
 							role="radio"
 							aria-checked={control.mode === m}
-							disabled={!canWrite || !!switching}
+							disabled={!canWrite || !!switching || locked}
+							title={locked ? `${MODES[m].title} is part of the Team plan` : undefined}
 							class="h-8.5 border border-input px-3 text-[12.5px] whitespace-nowrap disabled:cursor-default {i === 0 ? 'rounded-l-lg' : ''} {i === MODE_ORDER.length - 1 ? 'rounded-r-lg' : ''} {i ? 'border-l-0' : ''} {control.mode === m ? 'bg-foreground font-semibold text-background' : 'bg-card text-muted-foreground hover:text-foreground'}"
 							onclick={() => changeMode(m)}
-						>{switching === m ? '…' : MODES[m].title}</button>
+						>{#if locked}<Lock class="mr-1 inline size-3 align-[-1px]" aria-hidden="true" />{/if}{switching === m ? '…' : MODES[m].title}</button>
 					{/each}
 				</div>
 			</div>
 			{#if !canWrite}<p class="text-[12px] text-muted-foreground">Only org owners can change this.</p>{/if}
+			{#if control.locked.length}<PlanLine>{ENFORCEMENT_ON_TEAM}</PlanLine>{/if}
 		</div>
 	{/if}
 

@@ -422,7 +422,7 @@ export interface Org {
 	id: string;
 	name: string;
 	slug: string;
-	plan: 'free' | 'pro';
+	plan: 'free' | 'pro' | 'team';
 	role: 'owner' | 'member';
 	/** Null for the default org of a self-hosted control plane. */
 	limits: Limits | null;

@@ -13,6 +13,8 @@ pub mod gateway;
 pub mod mode;
 pub mod policies;
 
+use std::sync::atomic::Ordering;
+
 use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, StatusCode};
@@ -30,6 +32,7 @@ use self::audit::{Actor, Investigate, NewRecord};
 use self::policies::PolicyInput;
 use crate::approvals::DecideOutcome;
 use crate::auth::Caller;
+use crate::tenancy::{self, Entitlements};
 use crate::AppState;
 
 pub struct ApiError(pub StatusCode, pub String);
@@ -102,7 +105,9 @@ pub fn router() -> Router<AppState> {
 // ---- enforcement mode ----
 
 async fn get_mode(State(state): State<AppState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Value>> {
-    Ok(Json(mode::state(&state.pool, caller.org_id()).await?))
+    let mut v = mode::state(&state.pool, caller.org_id()).await?;
+    with_plan(&mut v, &plan_of(&state, caller.org_id()).await?);
+    Ok(Json(v))
 }
 
 #[derive(Deserialize)]
@@ -113,11 +118,39 @@ struct ModeBody {
 async fn put_mode(State(state): State<AppState>, Extension(caller): Extension<Caller>, Json(body): Json<ModeBody>) -> ApiResult<Json<Value>> {
     owners_only(&caller, "change the enforcement mode")?;
     let m = mode::Mode::parse(body.mode.trim()).ok_or_else(|| bad(format!("mode must be one of {}", mode::MODES.join(", "))))?;
+    let plan = plan_of(&state, caller.org_id()).await?;
+    // An org already enforcing keeps its mode whatever its plan: it can re-apply it, or leave.
+    if m.enforcing() && !plan.entitlements.enforcement && mode::get(&state.pool, caller.org_id()).await? != m {
+        return Err(not_on_plan("Balanced and Strict are part of the Team plan. Watch only stays free: it records what they would have stopped."));
+    }
     let skipped = mode::set(&state.pool, caller.org_id(), m, &Actor::caller(&caller)).await?;
     tracing::info!(org = %caller.org_id(), mode = m.as_str(), "enforcement mode set");
     let mut v = mode::state(&state.pool, caller.org_id()).await?;
     v["skipped"] = json!(skipped.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>());
+    with_plan(&mut v, &plan);
     Ok(Json(v))
+}
+
+/// An org's plan and what it includes (see [`tenancy::entitlements`]).
+struct Plan {
+    name: String,
+    entitlements: Entitlements,
+}
+
+async fn plan_of(state: &AppState, org: Uuid) -> ApiResult<Plan> {
+    let name = tenancy::org_plan(&state.pool, org).await?;
+    let entitlements = tenancy::entitlements(org, &name, state.plan_gates.load(Ordering::Relaxed));
+    Ok(Plan { name, entitlements })
+}
+
+fn with_plan(v: &mut Value, plan: &Plan) {
+    v["plan"] = json!(plan.name);
+    v["entitlements"] = json!(plan.entitlements);
+}
+
+/// 402: the org's plan doesn't include this.
+fn not_on_plan(msg: &str) -> ApiError {
+    ApiError(StatusCode::PAYMENT_REQUIRED, msg.into())
 }
 
 async fn insight(State(state): State<AppState>, Extension(caller): Extension<Caller>) -> ApiResult<Json<Value>> {
@@ -377,6 +410,9 @@ fn policy_record(actor: &Actor, event: &'static str, p: &policies::Policy, detai
 
 async fn create_policy(State(state): State<AppState>, Extension(caller): Extension<Caller>, Json(input): Json<PolicyInput>) -> ApiResult<(StatusCode, Json<Value>)> {
     owners_only(&caller, "change policies")?;
+    if !plan_of(&state, caller.org_id()).await?.entitlements.custom_policies {
+        return Err(not_on_plan("Adding your own policies is part of the Team plan. You can still edit, turn off or delete the ones you have."));
+    }
     let p = policies::merged(None, &input).map_err(bad)?;
     let actor = Actor::caller(&caller);
     let saved = policies::insert(&state.pool, caller.org_id(), &p, &actor.name).await?;
@@ -540,6 +576,9 @@ struct ExportQuery {
 }
 
 async fn export_audit(State(state): State<AppState>, Extension(caller): Extension<Caller>, Query(q): Query<ExportQuery>) -> ApiResult<Response> {
+    if !plan_of(&state, caller.org_id()).await?.entitlements.audit_export {
+        return Err(not_on_plan("Exporting the audit log is part of the Team plan. Viewing and checking it stay free."));
+    }
     let records = audit::export(&state.pool, caller.org_id(), &q.filter).await?;
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
     let (body, mime, ext) = match q.format.as_deref().unwrap_or("jsonl") {

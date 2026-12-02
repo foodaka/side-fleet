@@ -42,7 +42,7 @@
 		<div><Button class="h-10 rounded-full px-6" onclick={() => (choosing = true)}>Turn on</Button></div>
 	{:else}
 		<h2 class="pt-2 text-[18px] font-semibold tracking-tight">How careful should agents be?</h2>
-		<SafetyChoice bind:value={choice} disabled={busy} />
+		<SafetyChoice bind:value={choice} disabled={busy} locked={control.locked} />
 		<div class="flex flex-wrap items-center justify-between gap-4">
 			<button type="button" class="text-[13px] text-muted-foreground hover:text-foreground" onclick={() => (choosing = false)}>Not now</button>
 			<Button class="h-10 rounded-full px-6" onclick={turnOn} disabled={busy}>{busy ? 'Turning on…' : `Turn on ${MODES[choice].title}`}</Button>

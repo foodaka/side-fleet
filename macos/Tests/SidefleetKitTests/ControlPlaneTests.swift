@@ -272,4 +272,59 @@ final class ControlPlaneTests: XCTestCase {
         let csv = await store.export(format: "csv")
         XCTAssertTrue(String(decoding: csv ?? Data(), as: UTF8.self).hasPrefix("seq,at,actor"))
     }
+
+    func testAModeAnswerWithAndWithoutEntitlements() throws {
+        let base: [String: JSONValue] = ["mode": "watch", "chosen": true, "edited": [], "decisions": 3, "pending_approvals": 0]
+        let old: ControlMode = try decode(.object(base))
+        XCTAssertNil(old.plan)
+        XCTAssertNil(old.entitlements, "an older control plane says nothing, which means everything")
+        var gated = base
+        gated["plan"] = "free"
+        gated["entitlements"] = ["enforcement": false, "custom_policies": false, "audit_export": false]
+        let m: ControlMode = try decode(.object(gated))
+        XCTAssertEqual(m.plan, "free")
+        XCTAssertEqual(m.entitlements, Entitlements(enforcement: false, customPolicies: false, auditExport: false))
+        gated["entitlements"] = ["enforcement": true, "custom_policies": true, "audit_export": true]
+        XCTAssertEqual(try decode(.object(gated), ControlMode.self).entitlements, .all)
+    }
+
+    func testWhichModesAreLocked() {
+        let none = Entitlements(enforcement: false, customPolicies: false, auditExport: false)
+        XCTAssertEqual(Entitlements.all.lockedModes(current: .off), [])
+        XCTAssertEqual(none.lockedModes(current: .off), [.balanced, .strict])
+        XCTAssertEqual(none.lockedModes(current: .watch), [.balanced, .strict])
+        XCTAssertEqual(none.lockedModes(current: .balanced), [.strict], "the level the org is in is never locked")
+        XCTAssertEqual(none.lockedModes(current: .strict), [.balanced])
+        XCTAssertTrue(none.leavingForGood(from: .balanced, to: .watch))
+        XCTAssertTrue(none.leavingForGood(from: .strict, to: .off))
+        XCTAssertFalse(none.leavingForGood(from: .balanced, to: .balanced))
+        XCTAssertFalse(none.leavingForGood(from: .watch, to: .off), "nothing to lose")
+        XCTAssertFalse(Entitlements.all.leavingForGood(from: .balanced, to: .watch))
+        XCTAssertEqual(Entitlements.leaveQuestion(to: .watch).title, "Switch to Watch only?")
+    }
+
+    @MainActor
+    func testTheDemoCanShowAnOrgWithoutGovernance() async throws {
+        let backend = DemoBackend(speed: 50)
+        let fleet = FleetStore(api: API(backend: backend), toasts: ToastCenter(), defaults: UserDefaults(suiteName: "cp-\(UUID())")!)
+        let store = ControlStore(fleet: fleet)
+        await fleet.refresh()
+        XCTAssertEqual(store.entitlements, .all)
+        XCTAssertEqual(store.lockedModes, [])
+        await backend.setEntitled(false)
+        await fleet.refresh()
+        XCTAssertEqual(fleet.enforcement, .balanced)
+        XCTAssertEqual(store.lockedModes, [.strict])
+        XCTAssertFalse(store.entitlements.customPolicies)
+        await store.setMode(.strict)
+        XCTAssertEqual(fleet.enforcement, .balanced, "refused: the plan doesn't include it")
+        XCTAssertEqual(fleet.toasts.toasts.last?.title, "Could not change the safety level")
+        let csv = await store.export(format: "csv")
+        XCTAssertNil(csv)
+        await store.setMode(.watch)
+        XCTAssertEqual(store.lockedModes, [.balanced, .strict])
+        await backend.setEntitled(true)
+        await fleet.refresh()
+        XCTAssertEqual(store.lockedModes, [])
+    }
 }

@@ -46,14 +46,36 @@ pub fn limits(org: Uuid, plan: &str) -> Option<Limits> {
         return None;
     }
     Some(match plan {
+        "team" => Limits { machines: 50, parallel_runs: 50 },
         "pro" => Limits { machines: 10, parallel_runs: 10 },
         _ => Limits { machines: 2, parallel_runs: 2 },
     })
 }
 
 pub async fn org_limits(pool: &PgPool, org: Uuid) -> sqlx::Result<Option<Limits>> {
+    Ok(limits(org, &org_plan(pool, org).await?))
+}
+
+/// The plan an org is on (`free` if the org is gone).
+pub async fn org_plan(pool: &PgPool, org: Uuid) -> sqlx::Result<String> {
     let plan: Option<String> = sqlx::query("SELECT plan FROM orgs WHERE id = $1").bind(org).fetch_optional(pool).await?.map(|r| r.get("plan"));
-    Ok(limits(org, plan.as_deref().unwrap_or("free")))
+    Ok(plan.unwrap_or_else(|| "free".into()))
+}
+
+/// The governance features a plan includes: Balanced and Strict enforcement, new
+/// custom policies, and audit log export.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct Entitlements {
+    pub enforcement: bool,
+    pub custom_policies: bool,
+    pub audit_export: bool,
+}
+
+/// What an org on `plan` may use. With `gates` off (SIDEFLEET_PLAN_GATES unset) and
+/// in the default org (self-hosting) everything is allowed; otherwise only `team` has them.
+pub fn entitlements(org: Uuid, plan: &str, gates: bool) -> Entitlements {
+    let all = !gates || org == DEFAULT_ORG || plan == "team";
+    Entitlements { enforcement: all, custom_policies: all, audit_export: all }
 }
 
 // ---- users and orgs ----
@@ -827,5 +849,28 @@ mod tests {
     fn default_org_is_unlimited() {
         assert_eq!(limits(DEFAULT_ORG, "free"), None);
         assert_eq!(limits(Uuid::new_v4(), "free").unwrap().machines, 2);
+    }
+
+    #[test]
+    fn plan_limits() {
+        let org = Uuid::new_v4();
+        assert_eq!(limits(org, "free"), Some(Limits { machines: 2, parallel_runs: 2 }));
+        assert_eq!(limits(org, "pro"), Some(Limits { machines: 10, parallel_runs: 10 }));
+        assert_eq!(limits(org, "team"), Some(Limits { machines: 50, parallel_runs: 50 }));
+        assert_eq!(limits(DEFAULT_ORG, "team"), None);
+    }
+
+    #[test]
+    fn plan_entitlements() {
+        let all = Entitlements { enforcement: true, custom_policies: true, audit_export: true };
+        let none = Entitlements { enforcement: false, custom_policies: false, audit_export: false };
+        let org = Uuid::new_v4();
+        for plan in ["free", "pro", "team"] {
+            assert_eq!(entitlements(org, plan, false), all, "{plan} with gates off");
+            assert_eq!(entitlements(DEFAULT_ORG, plan, true), all, "the default org on {plan}");
+        }
+        assert_eq!(entitlements(org, "free", true), none);
+        assert_eq!(entitlements(org, "pro", true), none);
+        assert_eq!(entitlements(org, "team", true), all);
     }
 }

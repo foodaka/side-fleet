@@ -189,6 +189,9 @@ pub struct AppState {
     pub claims: claims::ClaimSignal,
     /// Agents being signed in on machines from the page (in memory only).
     pub sign_ins: signins::SignIns,
+    /// Refuse what an org's plan doesn't include (`SIDEFLEET_PLAN_GATES`). Off: every
+    /// org gets everything. Tests flip it.
+    pub plan_gates: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AppState {
@@ -201,6 +204,7 @@ impl AppState {
             inbox: inbox::Inbox::default(),
             claims: claims::ClaimSignal::default(),
             sign_ins: signins::SignIns::default(),
+            plan_gates: Arc::new(std::sync::atomic::AtomicBool::new(matches!(env_nonempty("SIDEFLEET_PLAN_GATES").as_deref(), Some("1" | "true" | "yes")))),
         };
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(inbox::watch(state.clone()));

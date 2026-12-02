@@ -73,8 +73,9 @@ struct SafetyStepView: View {
                         .font(SF.font(15)).foregroundStyle(SF.muted).multilineTextAlignment(.center)
                         .frame(maxWidth: 560).fixedSize(horizontal: false, vertical: true)
                 }
-                VStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 10) {
                     ForEach(EnforcementMode.choices) { mode in option(mode) }
+                    if !stores.control.lockedModes.isEmpty { PlanLine(text: Entitlements.enforcementLine) }
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Safety level")
@@ -98,6 +99,8 @@ struct SafetyStepView: View {
 
     private func option(_ mode: EnforcementMode) -> some View {
         let on = choice == mode
+        // Not on the org's plan: shown, but can't be picked.
+        let locked = stores.control.lockedModes.contains(mode)
         return Button {
             choice = mode
         } label: {
@@ -113,9 +116,11 @@ struct SafetyStepView: View {
                             Text("Recommended to start").font(SF.font(11.5, .medium)).foregroundStyle(SF.okInk)
                                 .padding(.horizontal, 8).padding(.vertical, 2).background(SF.okSoft, in: Capsule())
                         }
+                        if locked { PlanChip() }
                     }
                     Text(mode.detail).font(SF.font(13.5)).foregroundStyle(SF.muted).fixedSize(horizontal: false, vertical: true)
                 }
+                .opacity(locked ? 0.6 : 1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 18)
@@ -126,8 +131,9 @@ struct SafetyStepView: View {
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
+        .disabled(locked)
         .accessibilityAddTraits(on ? [.isSelected] : [])
-        .accessibilityLabel("\(mode.title). \(mode.detail)")
+        .accessibilityLabel(locked ? "\(mode.title), part of the Team plan. \(mode.detail)" : "\(mode.title). \(mode.detail)")
     }
 
     private var examples: some View {

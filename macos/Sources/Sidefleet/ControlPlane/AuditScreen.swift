@@ -14,13 +14,19 @@ struct AuditScreen: View {
 
     var body: some View {
         CPPage(title: "Audit log", detail: "Append-only record of every registration, policy change, approval, suspension and revocation.") {
+            let locked = !control.entitlements.auditExport
             HStack(spacing: 8) {
-                Button { export("csv") } label: { Label("Export CSV", systemImage: "arrow.down.doc") }
-                Button { export("jsonl") } label: { Label("Export JSONL", systemImage: "arrow.down.doc") }
+                if locked { PlanChip() }
+                Group {
+                    Button { export("csv") } label: { Label("Export CSV", systemImage: locked ? "lock" : "arrow.down.doc") }
+                    Button { export("jsonl") } label: { Label("Export JSONL", systemImage: locked ? "lock" : "arrow.down.doc") }
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(exporting || locked)
+                .help(locked ? Entitlements.auditExportLine : "")
             }
-            .buttonStyle(SecondaryButtonStyle())
-            .disabled(exporting)
         } content: {
+            if !control.entitlements.auditExport { PlanLine(text: Entitlements.auditExportLine) }
             integrity
             if control.audit == nil {
                 ProgressView().frame(maxWidth: .infinity).padding(40)

@@ -2,7 +2,7 @@
 // many approvals wait and how many agents there are. Polled while something on the page uses
 // it; pages call `refresh()` after a change. While the mode is `off` only the mode is polled.
 
-import { getMode, listAgents, listApprovals, setMode, type Agent, type Mode, type ModeState } from './control';
+import { getMode, listAgents, listApprovals, lockedModes, setMode, ALL_ENTITLEMENTS, type Agent, type Entitlements, type Mode, type ModeState } from './control';
 import { fleet } from './state.svelte';
 
 const EVERY = 15_000;
@@ -22,6 +22,10 @@ class ControlCounts {
 	decisions = $state(0);
 	/** Whether the control plane answers these routes at all (an older one doesn't). */
 	available = $state(true);
+	/** What the org's plan includes (everything unless the control plane gates plans). */
+	entitlements = $state<Entitlements>(ALL_ENTITLEMENTS);
+	/** Modes the org can't switch to on its plan. */
+	locked = $derived(lockedModes(this.entitlements, this.mode));
 	/** Something has happened worth the full section: checked calls or approvals. */
 	active = $derived(this.mode !== null && this.mode !== 'off' && (this.decisions > 0 || this.pending > 0));
 	#users = 0;
@@ -49,6 +53,7 @@ class ControlCounts {
 		this.chosen = m.chosen;
 		this.decisions = m.decisions ?? 0;
 		this.pending = m.pending_approvals ?? this.pending;
+		this.entitlements = m.entitlements ?? ALL_ENTITLEMENTS;
 	}
 
 	async refresh() {
@@ -62,6 +67,7 @@ class ControlCounts {
 			this.mode = null;
 			this.decisions = 0;
 			this.chosen = true;
+			this.entitlements = ALL_ENTITLEMENTS;
 		}
 		try {
 			const m = await getMode();

@@ -7,7 +7,8 @@
 	import { toast } from 'svelte-sonner';
 	import { api } from '../api';
 	import { fleet } from '../state.svelte';
-	import { fileSize, parseBuild, pct, rel, repoKey, uptime, plural } from '../format';
+	import { checkHint, checksAgent, fileSize, parseBuild, pct, rel, repoKey, uptime, plural } from '../format';
+	import { control } from '../control.svelte';
 	import Gauge from './Gauge.svelte';
 	import { telemetry } from '../telemetry.svelte';
 	import { duration } from '../format';
@@ -18,6 +19,10 @@
 
 	let { w, hot = false, onhover }: { w: Worker; hot?: boolean; onhover?: (id: string | null) => void } = $props();
 	const c = $derived(w.capabilities);
+	/** The org checks tool calls against its policies, so say which agents this machine can check. */
+	const governed = $derived(control.mode !== null && control.mode !== 'off');
+	const policyLine = (agent: 'codex' | 'opencode') =>
+		checksAgent(w, agent) ? '. Its tool calls are checked against your policies.' : `. Its tool calls can't be checked against your policies here: ${checkHint(agent)}`;
 	const yours = $derived(w.mine !== false);
 	/** Its owner, or an org owner (to clean up after someone who left), may remove it. */
 	const canRemove = $derived(yours || fleet.isOwner);
@@ -182,7 +187,7 @@
 					{#if out}<TriangleAlert class="size-3.5" />{:else if c.agents.codex.signed_in}<CircleCheck class="size-3.5 text-ok" />{/if}
 					Codex <span class="tnum text-muted-foreground">{c.agents.codex.version}</span>
 				</Tooltip.Trigger>
-				<Tooltip.Content>{out ? 'Not signed in: run `codex login` on this machine once' : c.agents.codex.signed_in ? `Signed in; ${plural(c.agents.codex.models?.length ?? 0, 'model')}` : 'Sign-in not checked (older Sidefleet)'}</Tooltip.Content>
+				<Tooltip.Content>{out ? 'Not signed in: run `codex login` on this machine once' : c.agents.codex.signed_in ? `Signed in; ${plural(c.agents.codex.models?.length ?? 0, 'model')}` : 'Sign-in not checked (older Sidefleet)'}{governed ? policyLine('codex') : ''}</Tooltip.Content>
 			</Tooltip.Root>
 		{/if}
 		{#if c.agents.opencode}
@@ -192,7 +197,7 @@
 					{#if none}<TriangleAlert class="size-3.5" />{:else}<CircleCheck class="size-3.5 text-ok" />{/if}
 					opencode <span class="tnum text-muted-foreground">{none ? c.agents.opencode.version : plural(c.agents.opencode.models_total ?? 0, 'model')}</span>
 				</Tooltip.Trigger>
-				<Tooltip.Content>{none ? 'No provider set up: run `opencode auth login` on this machine (e.g. OpenRouter)' : `Version ${c.agents.opencode.version}`}</Tooltip.Content>
+				<Tooltip.Content>{none ? 'No provider set up: run `opencode auth login` on this machine (e.g. OpenRouter)' : `Version ${c.agents.opencode.version}`}{governed ? policyLine('opencode') : ''}</Tooltip.Content>
 			</Tooltip.Root>
 		{/if}
 		{#if c.agents.ollama}<span class="inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-xs">Ollama <span class="tnum text-muted-foreground">{plural(c.agents.ollama.models.length, 'model')}</span></span>{/if}

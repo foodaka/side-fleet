@@ -498,9 +498,23 @@ pub struct Capabilities {
     /// This worker's build signs agents in when the page asks (see [`SignInJob`]).
     #[serde(default)]
     pub can_sign_in: bool,
+    /// The agents whose every tool call this worker checks against the org's policies.
+    /// None from workers that predate the list, which check Claude Code only (see
+    /// [`Capabilities::checks`]). An org that enforces its policies sends a machine only
+    /// tasks for agents it checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_agents: Option<Vec<Agent>>,
 }
 
 impl Capabilities {
+    /// Whether this worker checks `agent`'s tool calls against the org's policies.
+    pub fn checks(&self, agent: Agent) -> bool {
+        match &self.checked_agents {
+            Some(list) => list.contains(&agent),
+            None => agent == Agent::Claude,
+        }
+    }
+
     /// The agents this machine can take tasks for now: installed and not signed out.
     pub fn claimable(&self) -> Vec<Agent> {
         self.agents.runnable().into_iter().filter(|a| !self.is_signed_out(*a)).collect()
@@ -754,6 +768,10 @@ pub struct CodexAgent {
     /// Models this machine's Codex offers (`codex debug models`, the listed ones).
     #[serde(default)]
     pub models: Vec<String>,
+    /// This Codex runs a hook the worker passes it on the command line
+    /// (`--dangerously-bypass-hook-trust`), so its tool calls can be checked.
+    #[serde(default)]
+    pub hooks: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

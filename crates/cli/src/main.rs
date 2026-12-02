@@ -198,8 +198,9 @@ enum Cmd {
         #[arg(long)]
         socket: PathBuf,
     },
-    /// Internal: the `PreToolUse` hook Claude Code runs before each tool call, which checks it
-    /// against the org's policies through the worker.
+    /// Internal: the `PreToolUse` hook Claude Code and Codex run before each tool call (and
+    /// opencode's policy plugin runs for it), which checks it against the org's policies
+    /// through the worker.
     #[command(hide = true)]
     PolicyHook {
         /// The worker's socket for this run.
@@ -208,6 +209,9 @@ enum Cmd {
         /// The org only watches: never block a call that can't be checked.
         #[arg(long)]
         watch: bool,
+        /// Only tell the worker the agent's policy plugin has loaded (opencode).
+        #[arg(long)]
+        ready: bool,
     },
     /// Show the saved worker settings and whether the background service is running.
     Status,
@@ -354,7 +358,10 @@ async fn main() -> Result<()> {
         return Ok(sidefleet_worker::approval::serve_mcp_stdio(socket)?);
     }
     // Claude Code reads its answer from stdout and stderr: no logging.
-    if let Cmd::PolicyHook { socket, watch } = &cli.cmd {
+    if let Cmd::PolicyHook { socket, watch, ready } = &cli.cmd {
+        if *ready {
+            std::process::exit(sidefleet_worker::approval::send_ready(socket));
+        }
         std::process::exit(sidefleet_worker::approval::serve_hook_stdio(socket, *watch));
     }
     init_logging();

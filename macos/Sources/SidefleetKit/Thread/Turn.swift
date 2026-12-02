@@ -563,6 +563,9 @@ public struct Turn: Sendable, Hashable, Identifiable {
         case "error":
             items.append(.note(Note(key: key, tone: .err, text: p["message"]?.string ?? "Error", at: ev.at)))
             activity = nil
+        case "warning":
+            // Something the person should know that doesn't stop the turn: a call nobody checked while the org only watches.
+            items.append(.note(Note(key: key, tone: .muted, text: p["message"]?.string ?? "", at: ev.at)))
         case "omitted":
             // The server refused part of the output (a firewall in front of it, most likely); the turn goes on.
             let status = p["status"]?.int.map { " (\($0))" } ?? ""

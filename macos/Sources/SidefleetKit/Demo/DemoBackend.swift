@@ -495,21 +495,38 @@ private actor DemoWorld {
         let run = DemoRun(json: json)
         runs[run.id] = run
         threads.insert([run.id], at: 0)
-        // A task for an agent suspended on its machine waits, as it does on the control plane.
-        if json["start_at"]?.string == nil, control.suspended(worker: worker, kind: json["agent"]?.string ?? "claude") == nil {
+        // A task for an agent suspended on its machine waits, as it does on the control plane, and so
+        // does one for an agent its machine can't check while the org enforces its policies.
+        let kind = json["agent"]?.string ?? "claude"
+        if json["start_at"]?.string == nil, control.suspended(worker: worker, kind: kind) == nil, checks(worker: worker, kind: kind) {
             play(run.id, script: DemoData.followUpScript(machine: worker))
         }
         return run.id
     }
 
-    /// Why a queued message can't start: its agent is suspended on the machine it would run on.
+    /// Whether `worker` may run `kind`'s tasks under the org's policies: always, unless the org
+    /// enforces them and the machine can't check that agent's tool calls.
+    private func checks(worker: String, kind: String) -> Bool {
+        guard mode == "balanced" || mode == "strict" else { return true }
+        let caps = workers.first { $0["id"]?.string == worker }?["capabilities"]
+        guard let list = caps?["checked_agents"]?.array else { return kind == "claude" }
+        return list.contains { $0.string == kind }
+    }
+
+    /// Why a queued message can't start: its agent is suspended on the machine it would run on, or
+    /// that machine can't check its tool calls while the org enforces its policies.
     private func blocked(_ run: DemoRun) -> JSONValue? {
         guard run.json["status"]?.string == "queued", run.json["start_at"]?.string == nil else { return nil }
         let worker = run.json["pinned_worker_id"]?.string ?? "mac-mini"
-        guard let a = control.suspended(worker: worker, kind: run.json["agent"]?.string ?? "claude") else { return nil }
+        let kind = run.json["agent"]?.string ?? "claude"
+        let machine = workers.first { $0["id"]?.string == worker }?["display_name"] ?? .string(worker)
+        if control.suspended(worker: worker, kind: kind) == nil, !checks(worker: worker, kind: kind) {
+            return ["reason": "unchecked", "agent": .string(kind), "machine": machine, "machines": 1]
+        }
+        guard let a = control.suspended(worker: worker, kind: kind) else { return nil }
         return [
             "reason": "agent_suspended", "agent_id": a["id"] ?? .null, "agent": a["kind"] ?? "claude", "agent_name": a["name"] ?? .null,
-            "machine": workers.first { $0["id"]?.string == worker }?["display_name"] ?? .string(worker), "worker_id": .string(worker), "by": a["suspension"]?["by"] ?? .null,
+            "machine": machine, "worker_id": .string(worker), "by": a["suspension"]?["by"] ?? .null,
             "why": a["suspension"]?["reason"] ?? .null, "at": a["suspension"]?["at"] ?? .null,
         ]
     }

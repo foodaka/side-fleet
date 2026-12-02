@@ -89,6 +89,17 @@ export const effortName = (agent: string | null | undefined, effort: string | nu
 /** Whether a machine can run tasks with this agent (an older control plane run without `agent` is Claude Code). */
 export const hasAgent = (w: Worker, agent: AgentId) => !!w.capabilities.agents?.[agent];
 
+/** Whether a machine checks the agent's tool calls against the org's policies; older machines check Claude Code only. */
+export const checksAgent = (w: Worker, agent: AgentId) => w.capabilities.checked_agents?.includes(agent) ?? agent === 'claude';
+
+/** What it takes for a machine to check the agent's tool calls. */
+export const checkHint = (agent: AgentId) =>
+	agent === 'codex'
+		? 'Update Codex there (`npm i -g @openai/codex`) and Sidefleet, so Codex runs the hook that checks it.'
+		: agent === 'opencode'
+			? 'Sidefleet checks opencode 1.x, through a plugin; update Sidefleet there.'
+			: 'Update Sidefleet there.';
+
 /** Models the given machines offer for an agent, most common first. */
 export function machineModels(workers: Worker[], agent: AgentId): string[] {
 	const count = new Map<string, number>();

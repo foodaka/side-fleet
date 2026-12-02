@@ -1929,6 +1929,12 @@ async fn finish_run(
                 tracing::warn!(run_id = %id, worker = %q.worker_id, agent = %run.agent, "usage limit hit; no other machine can take the run now");
             }
             tracing::info!(run_id = %id, status = run.status.as_str(), "run finished");
+            if let Some(what) = run.result.as_ref().and_then(|r| r.get("unchecked")).and_then(|u| u.as_str()) {
+                tracing::warn!(run_id = %id, worker = %q.worker_id, agent = %run.agent, "the worker stopped a run: its agent ran a tool call nobody checked");
+                if let Err(e) = crate::control::gateway::unchecked(&state.pool, org, &run, &q.worker_id, what).await {
+                    tracing::warn!(error = %e, "recording the unchecked tool call failed");
+                }
+            }
             crate::chat_updates::run_finished(&state, org, &run);
             run_ended(&state, org, &q.worker_id, &run).await;
             Ok(Json(run))

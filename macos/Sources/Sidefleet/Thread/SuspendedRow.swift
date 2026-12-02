@@ -74,3 +74,19 @@ struct BusyRow: View {
         .padding(.bottom, 6)
     }
 }
+
+/// In a task's thread: it waits because the org enforces its policies and no machine that could
+/// run it checks its agent's tool calls. What it takes to run it.
+struct UncheckedRow: View {
+    var block: UncheckedBlock
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.shield").font(.system(size: 12)).foregroundStyle(SF.queueInk)
+            Text(block.note).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(SF.font(12))
+        .foregroundStyle(SF.muted)
+        .padding(.bottom, 6)
+    }
+}

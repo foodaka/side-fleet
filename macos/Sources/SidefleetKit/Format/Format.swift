@@ -51,6 +51,15 @@ public enum Format {
 
     public static func agentName(_ id: AgentID?) -> String { agents.first { $0.id == id }?.name ?? "Claude Code" }
 
+    /// What it takes for a machine to check the agent's tool calls against the org's policies.
+    public static func checkHint(_ agent: AgentID) -> String {
+        switch agent {
+        case .codex: "Update Codex there (`npm i -g @openai/codex`) and Sidefleet, so Codex runs the hook that checks it."
+        case .opencode: "Sidefleet checks opencode 1.x, through a plugin; update Sidefleet there."
+        case .claude: "Update Sidefleet there."
+        }
+    }
+
     /// Claude Code's model aliases; Codex and opencode offer whatever each machine reports.
     /// Which version an alias runs comes from the machine: see `pickerModelName`.
     public static let models: [ModelInfo] = [

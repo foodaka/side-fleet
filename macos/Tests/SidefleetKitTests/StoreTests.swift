@@ -159,6 +159,47 @@ final class StoreTests: XCTestCase {
         await eventually("a machine takes it") { thread.turns.first?.run.status != .queued }
     }
 
+    /// The org enforces its policies and the VPS's opencode is too old to check: the composer warns,
+    /// the task waits and says why, and it starts once the org only watches.
+    func testATaskForAnAgentNoMachineChecksSaysWhyItWaits() async throws {
+        let (api, fleet, prefs, d) = world()
+        d.set("opencode", forKey: "sidefleet_agent")
+        await fleet.refresh()
+        let vps = try XCTUnwrap(fleet.workers.first { $0.id == "hetzner-vps" })
+        XCTAssertTrue(vps.checks(.claude))
+        XCTAssertFalse(vps.checks(.opencode), "opencode 0.9 can't be checked")
+        XCTAssertTrue(try XCTUnwrap(fleet.workers.first { $0.id == "mac-mini" }).checks(.codex))
+        XCTAssertFalse(try XCTUnwrap(fleet.workers.first { $0.id == "macbook-pro" }).checks(.codex), "an older build checks Claude Code only")
+
+        let model = NewTaskModel(fleet: fleet, prefs: prefs, defaults: d)
+        model.syncSelection()
+        model.pick(repo: "github.com/acme/storefront")
+        model.pick(machine: "hetzner-vps")
+        model.task = "Translate the checkout errors"
+        XCTAssertEqual(
+            model.uncheckedNote,
+            "Your org enforces its policies, and Hetzner VPS can't check opencode's tool calls, so this task would wait. Sidefleet checks opencode 1.x, through a plugin; update Sidefleet there."
+        )
+        model.pick(agent: .claude)
+        XCTAssertNil(model.uncheckedNote, "Claude Code is checked there")
+        model.pick(agent: .opencode)
+        XCTAssertTrue(model.canRun, "it can still be queued")
+
+        let sent = await model.run()
+        let id = try XCTUnwrap(sent)
+        await fleet.refresh()
+        let block = try XCTUnwrap(fleet.runs.first { $0.id == id }?.unchecked)
+        XCTAssertEqual(block.short, "Waiting for a machine that checks opencode")
+        XCTAssertTrue(block.note.hasPrefix("Your org enforces its policies, and Hetzner VPS can't check opencode's tool calls"))
+
+        // Only watching: nothing is blocked, so nothing waits for a check.
+        await fleet.setEnforcement(.watch, quiet: true)
+        XCTAssertNil(model.uncheckedNote)
+        await fleet.refresh()
+        XCTAssertNil(fleet.runs.first { $0.id == id }?.unchecked)
+        _ = api
+    }
+
     func testFleetLoadsAndDerives() async {
         let (_, fleet, _, _) = world()
         await fleet.refresh()
@@ -501,6 +542,15 @@ final class StoreTests: XCTestCase {
         let suspended = try summary(["reason": "agent_suspended", "agent": "codex", "machine": "studio", "worker_id": "studio", "agent_id": "ag-1"])
         XCTAssertNil(suspended.busy)
         XCTAssertEqual(suspended.blocked?.agent, .codex)
+        let unchecked = try summary(["reason": "unchecked", "agent": "codex", "machine": "studio", "machines": 3])
+        XCTAssertNil(unchecked.blocked)
+        XCTAssertNil(unchecked.busy)
+        let u = try XCTUnwrap(unchecked.unchecked)
+        XCTAssertEqual(u.short, "Waiting for a machine that checks Codex")
+        XCTAssertEqual(
+            u.note,
+            "Your org enforces its policies, and studio and 2 other machines can't check Codex's tool calls against them, so this task waits. Update Codex there (`npm i -g @openai/codex`) and Sidefleet, so Codex runs the hook that checks it. Or reply with another agent."
+        )
     }
 
     func testAnExpiredApprovalReadsAsSuch() throws {

@@ -712,6 +712,10 @@ struct RunRow: View {
                 withRepo("Scheduled · \(Format.startTime(start, now: fleet.now))")
             } else if let busy = run.busy {
                 withRepo(busy.short).help(busy.note)
+            } else if let u = run.unchecked {
+                withRepo(u.short)
+                    .foregroundStyle(SF.queueInk)
+                    .help(u.note)
             } else if let block = run.blocked {
                 withRepo(block.short)
                     .foregroundStyle(SF.errInk)

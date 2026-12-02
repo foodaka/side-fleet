@@ -10,7 +10,7 @@ Key facts:
 - Claude Code and Codex need no API keys. Sidefleet uses the sign-in already on each machine, so usage counts against that account's plan.
 - Repos stay on your machines and are never uploaded. The control plane sees the agent's messages, its tool calls, up to 2 KB of each tool result and the diff of each turn's changes, with secrets redacted on the worker and again on the control plane. On the hosted plan that is stored on Sidefleet's servers; self-hosted, it stays on yours.
 - Each task gets its own `sidefleet/<id>` branch in a git worktree, so several tasks on one repo run side by side. Tasks go to the least busy machine that has the repo and the agent, or to one you pin.
-- Policies check each Claude Code command before it runs: it runs, waits for a person to approve it, or is blocked. For Codex and opencode, suspending the agent stops its running tasks and keeps it from getting new ones. Every decision goes into a hash-chained audit log.
+- Policies check each Claude Code, Codex and opencode command before it runs: it runs, waits for a person to approve it, or is blocked. A call an agent runs without the check stops its task. Suspending an agent stops its running tasks and keeps it from getting new ones. Every decision goes into a hash-chained audit log.
 - Platforms: macOS and Linux, each on arm64 and x86_64. The Mac app needs macOS 14 or later.
 - Licenses: the worker, the `sidefleet` CLI and the Mac app are MIT. The control plane, meaning the server, the web page and this site, is FSL-1.1-ALv2, and each version becomes Apache 2.0 two years after release.
 

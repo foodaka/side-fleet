@@ -17,12 +17,13 @@
 	import PolicyNote from './PolicyNote.svelte';
 	import SignedOutNotice from '../ui/SignedOutNotice.svelte';
 	import SuspendedNotice from '../ui/SuspendedNotice.svelte';
+	import UncheckedNotice from '../ui/UncheckedNotice.svelte';
 	import ToolImages from './ToolImages.svelte';
 	import AttachedFiles from './AttachedFiles.svelte';
 	import ChangesCard from '../diff/ChangesCard.svelte';
 	import ForkDialog from './ForkDialog.svelte';
 	import type { Turn } from '../thread.svelte';
-	import type { BusyBlock, SuspendedBlock } from '../types';
+	import type { BusyBlock, SuspendedBlock, UncheckedBlock } from '../types';
 	import BusyNotice from '../ui/BusyNotice.svelte';
 
 	let {
@@ -47,7 +48,7 @@
 		/** A message queued behind one that is still running. */
 		waiting?: boolean;
 		/** Why the thread's queued message can't start: its agent is suspended. */
-		blocked?: SuspendedBlock | BusyBlock | null;
+		blocked?: SuspendedBlock | BusyBlock | UncheckedBlock | null;
 		onsendnow?: () => void;
 		oncancel?: () => void;
 		/** Start a task scheduled for later now; absent when it isn't yours. */
@@ -195,6 +196,8 @@
 			<BusyNotice block={blocked} />
 		{:else if blocked?.reason === 'agent_suspended' && !waiting && turn.activity === 'queued' && !turn.machine}
 			<SuspendedNotice agent={blocked.agent} machine={blocked.machine} agent_id={blocked.agent_id} name={blocked.agent_name} by={blocked.by} why={blocked.why} at={blocked.at} />
+		{:else if blocked?.reason === 'unchecked' && !waiting && turn.activity === 'queued' && !turn.machine}
+			<UncheckedNotice agent={blocked.agent} machine={blocked.machine} machines={blocked.machines} />
 		{:else if !waiting && !isRestore && !isPr && !isIntegrate && !isHandoff && ((turn.activity === 'queued' && !turn.machine) || (turn.machine && (relocated || switched)))}
 			<Collapsible.Root class="group/setup">
 				<Collapsible.Trigger class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-left text-xs text-muted-foreground hover:text-foreground">

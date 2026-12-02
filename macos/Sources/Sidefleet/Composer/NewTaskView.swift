@@ -241,6 +241,12 @@ private struct NewTaskForm: View {
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                         }
+                        if model.suspended == nil, let note = model.uncheckedNote {
+                            Text(note)
+                                .foregroundColor(SF.queueInk)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         if let suspended = model.suspended {
                             if stores.fleet.isOwner {
                                 Button("Reactivate") {

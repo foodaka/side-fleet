@@ -65,6 +65,9 @@ enum Tour {
                 // Last, as it adds a task: Codex suspended on its machine, the composer warns,
                 // then the task says why it waits.
                 ("new-task-suspended", .newTask),
+                // And a task for opencode, which the VPS can't check while the org enforces its
+                // policies: the composer warns, then the task says why it waits.
+                ("new-task-unchecked", .newTask),
             ]
             try? await Task.sleep(for: .seconds(2))
             for (name, route) in stops {
@@ -82,6 +85,12 @@ enum Tour {
                 if name == "model-search" {
                     stores.newTask.pick(repo: "github.com/acme/storefront")
                     stores.newTask.pick(agent: .opencode)
+                }
+                if name == "new-task-unchecked" {
+                    stores.newTask.pick(repo: "github.com/acme/storefront")
+                    stores.newTask.pick(agent: .opencode)
+                    stores.newTask.pick(machine: "hetzner-vps")
+                    stores.newTask.task = "Translate the checkout error messages into German"
                 }
                 if name == "onboarding-safety" { stores.onboardingPreview = .safety }
                 if name == "first-task" { stores.onboardingPreview = .firstTask }
@@ -127,6 +136,15 @@ enum Tour {
                 if name == "onboarding-safety" || name == "first-task" { stores.onboardingPreview = nil }
                 // Back to the demo's own level, which the rest of the tour (and the next run) expects.
                 if name == "overview-insight" { await stores.fleet.setEnforcement(.balanced, quiet: true) }
+                if name == "new-task-unchecked" {
+                    if let id = await stores.newTask.run() {
+                        await stores.fleet.refresh()
+                        stores.route = .thread(id)
+                        try? await Task.sleep(for: .seconds(2.5))
+                        capture(folder.appendingPathComponent("thread-unchecked-\(suffix).png"))
+                    }
+                    stores.newTask.pick(agent: .claude)
+                }
                 if name == "new-task-suspended" {
                     if let id = await stores.newTask.run() {
                         await stores.fleet.refresh()

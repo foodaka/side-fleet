@@ -202,6 +202,8 @@
 							Scheduled · {startTime(r.start_at, fleet.now)}{#if other}&nbsp;· {@render repoTag(r.repo)}{/if}
 						{:else if r.blocked?.reason === 'busy'}
 							<span title={busyText(r.blocked)}>Waiting for a free slot on {r.blocked.machine}</span>{#if other}&nbsp;· {@render repoTag(r.repo)}{/if}
+						{:else if r.blocked?.reason === 'unchecked'}
+							<span class="text-queue-ink" title="Your org enforces its policies, and no machine here can check {agentName(r.blocked.agent)}'s tool calls">Waiting for a machine that checks {agentName(r.blocked.agent)}</span>{#if other}&nbsp;· {@render repoTag(r.repo)}{/if}
 						{:else if r.blocked}
 							<span class="text-err-ink" title="Suspended{r.blocked.by ? ` by ${r.blocked.by}` : ''}{r.blocked.why ? `: ${r.blocked.why}` : ''}">{agentName(r.blocked.agent)} suspended on {r.blocked.machine}</span>{#if other}&nbsp;· {@render repoTag(r.repo)}{/if}
 						{:else}

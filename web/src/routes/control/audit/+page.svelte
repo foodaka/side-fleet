@@ -6,6 +6,7 @@
 	import { Button } from '#lib/components/ui/button';
 	import { Input } from '#lib/components/ui/input';
 	import Download from '@lucide/svelte/icons/download';
+	import Lock from '@lucide/svelte/icons/lock';
 	import Search from '@lucide/svelte/icons/search';
 	import RotateCw from '@lucide/svelte/icons/rotate-cw';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -14,6 +15,8 @@
 	import { clock, exportAudit, listAudit, shortHash, verifyAudit, ACTOR_KIND, type AuditRecord, type AuditVerify } from '#lib/sf/control';
 	import Chip from '#lib/sf/ui/control/Chip.svelte';
 	import PageHead from '#lib/sf/ui/control/PageHead.svelte';
+	import PlanLine from '#lib/sf/ui/control/PlanLine.svelte';
+	import { control } from '#lib/sf/control.svelte';
 
 	let records = $state<AuditRecord[] | null>(null);
 	let total = $state(0);
@@ -74,8 +77,10 @@
 	});
 
 	let exporting = $state<'' | 'csv' | 'jsonl'>('');
+	/** Export isn't on the org's plan (viewing and checking the log are). */
+	const exportLocked = $derived(!control.entitlements.audit_export);
 	async function download(format: 'csv' | 'jsonl') {
-		if (exporting) return;
+		if (exporting || exportLocked) return;
 		exporting = format;
 		try {
 			const { file, records: n } = await exportAudit(format, { q: q.trim() || undefined });
@@ -109,10 +114,15 @@
 <section class="mx-auto flex w-full max-w-6xl flex-col gap-4.5 px-4 pt-8 pb-[calc(3rem+env(safe-area-inset-bottom))] md:px-8">
 	<PageHead title="Audit log" sub="Append-only record of every registration, policy change, approval, suspension and revocation.">
 		{#snippet actions()}
-			<Button variant="outline" size="sm" class="h-8 text-[13px]" disabled={!!exporting} onclick={() => download('csv')}><Download class="size-3.5" />{exporting === 'csv' ? 'Exporting…' : 'Export CSV'}</Button>
-			<Button variant="outline" size="sm" class="h-8 text-[13px]" disabled={!!exporting} onclick={() => download('jsonl')}><Download class="size-3.5" />{exporting === 'jsonl' ? 'Exporting…' : 'Export JSONL'}</Button>
+			{#if exportLocked}<Chip dot={false}>Team plan</Chip>{/if}
+			{#each [['csv', 'Export CSV'], ['jsonl', 'Export JSONL']] as const as [f, label] (f)}
+				<Button variant="outline" size="sm" class="h-8 text-[13px]" disabled={!!exporting || exportLocked} title={exportLocked ? 'Exporting the audit log is part of the Team plan' : undefined} onclick={() => download(f)}
+					>{#if exportLocked}<Lock class="size-3.5" />{:else}<Download class="size-3.5" />{/if}{exporting === f ? 'Exporting…' : label}</Button
+				>
+			{/each}
 		{/snippet}
 	</PageHead>
+	{#if exportLocked}<PlanLine>Exporting the audit log is part of the Team plan. Viewing and checking it stay free.</PlanLine>{/if}
 
 	<div class="flex flex-wrap items-center gap-3.5 rounded-xl border bg-card px-4.5 py-3.5">
 		{#if !check}

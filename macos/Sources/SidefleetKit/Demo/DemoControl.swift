@@ -11,6 +11,14 @@ struct DemoControl {
     private var audit: [JSONValue]
     private var nextID = 500
     private let start: Date
+    /// Whether the demo org's plan includes Balanced and Strict, its own policies and audit export:
+    /// yes, except for the tour's stop that shows what's locked without them.
+    var entitled = true
+
+    /// The `entitlements` a mode answer carries.
+    var entitlements: JSONValue {
+        ["enforcement": .bool(entitled), "custom_policies": .bool(entitled), "audit_export": .bool(entitled)]
+    }
 
     private static func iso(_ d: Date) -> JSONValue { .string(Timestamp.format(d)) }
 
@@ -424,6 +432,7 @@ struct DemoControl {
         case ("GET", "policies", 2):
             return try encode(.array(policies.sorted { ($0["priority"]?.double ?? 0) < ($1["priority"]?.double ?? 0) }.map { .object($0) }))
         case ("POST", "policies", 2):
+            guard entitled else { throw APIError.status(402, "Adding your own policies is part of the Team plan. You can still edit, turn off or delete the ones you have.") }
             guard let name = body?["name"]?.string, !name.isEmpty else { throw APIError.status(400, "a policy needs a name") }
             nextID += 1
             var p: [String: JSONValue] = body?.object ?? [:]
@@ -490,6 +499,7 @@ struct DemoControl {
             return try encode(["intact": true, "records": .number(Double(audit.count)), "broken_at": .null, "head": audit.first?["hash"] ?? .null,
                                "verified_at": Self.iso(now)])
         case ("GET", "audit", 3) where seg[2] == "export":
+            guard entitled else { throw APIError.status(402, "Exporting the audit log is part of the Team plan. Viewing and checking it stay free.") }
             let csv = query(q, "format") == "csv"
             var lines: [String] = []
             for r in audit.reversed() {

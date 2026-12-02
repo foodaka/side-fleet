@@ -55,6 +55,11 @@ public final class ControlStore {
     /// Owners change policies, suspend and reactivate.
     public var isOwner: Bool { fleet.isOwner }
 
+    /// What the org's plan includes, as the control plane last said (everything until it says).
+    public var entitlements: Entitlements { fleet.control?.entitlements ?? .all }
+    /// The modes the org can't switch to on its plan.
+    public var lockedModes: Set<EnforcementMode> { entitlements.lockedModes(current: fleet.enforcement) }
+
     /// The sidebar shows the whole section once there's something in it.
     public var hasActivity: Bool { (fleet.control?.decisions ?? 0) > 0 || (fleet.control?.pendingApprovals ?? 0) > 0 }
 

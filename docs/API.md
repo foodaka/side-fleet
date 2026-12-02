@@ -284,8 +284,15 @@ every mode except `off`, where nothing is checked.
 
 | Method | Path | |
 |---|---|---|
-| `GET` | `/v1/control/mode` | `{mode, chosen, chosen_at, edited, decisions, pending_approvals}`. `chosen` says whether the org has been through the safety step; `edited` lists `{id, name}` of seeded policies changed by hand; `decisions` counts the tool calls checked so far |
-| `PUT` | `/v1/control/mode` `{mode}` | org owners. Sets the mode (marking the safety step done), applies the preset and answers like `GET`, plus `skipped`: the hand-edited policies the preset left alone. Audited as `enforcement.changed` |
+| `GET` | `/v1/control/mode` | `{mode, chosen, chosen_at, edited, decisions, pending_approvals, plan, entitlements}`. `chosen` says whether the org has been through the safety step; `edited` lists `{id, name}` of seeded policies changed by hand; `decisions` counts the tool calls checked so far; `plan` is the org's plan and `entitlements` is `{enforcement, custom_policies, audit_export}`, what it includes (below) |
+| `PUT` | `/v1/control/mode` `{mode}` | org owners. Sets the mode (marking the safety step done), applies the preset and answers like `GET`, plus `skipped`: the hand-edited policies the preset left alone. Audited as `enforcement.changed`. `402` for `balanced` or `strict` when `entitlements.enforcement` is false, unless the org is already in that mode |
+
+On a hosted control plane with `SIDEFLEET_PLAN_GATES` set (`HOSTED.md`, "Plan limits"), an org
+that isn't on the `team` plan has all three `entitlements` false: switching to `balanced` or
+`strict`, adding a policy and exporting the audit log answer `402` with a message naming the Team
+plan. Otherwise, and always in the default org, all three are true. An org already enforcing keeps
+its mode; the plan never changes it. A client that gets no `entitlements` (an older control plane)
+treats them as all true.
 | `GET` | `/v1/control/insight` | what watch mode saw since the mode was chosen: `{mode, since, tasks, checked, would_need_approval, would_deny, items}`, where each item is `{outcome, command, tool, task, run_id, policy}` for a call that would have needed approval or been blocked, newest first (at most 10) |
 
 ### Agents
@@ -353,7 +360,8 @@ same redaction as run events before they are stored.
 
 ### Policies
 
-A policy says what happens when an agent tries a matching action:
+A policy says what happens when an agent tries a matching action. Adding one answers `402` when the
+org's `entitlements.custom_policies` is false; editing, turning off and deleting stay open.
 
 ```json
 {
@@ -435,7 +443,8 @@ An append-only record of agent registration and changes, policy changes, permiss
 approval requests and decisions, denied actions, task cancellations, suspensions, credential
 revocations and reactivations. The database refuses to update or delete a record. Each record
 stores the SHA-256 of the record before it in the org (`prev_hash`) and its own `hash` over its
-contents and `prev_hash`, so changing or removing one breaks the chain from there on.
+contents and `prev_hash`, so changing or removing one breaks the chain from there on. Export
+answers `402` when the org's `entitlements.audit_export` is false; listing and verifying stay open.
 
 ```json
 {

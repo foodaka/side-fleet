@@ -18,14 +18,19 @@ struct PoliciesScreen: View {
     var body: some View {
         CPPage(title: "Policies",
                detail: "Checked at the tool-call boundary before anything runs. Lowest priority number wins. If evaluation is unavailable, protected actions are denied.") {
-            Button {
-                creating = true
-                draft = PolicyDraft()
-            } label: {
-                Label("New policy", systemImage: "plus")
+            let locked = !control.entitlements.customPolicies
+            HStack(spacing: 8) {
+                if locked { PlanChip() }
+                Button {
+                    creating = true
+                    draft = PolicyDraft()
+                } label: {
+                    Label("New policy", systemImage: locked ? "lock" : "plus")
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(!owner || locked)
+                .help(locked ? Entitlements.customPoliciesLine : "")
             }
-            .buttonStyle(PrimaryButtonStyle())
-            .disabled(!owner)
         } content: {
             ModeControl()
             if control.policies?.isEmpty == true && stores.fleet.enforcement == .off {
@@ -216,40 +221,83 @@ struct PoliciesScreen: View {
     }
 }
 
-/// The org's safety level, as the safety step offers it, plus Off.
+/// The org's safety level, as the safety step offers it, plus Off. Balanced and Strict are locked
+/// when the org's plan doesn't include them, except the one it's already in.
 private struct ModeControl: View {
     @Environment(Stores.self) private var stores
     @State private var busy = false
+    /// Leaving Balanced or Strict for a level it can't come back from: asked first.
+    @State private var confirming: EnforcementMode?
 
     var body: some View {
         let mode = stores.fleet.enforcement
-        HStack(alignment: .center, spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Safety level").font(SF.font(13.5, .semibold))
-                Text(mode == .off ? "Off: nothing is checked." : mode.detail).font(SF.font(12)).foregroundStyle(SF.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            Picker("Safety level", selection: Binding(get: { mode }, set: { next in
-                guard next != mode else { return }
-                busy = true
-                Task {
-                    await stores.control.setMode(next)
-                    busy = false
+        let locked = stores.control.lockedModes
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Safety level").font(SF.font(13.5, .semibold))
+                    Text(mode == .off ? "Off: nothing is checked." : mode.detail).font(SF.font(12)).foregroundStyle(SF.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            })) {
-                Text("Off").tag(EnforcementMode.off)
-                ForEach(EnforcementMode.choices) { m in Text(m.title).tag(m) }
+                Spacer()
+                Picker("Safety level", selection: Binding(get: { mode }, set: { next in
+                    guard next != mode, !locked.contains(next) else { return }
+                    if stores.control.entitlements.leavingForGood(from: mode, to: next) {
+                        confirming = next
+                    } else {
+                        change(to: next)
+                    }
+                })) {
+                    Text("Off").tag(EnforcementMode.off)
+                    ForEach(EnforcementMode.choices) { m in Text(m.title).tag(m).selectionDisabled(locked.contains(m)) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 360)
+                .disabled(busy || !stores.control.isOwner)
+                .help(stores.control.isOwner ? (locked.isEmpty ? "Changing it rewrites the default policies; ones edited by hand stay" : Entitlements.enforcementLine) : "Only org owners change the safety level")
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 360)
-            .disabled(busy || !stores.control.isOwner)
-            .help(stores.control.isOwner ? "Changing it rewrites the default policies; ones edited by hand stay" : "Only org owners change the safety level")
+            if !locked.isEmpty { PlanLine(text: Entitlements.enforcementLine) }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .card(cornerRadius: 12)
+        .alert(Entitlements.leaveQuestion(to: confirming ?? .watch).title, isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } })) {
+            Button("Switch", role: .destructive) {
+                if let next = confirming { change(to: next) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(Entitlements.leaveQuestion(to: confirming ?? .watch).message)
+        }
+    }
+
+    private func change(to next: EnforcementMode) {
+        busy = true
+        Task {
+            await stores.control.setMode(next)
+            busy = false
+        }
+    }
+}
+
+/// "Team plan", on something the org's plan doesn't include.
+struct PlanChip: View {
+    var body: some View {
+        CPChip(label: Labelled("Team plan", .off), dot: false)
+    }
+}
+
+/// One line under something the org's plan doesn't include: what it's part of, and a link to the plans.
+struct PlanLine: View {
+    var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(text).foregroundStyle(SF.muted)
+            Link("See plans", destination: Entitlements.plansURL).foregroundStyle(SF.ink)
+        }
+        .font(SF.font(12.5))
     }
 }
 

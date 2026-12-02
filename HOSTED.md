@@ -19,7 +19,7 @@ The same binary runs both ways. Which one depends on the environment:
 | People sign in with | the developer key | GitHub |
 | Data lives in | the built-in *default* org | one org per person (personal), plus team orgs |
 | Machines connect with | a static worker token, or approval on the page | a per-org token, or approval on the page |
-| Plan limits | none | free / pro, see below |
+| Plan limits | none | free / pro / team, see below |
 
 Both can be on at once: on a hosted control plane, a developer key and static tokens (if set) act
 in the default org, which no GitHub user can see. Existing self-hosted installs keep working
@@ -60,12 +60,22 @@ unchanged; their data moves to the default org when migration `0014` runs.
   |---|---|---|
   | free | 2 | 2 |
   | pro | 10 | 10 |
+  | team | 50 | 50 |
   | default org (self-hosting) | unlimited | unlimited |
 
   A new machine beyond the limit is refused at registration and at approval with **402**; a new
   run or reply beyond it with **402**; claims never start more runs than the plan allows. Removing
-  a machine (`DELETE /v1/workers/:id`, "Remove" on an offline machine) frees its slot. There is no
-  billing integration yet: the plan is the `orgs.plan` column, changed by an operator.
+  a machine (`DELETE /v1/workers/:id`, "Remove" on an offline machine) frees its slot.
+
+  Governance is the Team plan's, once an operator sets `SIDEFLEET_PLAN_GATES=1` (or `true`, `yes`).
+  Then an org on free or pro gets **402** for switching to Balanced or Strict, for adding a policy
+  (`POST /v1/policies`) and for exporting the audit log (`GET /v1/audit/export`). Watch only,
+  editing, turning off and deleting policies, "Always allow" and reading and verifying the audit
+  log stay open. An org already in Balanced or Strict keeps it: the plan never changes its mode,
+  and it can apply it again or leave, but not come back. Unset, nothing is refused, and the default
+  org never is. `GET /v1/control/mode` says what the org's plan includes (`docs/API.md`,
+  "Enforcement modes"). The plan is the `orgs.plan` column. An operator changes it, or billing does
+  where that is set up.
 
 ## What the hosted service stores
 

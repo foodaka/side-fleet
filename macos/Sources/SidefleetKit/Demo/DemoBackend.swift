@@ -9,6 +9,10 @@ public final class DemoBackend: Backend, Sendable {
 
     public func setOrg(_ id: String) {}
 
+    /// The tour: show the org as one whose plan doesn't include governance (Balanced and Strict,
+    /// its own policies, audit export), or back as it was.
+    public func setEntitled(_ yes: Bool) async { await world.setEntitled(yes) }
+
     public func send(_ method: String, _ path: String, body: JSONValue?) async throws -> Data {
         try await world.handle(method, path, body)
     }
@@ -254,6 +258,9 @@ private actor DemoWorld {
             guard let m = body?["mode"]?.string, ["off", "watch", "balanced", "strict"].contains(m) else {
                 throw APIError.status(400, "mode must be off, watch, balanced or strict")
             }
+            if !control.entitled, ["balanced", "strict"].contains(m), m != mode {
+                throw APIError.status(402, "Balanced and Strict are part of the Team plan. Watch only stays free: it records what they would have stopped.")
+            }
             mode = m
             modeChosenAt = now
             return try encode(controlMode(skipped: [["id": "pol-shell", "name": "Shell in worktree"]]))
@@ -432,8 +439,11 @@ private actor DemoWorld {
 
     private func controlMode(skipped: [JSONValue]) -> JSONValue {
         ["mode": .string(mode), "chosen": true, "chosen_at": .string(Timestamp.format(modeChosenAt)), "edited": .array([]),
-         "decisions": 412, "pending_approvals": .number(Double(runs.values.filter(\.waitingOnApproval).count)), "skipped": .array(skipped)]
+         "decisions": 412, "pending_approvals": .number(Double(runs.values.filter(\.waitingOnApproval).count)), "skipped": .array(skipped),
+         "plan": .string(control.entitled ? "pro" : "free"), "entitlements": control.entitlements]
     }
+
+    func setEntitled(_ yes: Bool) { control.entitled = yes }
 
     // MARK: Building runs
 

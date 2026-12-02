@@ -320,6 +320,34 @@ export interface ModeState {
 	pending_approvals: number;
 	/** After a PUT: the hand-edited policies the preset left alone. */
 	skipped?: { id: string; name: string }[];
+	/** The org's plan; missing from an older control plane. */
+	plan?: string;
+	/** What the plan includes; missing means everything. */
+	entitlements?: Entitlements;
+}
+
+/** What an org's plan includes. Everything unless an operator turned the plan gates on. */
+export interface Entitlements {
+	/** Balanced and Strict. */
+	enforcement: boolean;
+	/** Adding policies of its own. */
+	custom_policies: boolean;
+	audit_export: boolean;
+}
+
+export const ALL_ENTITLEMENTS: Entitlements = { enforcement: true, custom_policies: true, audit_export: true };
+export const PLANS_URL = 'https://www.sidefleet.xyz/#pricing';
+export const ENFORCEMENT_ON_TEAM = 'Balanced and Strict are part of the Team plan.';
+
+/** The modes an org can't switch to on its plan. The one it's in is never locked. */
+export function lockedModes(e: Entitlements, current: Mode | null): Mode[] {
+	if (e.enforcement) return [];
+	return (['balanced', 'strict'] as const).filter((m) => m !== current);
+}
+
+/** Leaving `from` for `to` can't be undone on this plan: ask first. */
+export function leavingForGood(e: Entitlements, from: Mode | null, to: Mode): boolean {
+	return !e.enforcement && from !== to && (from === 'balanced' || from === 'strict');
 }
 
 export interface Insight {

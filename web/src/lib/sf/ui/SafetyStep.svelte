@@ -31,7 +31,7 @@
 			Sidefleet checks every command an agent runs before it runs. Pick a starting point; you can fine-tune each rule later.
 		</p>
 	</header>
-	<SafetyChoice bind:value={choice} disabled={busy} />
+	<SafetyChoice bind:value={choice} disabled={busy} locked={control.locked} />
 	<div class="flex flex-wrap items-center justify-between gap-4">
 		<span class="text-[13px] text-muted-foreground">Change it any time under Control plane, Policies.</span>
 		<Button class="h-10 rounded-full px-6" onclick={save} disabled={busy}>{busy ? 'Saving…' : 'Continue'}</Button>

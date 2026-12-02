@@ -44,10 +44,9 @@ public enum Rooms {
 
 extension Format {
     /// `git clone https://github.com/acme/web.git` for a repo known by its remote; nothing for a bare folder name.
+    /// A room's repo is free text, so anything that isn't plainly `host/owner/repo` gets no command to copy.
     public static func repoCloneCommand(_ key: String?) -> String {
-        guard let key, !key.isEmpty else { return "" }
-        let parts = key.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count >= 3, parts[0].contains(".") else { return "" }
+        guard let key, key.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]+)?(/[A-Za-z0-9._-]+){2,}$"#, options: .regularExpression) != nil else { return "" }
         return "git clone https://\(key).git"
     }
 }

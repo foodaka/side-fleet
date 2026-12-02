@@ -232,6 +232,11 @@ async fn rooms_brief_their_tasks_and_merge_them_into_one_branch() {
     let env = TestEnv::start_hosted().await;
     let (alice, bob, alice_m, bob_m) = team(&env).await;
 
+    // A room's repo is one line: the page offers it as a command to copy.
+    for bad in ["github.com/acme/proj\nrm -rf ~", "github.com/acme/proj\u{1b}[2K"] {
+        let (s, _) = alice.call(Method::POST, "/v1/rooms", Some(json!({"name": "x", "goal": "", "repo": bad}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad:?}");
+    }
     let (s, room) = alice.call(Method::POST, "/v1/rooms", Some(json!({"name": "Apple Pay", "goal": "Add Apple Pay to checkout.", "repo": "proj"}))).await;
     assert_eq!(s, StatusCode::CREATED, "{room}");
     let rid = room["id"].as_str().unwrap().to_string();

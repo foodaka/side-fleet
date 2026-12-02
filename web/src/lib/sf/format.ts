@@ -235,11 +235,14 @@ export function repoLabel(key: string | null | undefined): string {
 	return rest.length >= 2 && first.includes('.') ? rest.join('/') : key;
 }
 
-/** A command that clones the repo, or '' when only its folder name is known. */
+/** `host/owner/repo` and nothing else: what goes into a command people paste in a terminal. */
+const CLONABLE = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:[0-9]+)?(\/[A-Za-z0-9._-]+){2,}$/;
+
+/** A command that clones the repo, or '' when only its folder name is known. A room's repo is
+ * free text, so anything that isn't plainly `host/owner/repo` gets no command to copy. */
 export function repoCloneCommand(key: string | null | undefined): string {
-	if (!key) return '';
-	const [first, ...rest] = key.split('/');
-	return rest.length >= 2 && first.includes('.') ? `git clone https://${key}.git` : '';
+	if (!key || !CLONABLE.test(key)) return '';
+	return `git clone https://${key}.git`;
 }
 
 /** "1 repo", "2 repos", "0 repos": a count with its noun (`many` when it isn't just an added s). */

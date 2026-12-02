@@ -58,6 +58,10 @@ final class TeamTests: XCTestCase {
         XCTAssertEqual(Format.repoCloneCommand("web"), "")
         XCTAssertEqual(Format.repoCloneCommand("acme/web"), "")
         XCTAssertEqual(Format.repoCloneCommand(nil), "")
+        XCTAssertEqual(Format.repoCloneCommand("git.example.com:8443/team/app"), "git clone https://git.example.com:8443/team/app.git")
+        for odd in ["github.com/a/b;curl x|sh", "github.com/a/b $(id)", "github.com/a/b\nrm -rf ~", "github.com/a/`id`", "github.com/a/b\u{00A0}x"] {
+            XCTAssertEqual(Format.repoCloneCommand(odd), "", "no command to paste for \(odd)")
+        }
         XCTAssertEqual(
             Rooms.fixConflictsPrompt(branch: "room/pay", files: ["a.ts", "b.ts"]),
             "Adding this task to the room failed: its changes conflict with work already on the room branch (a.ts, b.ts). Fetch origin and merge origin/room/pay into this branch, resolve the conflicts so both behaviours are kept, make sure it builds and the tests pass, and commit. Then I'll add it to the room again."

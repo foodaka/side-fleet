@@ -1,0 +1,55 @@
+# Sidefleet
+
+> Sidefleet runs Claude Code, Codex and opencode on machines you own, and you drive them from a web page on any device. Each task runs in its own git worktree and streams every step back live. The worker is MIT open source; the control plane is source-available under FSL-1.1-ALv2 and free to self-host for your own use. The hosted version is free for 2 machines.
+
+A control plane, `sidefleet serve`, holds the task queue and serves the web page and an HTTP API, backed by Postgres. A worker (`sidefleet run`) on each of your machines calls out to it over HTTP, claims tasks and runs the agent's own CLI in the repo. Machines never open a port.
+
+Key facts:
+
+- Agents: Claude Code, Codex and opencode. opencode reaches other models through its providers, such as OpenRouter or a local Ollama.
+- Claude Code and Codex need no API keys. Sidefleet uses the sign-in already on each machine, so usage counts against that account's plan.
+- Your code stays on your machines. The control plane only sees the agent's narration and tool calls, with secrets redacted on the worker and again on the control plane.
+- Each task gets its own `sidefleet/<id>` branch in a git worktree, so several tasks on one repo run side by side. Tasks go to the least busy machine that has the repo and the agent, or to one you pin.
+- Policies check each Claude Code command before it runs: it runs, waits for a person to approve it, or is blocked. For Codex and opencode, suspending the agent stops its running tasks and keeps it from getting new ones. Every decision goes into a hash-chained audit log.
+- Platforms: macOS and Linux, each on arm64 and x86_64. The Mac app needs macOS 14 or later.
+- Licenses: the worker, the `sidefleet` CLI and the Mac app are MIT. The control plane, meaning the server, the web page and this site, is FSL-1.1-ALv2, and each version becomes Apache 2.0 two years after release.
+
+## Get started
+
+- [Hosted, free for 2 machines](https://app.sidefleet.xyz/auth/github/login): sign in with GitHub, then connect a machine
+- Install the CLI on a machine: `curl -fsSL https://raw.githubusercontent.com/foodaka/side-fleet/main/install.sh | sh`
+- Connect it to the hosted control plane: `sidefleet connect --control https://app.sidefleet.xyz`
+- Or host it yourself: `sidefleet up` starts the control plane with its own Postgres in Docker and connects the machine it runs on
+- [Mac app](https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg): signed and notarized, for macOS 14 or later
+
+## Docs
+
+- [README](https://raw.githubusercontent.com/foodaka/side-fleet/main/README.md): features, install, quick start and configuration
+- [Self-hosting](https://raw.githubusercontent.com/foodaka/side-fleet/main/HOSTING.md): running your own control plane
+- [Hosted control plane](https://raw.githubusercontent.com/foodaka/side-fleet/main/HOSTED.md): how the multi-tenant version works and its plan limits
+- [HTTP API](https://raw.githubusercontent.com/foodaka/side-fleet/main/docs/API.md): every endpoint the web page and workers use
+
+## Guides
+
+- [Guardrails](https://www.sidefleet.xyz/guardrails): how each Claude Code command is checked, what Watch only, Balanced and Strict do, approvals and the audit log
+- [Blog](https://www.sidefleet.xyz/blog): practical guides to running coding agents on your own machines
+- [How to run Claude Code on multiple machines at once](https://www.sidefleet.xyz/blog/run-claude-code-on-multiple-machines): Run Claude Code, Codex and opencode on a laptop, a Mac mini and a VPS from one page. Each task goes to the least busy machine that has the repo and the agent
+- [Git worktrees for parallel coding agents](https://www.sidefleet.xyz/blog/git-worktrees-for-parallel-coding-agents): Two agents in one checkout trip over each other. How git worktrees keep parallel Claude Code, Codex or opencode runs apart, with the commands and the gotchas
+- [Hit your Claude Code usage limit? How to keep the task going](https://www.sidefleet.xyz/blog/claude-code-usage-limit): When Claude Code or Codex hits its usage limit mid-task, move the task to a machine on another account, or fork it into opencode with an OpenRouter model
+- [opencode with OpenRouter: run Kimi K2, GLM or DeepSeek as your coding agent](https://www.sidefleet.xyz/blog/opencode-openrouter-coding-agent): Set up opencode with an OpenRouter key on each machine, pick any provider/model per task, and run open models such as Kimi K2 next to Claude Code and Codex
+- [Run coding agents from Telegram, WhatsApp or Discord over MCP](https://www.sidefleet.xyz/blog/coding-agents-from-chat-apps-mcp): Connect the assistant you already chat with to Sidefleet over MCP, then start, follow and approve Claude Code, Codex or opencode tasks from a chat message
+- [Get a phone notification when your coding agent finishes or needs you](https://www.sidefleet.xyz/blog/coding-agent-notifications): Push alerts when a Claude Code, Codex or opencode task finishes, fails, hits a usage limit or waits for approval: how to set them up and what they contain
+- [How to run Claude Code unattended without giving it free rein](https://www.sidefleet.xyz/blog/run-claude-code-unattended-safely): Let Claude Code run for hours with full access while risky commands wait for your OK: permission modes, policy checks, approvals from your phone, an audit log
+- [Keep a coding agent running when your laptop goes to sleep](https://www.sidefleet.xyz/blog/keep-coding-agent-running-when-laptop-sleeps): A closed lid stops Claude Code or Codex mid-task. Keep the Mac awake, run agents on a machine that stays on, or let the task move to another machine
+- [Self-host the control plane, or use the hosted plan?](https://www.sidefleet.xyz/blog/self-hosted-vs-hosted-control-plane): Compare running Sidefleet's control plane yourself with the hosted plan: setup, machine limits, sign-in, push, teams, stored data and license, with commands
+- [What an AI coding agent audit log should record, and how to trust it](https://www.sidefleet.xyz/blog/ai-coding-agent-audit-log): What to log when coding agents run commands, which fields answer an auditor, and how an append-only, hash-chained log proves nobody edited it
+
+## Source
+
+- [GitHub repository](https://github.com/foodaka/side-fleet): Rust server and worker, Svelte web page, native Mac app
+- [License](https://raw.githubusercontent.com/foodaka/side-fleet/main/LICENSE): which parts are MIT and which are FSL-1.1-ALv2
+
+## Optional
+
+- [Website](https://www.sidefleet.xyz/): the full product page, with the FAQ
+- [Book a demo](https://www.sidefleet.xyz/#demo)

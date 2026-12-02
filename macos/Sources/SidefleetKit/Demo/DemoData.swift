@@ -62,7 +62,13 @@ enum DemoData {
         // What each alias runs, as a worker reads it from Claude Code: the picker's versions come from here.
         let claude: JSONValue = ["version": "2.4.1", "signed_in": true, "models": ["sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5", "fable": "claude-fable-5-2", "haiku": "claude-haiku-5-5"]]
         let codex: JSONValue = ["version": "0.61.0", "signed_in": true, "models": ["gpt-6-luna", "gpt-6-luna-mini"]]
-        let opencode: JSONValue = ["version": "0.9.2", "models": ["moonshotai/kimi-k2", "deepseek/deepseek-v4"], "models_total": 2]
+        let opencodeModels: [JSONValue] = [
+            "anthropic/claude-haiku-5-5", "anthropic/claude-sonnet-5-5", "deepseek/deepseek-v4", "deepseek/deepseek-v4-flash",
+            "google/gemini-3-flash", "google/gemini-3-pro", "meta-llama/llama-5-70b", "mistralai/devstral-2",
+            "moonshotai/kimi-k2", "moonshotai/kimi-k2-thinking", "openrouter/deepseek/deepseek-v4-free", "qwen/qwen3-coder-plus",
+            "qwen/qwen3-coder-flash", "x-ai/grok-5-fast",
+        ]
+        let opencode: JSONValue = ["version": "0.9.2", "models": .array(opencodeModels), "models_total": .number(Double(opencodeModels.count))]
         return [
             worker("hetzner-vps", "Hetzner VPS", os: "linux", cores: 8, cpu: 63, memUsed: 9.6, memTotal: 16, diskFree: 151, diskTotal: 320, up: 864_000, parallel: 2, online: true, agents: ["claude": claude, "opencode": opencode], repos: ["acme/storefront", "acme/cli"], seen: now),
             worker("mac-mini", "Mac mini", os: "macos", cores: 10, cpu: 18, memUsed: 13.8, memTotal: 32, diskFree: 412, diskTotal: 1000, up: 864_000, parallel: 3, online: true, agents: ["claude": claude, "codex": codex], repos: ["acme/storefront", "acme/cli", "acme/docs"], seen: now),

@@ -96,6 +96,14 @@ final class WebParityTests: XCTestCase {
         for (i, o) in pairs("picker") { XCTAssertEqual(Format.pickerModelName(i), o, i) }
         for (i, o) in pairs("repoLabel") { XCTAssertEqual(Format.repoLabel(i), o, i) }
 
+        let searched = f?["searchModels"]
+        let all = searched?["models"]?.array?.compactMap(\.string) ?? []
+        XCTAssertFalse(all.isEmpty)
+        for item in searched?["cases"]?.array ?? [] {
+            let a = item.array ?? []
+            XCTAssertEqual(Format.searchModels(all, query: a[0].string ?? ""), a[1].array?.compactMap(\.string), a[0].string ?? "")
+        }
+
         for item in f?["valid"]?.array ?? [] {
             let a = item.array ?? []
             let agent = AgentID(rawValue: a[0].string ?? "") ?? .claude

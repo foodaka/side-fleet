@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+	<meta name="color-scheme" content="light dark" />
+	<meta name="theme-color" content="#fbfbfa" media="(prefers-color-scheme: light)" />
+	<meta name="theme-color" content="#121211" media="(prefers-color-scheme: dark)" />
+	<title>AI coding agent audit logs for compliance · Sidefleet</title>
+	<meta name="description" content="What to log when coding agents run commands, which fields answer an auditor, and how an append-only, hash-chained log proves nobody edited it." />
+	<link rel="canonical" href="https://www.sidefleet.xyz/blog/ai-coding-agent-audit-log" />
+	<meta property="og:type" content="article" />
+	<meta property="og:site_name" content="Sidefleet" />
+	<meta property="og:title" content="An audit log for AI coding agents you can check" />
+	<meta property="og:description" content="What to log when coding agents run commands, which fields answer an auditor, and how an append-only, hash-chained log proves nobody edited it." />
+	<meta property="og:url" content="https://www.sidefleet.xyz/blog/ai-coding-agent-audit-log" />
+	<meta property="og:image" content="https://www.sidefleet.xyz/brand/og.png" />
+	<meta property="og:image:width" content="1200" />
+	<meta property="og:image:height" content="630" />
+	<meta property="og:image:alt" content="The Sidefleet mark beside the line: Your machines. Your agents. One page." />
+	<meta property="article:published_time" content="2026-12-02" />
+	<meta property="article:modified_time" content="2026-12-02" />
+	<meta name="twitter:card" content="summary_large_image" />
+	<meta name="twitter:title" content="An audit log for AI coding agents you can check" />
+	<meta name="twitter:description" content="What to log when coding agents run commands, which fields answer an auditor, and how an append-only, hash-chained log proves nobody edited it." />
+	<meta name="twitter:image" content="https://www.sidefleet.xyz/brand/og.png" />
+	<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","@id":"https://www.sidefleet.xyz/blog/ai-coding-agent-audit-log#article","headline":"What an AI coding agent audit log should record, and how to trust it","description":"What to log when coding agents run commands, which fields answer an auditor, and how an append-only, hash-chained log proves nobody edited it.","url":"https://www.sidefleet.xyz/blog/ai-coding-agent-audit-log","mainEntityOfPage":"https://www.sidefleet.xyz/blog/ai-coding-agent-audit-log","datePublished":"2026-12-02","dateModified":"2026-12-02","image":"https://www.sidefleet.xyz/brand/og.png","inLanguage":"en","wordCount":1153,"keywords":["AI coding agent audit log","AI agent audit trail","AI agent compliance","Claude Code audit log","tamper-evident audit log"],"author":{"@type":"Organization","@id":"https://www.sidefleet.xyz/#org","name":"Sidefleet","url":"https://www.sidefleet.xyz/","logo":{"@type":"ImageObject","url":"https://www.sidefleet.xyz/brand/icon-512.png","width":512,"height":512}},"publisher":{"@id":"https://www.sidefleet.xyz/#org"},"isPartOf":{"@type":"Blog","@id":"https://www.sidefleet.xyz/blog#blog","name":"Sidefleet blog","url":"https://www.sidefleet.xyz/blog"},"about":{"@type":"SoftwareApplication","name":"Sidefleet","url":"https://www.sidefleet.xyz/","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Sidefleet","item":"https://www.sidefleet.xyz/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://www.sidefleet.xyz/blog"},{"@type":"ListItem","position":3,"name":"What an AI coding agent audit log should record, and how to trust it","item":"https://www.sidefleet.xyz/blog/ai-coding-agent-audit-log"}]}]}</script>
+	<link rel="icon" href="/brand/favicon.ico" sizes="48x48" />
+	<link rel="icon" type="image/svg+xml" href="/brand/mark-small.svg" />
+	<link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
+	<link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
+	<link rel="stylesheet" href="/styles.css" />
+	<link rel="stylesheet" href="/blog/blog.css" />
+	<!-- Vercel Web Analytics: no cookies; the script is served by Vercel, so it 404s on a local preview. -->
+	<script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>
+	<script defer src="/_vercel/insights/script.js"></script>
+	<script defer src="/blog/blog.js"></script>
+</head>
+<body>
+	<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+		<defs>
+			<symbol id="logo" viewBox="0 0 32 32"><g fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".95"><path d="M6.00 16.00 L6.79 15.73 L7.52 15.49 L8.19 15.23 L8.80 14.96 L9.35 14.69 L9.86 14.40 L10.31 14.11 L10.73 13.81 L11.11 13.52 L11.46 13.22 L11.79 12.92 L12.10 12.62 L12.39 12.32 L12.68 12.02 L12.97 11.71 L13.25 11.41 L13.55 11.10 L13.85 10.78 L14.16 10.47 L14.49 10.15 L14.84 9.83 L15.20 9.51 L15.59 9.20 L16.01 8.89 L16.44 8.59 L16.91 8.31 L17.40 8.04 L17.91 7.79 L18.46 7.57 L19.03 7.37 L19.62 7.21 L20.24 7.08 L20.87 6.99 L21.54 6.93 L22.22 6.92 L22.92 6.94 L23.65 7.00 L24.41 7.11 L25.19 7.26 L26.00 7.50" stroke="#3fb8c9"/><path d="M6.00 16.00 L6.80 15.98 L7.56 15.94 L8.27 15.86 L8.94 15.76 L9.57 15.63 L10.16 15.48 L10.72 15.31 L11.25 15.12 L11.75 14.90 L12.22 14.67 L12.67 14.43 L13.09 14.16 L13.50 13.89 L13.89 13.61 L14.26 13.31 L14.62 13.01 L14.98 12.70 L15.32 12.39 L15.66 12.07 L16.00 11.75 L16.34 11.43 L16.68 11.11 L17.02 10.80 L17.38 10.49 L17.74 10.19 L18.11 9.89 L18.50 9.61 L18.91 9.34 L19.33 9.07 L19.78 8.83 L20.25 8.60 L20.75 8.38 L21.28 8.19 L21.84 8.02 L22.43 7.87 L23.06 7.74 L23.73 7.64 L24.44 7.56 L25.20 7.52 L26.00 7.50" stroke="#5c98ff"/><path d="M6.00 16.00 L6.81 16.24 L7.59 16.39 L8.35 16.50 L9.08 16.56 L9.78 16.58 L10.46 16.57 L11.13 16.51 L11.76 16.42 L12.38 16.29 L12.97 16.13 L13.54 15.93 L14.09 15.71 L14.60 15.46 L15.09 15.19 L15.56 14.91 L15.99 14.61 L16.41 14.30 L16.80 13.99 L17.16 13.67 L17.51 13.35 L17.84 13.03 L18.15 12.72 L18.45 12.40 L18.75 12.09 L19.03 11.79 L19.32 11.48 L19.61 11.18 L19.90 10.88 L20.21 10.58 L20.54 10.28 L20.89 9.98 L21.27 9.69 L21.69 9.39 L22.14 9.10 L22.65 8.81 L23.20 8.54 L23.81 8.27 L24.48 8.01 L25.21 7.77 L26.00 7.50" stroke="#6f7cff"/><path d="M6.00 16.00 L6.81 15.76 L7.59 15.61 L8.35 15.50 L9.08 15.44 L9.78 15.42 L10.46 15.43 L11.13 15.49 L11.76 15.58 L12.38 15.71 L12.97 15.87 L13.54 16.07 L14.09 16.29 L14.60 16.54 L15.09 16.81 L15.56 17.09 L15.99 17.39 L16.41 17.70 L16.80 18.01 L17.16 18.33 L17.51 18.65 L17.84 18.97 L18.15 19.28 L18.45 19.60 L18.75 19.91 L19.03 20.21 L19.32 20.52 L19.61 20.82 L19.90 21.12 L20.21 21.42 L20.54 21.72 L20.89 22.02 L21.27 22.31 L21.69 22.61 L22.14 22.90 L22.65 23.19 L23.20 23.46 L23.81 23.73 L24.48 23.99 L25.21 24.23 L26.00 24.50" stroke="#ff6fae"/><path d="M6.00 16.00 L6.80 16.02 L7.56 16.06 L8.27 16.14 L8.94 16.24 L9.57 16.37 L10.16 16.52 L10.72 16.69 L11.25 16.88 L11.75 17.10 L12.22 17.33 L12.67 17.57 L13.09 17.84 L13.50 18.11 L13.89 18.39 L14.26 18.69 L14.62 18.99 L14.98 19.30 L15.32 19.61 L15.66 19.93 L16.00 20.25 L16.34 20.57 L16.68 20.89 L17.02 21.20 L17.38 21.51 L17.74 21.81 L18.11 22.11 L18.50 22.39 L18.91 22.66 L19.33 22.93 L19.78 23.17 L20.25 23.40 L20.75 23.62 L21.28 23.81 L21.84 23.98 L22.43 24.13 L23.06 24.26 L23.73 24.36 L24.44 24.44 L25.20 24.48 L26.00 24.50" stroke="#f7797d"/><path d="M6.00 16.00 L6.79 16.27 L7.52 16.51 L8.19 16.77 L8.80 17.04 L9.35 17.31 L9.86 17.60 L10.31 17.89 L10.73 18.19 L11.11 18.48 L11.46 18.78 L11.79 19.08 L12.10 19.38 L12.39 19.68 L12.68 19.98 L12.97 20.29 L13.25 20.59 L13.55 20.90 L13.85 21.22 L14.16 21.53 L14.49 21.85 L14.84 22.17 L15.20 22.49 L15.59 22.80 L16.01 23.11 L16.44 23.41 L16.91 23.69 L17.40 23.96 L17.91 24.21 L18.46 24.43 L19.03 24.63 L19.62 24.79 L20.24 24.92 L20.87 25.01 L21.54 25.07 L22.22 25.08 L22.92 25.06 L23.65 25.00 L24.41 24.89 L25.19 24.74 L26.00 24.50" stroke="#f08a2e"/></g><g fill="currentColor"><circle cx="6.0" cy="16.0" r="3.2"/><circle cx="26.0" cy="7.5" r="3.2"/><circle cx="26.0" cy="24.5" r="3.2"/></g></symbol><symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" d="M12 1.5a10.5 10.5 0 0 0-3.32 20.46c.53.1.72-.23.72-.5v-1.8c-2.92.63-3.54-1.25-3.54-1.25-.48-1.22-1.17-1.54-1.17-1.54-.95-.65.08-.64.08-.64 1.05.08 1.6 1.08 1.6 1.08.94 1.6 2.46 1.14 3.06.87.1-.68.37-1.14.66-1.4-2.33-.27-4.78-1.17-4.78-5.18 0-1.15.41-2.08 1.08-2.82-.1-.26-.47-1.33.1-2.78 0 0 .88-.28 2.88 1.07a10 10 0 0 1 5.24 0c2-1.35 2.88-1.07 2.88-1.07.57 1.45.21 2.52.1 2.78.68.74 1.08 1.67 1.08 2.82 0 4.02-2.45 4.9-4.79 5.16.38.33.71.97.71 1.96v2.9c0 .28.19.61.73.5A10.5 10.5 0 0 0 12 1.5Z" /></symbol>
+		</defs>
+	</svg>
+
+	<header class="nav">
+		<div class="nav-in">
+			<a class="brand" href="/" aria-label="Sidefleet home"><svg><use href="#logo" /></svg>Sidefleet</a>
+			<nav class="nav-links" aria-label="Sections">
+				<a href="/#how">How it works</a>
+				<a href="/#fleet">Fleet</a>
+				<a href="/guardrails">Guardrails</a>
+				<a href="/#security">Security</a>
+				<a href="/#hosted">Hosted</a>
+				<a href="/blog">Blog</a>
+			</nav>
+			<div class="nav-end">
+				<a class="nav-gh" href="https://github.com/foodaka/side-fleet"><svg><use href="#i-github" /></svg><span>GitHub</span></a>
+				<a class="btn btn-light btn-sm nav-demo" href="/#demo">Book a demo</a>
+				<a class="btn btn-dark btn-sm" href="https://app.sidefleet.xyz/auth/github/login">Start free</a>
+			</div>
+		</div>
+	</header>
+
+	<main id="top">
+		<div class="rail blog">
+			<section class="b-hero" aria-labelledby="post-title">
+				<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/blog">Blog</a></li><li><span aria-current="page">What an AI coding agent audit log should record, and how to trust it</span></li></ol></nav>
+				<h1 id="post-title">What an AI coding agent audit log should record, and how to trust it</h1>
+				<p class="b-meta"><span><time datetime="2026-12-02">2 Dec 2026</time> · 5 min read · By the Sidefleet team</span></p>
+			</section>
+
+			<article class="cell article" aria-labelledby="post-title">
+				<nav class="toc" aria-label="On this page"><h2>On this page</h2><ol><li><a href="#why">Why do coding agents need their own audit trail?</a></li><li><a href="#what">What should an AI agent audit log record?</a></li><li><a href="#trust">How do you make an audit log tamper-evident?</a></li><li><a href="#limits">What can a hash chain not prove?</a></li><li><a href="#secrets">Does the log store secrets or code?</a></li><li><a href="#export">How do you hand the log to an auditor?</a></li><li><a href="#setup">How do you start recording?</a></li><li><a href="#questions">Questions</a></li></ol></nav>
+				<div class="prose">
+<p class="lede">An AI coding agent audit log should let someone answer, months later, what an agent tried, who owned it, which rule decided, who approved it and what happened. It also has to show that nobody edited it since. Sidefleet keeps an append-only log in which each record carries the hash of the one before it, and it can check the whole chain on request.</p>
+
+<h2 id="why">Why do coding agents need their own audit trail?</h2>
+<p>Git already records what changed in the code. It doesn't record the <code>psql</code> an agent ran against a database, the push it was refused, or the person who said yes to a deploy at 11pm from their phone. Once agents run commands without someone watching, those decisions are the part an auditor or an incident review asks about, and shell history on a laptop doesn't survive that.</p>
+<p>Auditors for frameworks such as SOC 2 and ISO 27001 usually ask for evidence that changes were approved by someone allowed to approve them. An agent that runs commands on its own is one more actor that evidence has to cover.</p>
+
+<h2 id="what">What should an AI agent audit log record?</h2>
+<p>Every record should answer the questions an investigation starts with. Sidefleet stores these on each record, as short sentences rather than codes:</p>
+<div class="table-scroll"><table>
+<caption>The questions an audit record answers, and the field that holds each answer.</caption>
+<thead><tr><th scope="col">Question</th><th scope="col">Field</th><th scope="col">Example</th></tr></thead>
+<tbody>
+<tr><th scope="row">When, in what order?</th><td><code>at</code>, <code>seq</code></td><td>A timestamp to the microsecond, and a sequence number</td></tr>
+<tr><th scope="row">Who acted?</th><td><code>actor</code>, <code>actor_kind</code></td><td><code>riley</code>, <code>admin</code>. The kind is admin, member, agent, API key or system</td></tr>
+<tr><th scope="row">What happened?</th><td><code>event</code>, <code>what</code></td><td><code>policy.denied</code>: the agent tried a push to <code>main</code> and was refused</td></tr>
+<tr><th scope="row">Which agent, and whose?</th><td><code>agent</code>, <code>owner</code></td><td>Claude Code on a build machine, owned by a named person</td></tr>
+<tr><th scope="row">What was it allowed to do?</th><td><code>permissions</code>, <code>policy</code></td><td>The policy that decided, such as Push to protected branches</td></tr>
+<tr><th scope="row">Who approved it?</th><td><code>approval</code>, <code>decided_by</code></td><td>Approved once, by the agent's owner</td></tr>
+<tr><th scope="row">How did it end?</th><td><code>outcome</code></td><td>Denied, approved, expired, cancelled</td></tr>
+</tbody>
+</table></div>
+<p>The log covers the decisions, not every keystroke. That means agents registered, suspended and reactivated, policy and permission changes, a change of safety level, approval requests and their answers, denied actions, cancelled tasks, and agent keys issued or revoked. Allowed tool calls go to a separate Activity feed, with the policy that allowed each one.</p>
+
+<h2 id="trust">How do you make an audit log tamper-evident?</h2>
+<p>A log anyone can quietly edit isn't evidence. Sidefleet uses two layers.</p>
+<ul>
+<li><strong>The database refuses changes.</strong> Triggers on the table reject every <code>UPDATE</code>, <code>DELETE</code> and <code>TRUNCATE</code>, so the application can only add records.</li>
+<li><strong>Each record is chained to the last.</strong> A record's hash is SHA-256 over its fields and the previous record's hash. Edit or delete one and every hash after it stops matching.</li>
+</ul>
+<p>The Audit page checks the chain when it opens and shows Chain intact, or the sequence number of the first record that doesn't fit. The same check is <code>GET /v1/audit/verify</code>, which walks every record in your org from the first one and recomputes each hash.</p>
+<p>Records also have no foreign keys, so deleting an agent or a policy leaves its history in place.</p>
+
+<h2 id="limits">What can a hash chain not prove?</h2>
+<p>Tamper-evident is not tamper-proof. Someone with full control of the database could drop the triggers and rewrite the chain from the first record, and it would verify. The defence is to keep a copy of the chain's latest hash somewhere they can't reach. The verify call returns it as <code>head</code>. Write it to a ticket or a separate store each week, and a rewritten history no longer matches what you wrote down.</p>
+<p>The log is also only as complete as what Sidefleet sees. Claude Code's tool calls are checked one by one through a <code>PreToolUse</code> hook. Codex and opencode are governed per task, so the log records their tasks being cancelled or their agent suspended, not each command. For what each safety level blocks or holds, see <a href="/guardrails">Sidefleet's guardrails</a>. A command hidden inside a script can get past a policy, as the <a href="/blog/run-claude-code-unattended-safely">guide to unattended runs</a> explains.</p>
+
+<h2 id="secrets">Does the log store secrets or code?</h2>
+<p>It stores a short summary of the command, after redaction. Anything that looks like a credential is replaced with <code>[REDACTED]</code> before it is stored. That covers API keys in the <code>sk-</code> style, GitHub and Slack tokens, AWS access key ids, Google API keys, JWTs, private key blocks, bearer tokens and <code>password=</code> or <code>--token</code> style arguments. The target is cut to 300 characters and the detail to 1,000.</p>
+<p>Approvals work the same way. Each one stores a SHA-256 digest of the tool name and its redacted input, and only the call with that digest goes through. If the agent changes the command after you approved it, it has to ask again, and the log shows both requests.</p>
+
+<h2 id="export">How do you hand the log to an auditor?</h2>
+<p>Export it. The Audit page has Export CSV and Export JSONL buttons, and the API has <code>GET /v1/audit/export?format=csv</code> or <code>jsonl</code>, oldest first. Filter by text, event, agent and date range first if they only need one quarter or one incident.</p>
+<p>Each exported row keeps <code>prev_hash</code> and <code>hash</code>, so a reviewer can recompute the chain without access to Sidefleet. Every member of an org can read the log. Only org owners change policies or suspend agents, and those changes land in the log under their name.</p>
+<p>Where the log lives can matter as much as what's in it. On a <a href="/blog/self-hosted-vs-hosted-control-plane">self-hosted control plane</a> it sits in your own Postgres, under your own backups and retention rules.</p>
+
+<h2 id="setup">How do you start recording?</h2>
+<ol>
+<li>Pick a safety level. Watch only records every Claude Code tool call and blocks nothing, so you get a trail from day one without slowing anyone down.</li>
+<li>Give each agent an owner, so every record names a person who answers for it.</li>
+<li>Turn on Balanced when the Watch only report looks right. Held commands then wait for an approval, and each answer is logged.</li>
+<li>Turn on <a href="/blog/coding-agent-notifications">phone notifications</a>, so a held command gets an answer instead of expiring.</li>
+<li>Note the chain's head hash somewhere else on a schedule.</li>
+</ol>
+
+<h2 id="questions">Questions</h2>
+<div class="qa">
+<h3>Does Sidefleet make us SOC 2 or ISO 27001 compliant?</h3>
+<p>No. Compliance covers far more than one tool. Sidefleet gives you records of what agents did and who approved it, in a form you can export and check, which is the evidence those audits ask for about agents.</p>
+<h3>Is Watch only enough for an audit trail?</h3>
+<p>It records every checked Claude Code call with what Balanced would have done, but nothing waits for approval, so there are no approvals to show. Use it to start, and turn on Balanced when you need sign-off on risky commands.</p>
+<h3>Can an agent write to its own audit log?</h3>
+<p>Only through Sidefleet. When the gateway refuses a call, the record names the agent as the actor. Neither the agent nor anyone using Sidefleet can edit or remove a record.</p>
+</div>
+				</div>
+			</article>
+
+			<section class="cell related" aria-labelledby="related-title">
+				<h2 id="related-title">Related posts</h2>
+				<ul class="cards"><li><a class="card" href="/blog/run-claude-code-unattended-safely"><b>How to run Claude Code unattended without giving it free rein</b><span>Let Claude Code run for hours with full access while risky commands wait for your OK: permission modes, policy checks, approvals from your phone, an audit log.</span><em>4 min read</em></a></li><li><a class="card" href="/blog/self-hosted-vs-hosted-control-plane"><b>Self-host the control plane, or use the hosted plan?</b><span>Compare running Sidefleet&#x27;s control plane yourself with the hosted plan: setup, machine limits, sign-in, push, teams, stored data and license, with commands.</span><em>4 min read</em></a></li><li><a class="card" href="/blog/coding-agent-notifications"><b>Get a phone notification when your coding agent finishes or needs you</b><span>Push alerts when a Claude Code, Codex or opencode task finishes, fails, hits a usage limit or waits for approval: how to set them up and what they contain.</span><em>3 min read</em></a></li></ul>
+			</section>
+
+			<section class="cell post-cta" aria-labelledby="cta-title">
+				<div>
+					<h2 id="cta-title">Put your machines to work</h2>
+					<p>Sign in with GitHub and connect a machine. Free for 2 machines, and the agents and your code stay on your machines.</p>
+				</div>
+				<div class="ctas">
+					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>
+					<a class="btn btn-light" href="/#how">How it works</a>
+				</div>
+			</section>
+
+			<footer class="cell foot">
+				<div class="foot-brand">
+					<a class="brand" href="/"><svg><use href="#logo" /></svg>Sidefleet</a>
+					<p>Coding agents on your own machines, from anywhere.</p>
+					<a class="foot-gh" href="https://github.com/foodaka/side-fleet"><svg><use href="#i-github" /></svg>Star on GitHub</a>
+				</div>
+				<div class="foot-cols">
+					<div><h3>Product</h3><a href="/#how">How it works</a><a href="/#fleet">Fleet</a><a href="/guardrails">Guardrails</a><a href="/#security">Security</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="/#faq">Questions</a></div>
+					<div><h3>Docs</h3><a href="/blog">Blog</a><a href="https://github.com/foodaka/side-fleet#readme">README</a><a href="https://github.com/foodaka/side-fleet/blob/main/HOSTING.md">Hosting</a><a href="https://github.com/foodaka/side-fleet/blob/main/docs/API.md">API</a></div>
+					<div><h3>Project</h3><a href="/#demo">Book a demo</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">License</a></div>
+				</div>
+				<p class="copyright"><span>© 2026 Mark Hinschberger</span><span>Made by <a href="https://openagenticlabs.xyz">OpenAgenticLabs</a></span></p>
+			</footer>
+		</div>
+	</main>
+</body>
+</html>

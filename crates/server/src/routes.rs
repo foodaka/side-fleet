@@ -365,6 +365,7 @@ async fn start_run(
     let (run, ev) = db::create_run(&state.pool, caller.org_id(), new).await?;
     tag_run(state, caller, run.id).await?;
     state.events.publish(ev);
+    crate::activation::reached(state, caller.org_id(), crate::activation::Milestone::TaskStarted);
     tracing::info!(run_id = %run.id, agent = %run.agent, model = %run.model, repo = %run.repo, start_at = ?run.start_at, "run queued");
     Ok((StatusCode::ACCEPTED, Json(CreateRunResponse { id: run.id, status: run.status })))
 }
@@ -1476,6 +1477,7 @@ async fn register_worker(
     };
     let serves = db::sync_worker(&state.pool, auth.org, &auth.orgs, &req.id, &auth.token_hash, true).await?;
     tracing::info!(worker = %w.id, org = %auth.org, also_in = serves, repos = w.capabilities.repos.len(), "worker registered");
+    crate::activation::reached(&state, auth.org, crate::activation::Milestone::MachineConnected);
     // Its agents join the inventory of each org it serves.
     crate::control::agents::discover_machine(&state.pool, &auth.orgs, &req.id, &req.capabilities).await?;
     // An agent signed out from the start: the bell says so before any task runs into it.
@@ -1932,6 +1934,7 @@ async fn finish_run(
             }
             tracing::info!(run_id = %id, status = run.status.as_str(), "run finished");
             crate::chat_updates::run_finished(&state, org, &run);
+            crate::activation::run_finished(&state, org, &run);
             run_ended(&state, org, &q.worker_id, &run).await;
             Ok(Json(run))
         }

@@ -80,6 +80,7 @@ unchanged; their data moves to the default org when migration `0014` runs.
 | `runs` | the task text, model, repo identity, permission mode, status, timings, the final result (text, turns, duration, cost as Claude Code reports it), Claude session id |
 | `run_events` | the agent's narration as it streams: assistant text, tool calls as a name plus a one-line redacted summary, tool results truncated to 2 KB, status changes |
 | `added_repos` | which repos the org chose to show in the composer |
+| `org_milestones` | when each org first connected a machine, started a task and saw a task finish (see [Activation](#activation)) |
 
 What it does **not** store or receive: repository contents beyond what the agent's narration
 contains (its own text, and tool results capped at 2 KB each, which can include excerpts of files
@@ -139,7 +140,7 @@ Environment:
 | `SIDEFLEET_PUBLIC_URL` | `https://app.sidefleet.xyz`: OAuth redirect, connect commands, `Secure` cookies |
 | `SIDEFLEET_BIND` | `0.0.0.0:8080` in the container |
 | `SIDEFLEET_DEV_KEY`, `SIDEFLEET_WORKER_TOKENS` | optional on a hosted control plane; act in the default org (leave unset) |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional; a Telegram message (GitHub login, email, user count) for every new sign-up. Set both or neither |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | optional; a Telegram message (GitHub login, email, user count) for every new sign-up, and one when an org first connects a machine, starts a task and finishes a task (see [Activation](#activation)). Set both or neither |
 | `SIDEFLEET_VAPID_PRIVATE_KEY` | web push ("Notify me"): a P-256 private key, base64url. `sidefleet serve` creates one when unset, but in a container it is lost on redeploy and browsers have to turn push on again; copy the `SIDEFLEET_VAPID_PRIVATE_KEY=` line a local `sidefleet serve` writes to `~/.sidefleet/server.env` into the platform's secrets instead. `SIDEFLEET_VAPID_SUBJECT` (`mailto:` or `https:`) defaults to `SIDEFLEET_PUBLIC_URL` |
 | `SIDEFLEET_PRIVATE_WEBHOOKS` | leave unset when hosted: updates in chat (Hermes, OpenClaw, webhooks) then only go to public addresses, so nobody can point one at the control plane's own network. `1` allows private and local ones (the default when self-hosting) |
 | `RUST_LOG` | log filter; logs never contain tokens, cookies or task text beyond ids |
@@ -163,6 +164,54 @@ per-address rate limit yet; put the service behind a proxy that rate-limits it b
 
 Do not point this at, or restart, an existing self-hosted control plane that people rely on; give
 the hosted service its own database.
+
+## Activation
+
+The control plane records three milestones per org in `org_milestones`, the first time each
+happens:
+
+| Milestone | When |
+|---|---|
+| `machine_connected` | a machine registers in the org (its home org, the one its token belongs to) |
+| `task_started` | a task is queued in the org: from the page, the API, MCP or a room |
+| `task_finished` | an ordinary task succeeds. Failed and stopped tasks don't count, and neither do restores, pull requests, merges or room merges |
+
+Later machines and tasks don't change the times, and removing a machine doesn't remove its
+milestone. The default org (self-hosting) gets none. Migration `0043` filled the table from the
+machines and runs that were still there, so an org whose first machine had already been removed
+shows a later connection time, or none. Recording happens in the background and never fails or
+slows a request. With Telegram set up, each milestone also sends one message, such as
+`Sidefleet: alice connected its first machine (41 minutes after signing up)`.
+
+There is no page for it. Read the funnel from the `org_activation` view, one row per org except
+the default one: `org_id, slug, plan, signed_up_at, machine_connected_at, task_started_at,
+task_finished_at`. `signed_up_at` is when the org was created, so a team org made later counts as
+its own sign-up.
+
+Weekly cohorts, by the week the org was created:
+
+```sql
+SELECT date_trunc('week', signed_up_at)::date AS week,
+       count(*)                    AS signed_up,
+       count(machine_connected_at) AS connected,
+       count(task_started_at)      AS started,
+       count(task_finished_at)     AS finished,
+       round(100.0 * count(machine_connected_at) / count(*)) AS connected_pct,
+       round(100.0 * count(task_started_at) / count(*))      AS started_pct,
+       round(100.0 * count(task_finished_at) / count(*))     AS finished_pct
+  FROM org_activation
+ GROUP BY 1
+ ORDER BY 1 DESC;
+```
+
+The median time from sign-up to the first finished task, over the orgs that got there:
+
+```sql
+SELECT count(*) AS orgs,
+       percentile_cont(0.5) WITHIN GROUP (ORDER BY task_finished_at - signed_up_at) AS median_to_first_finished_task
+  FROM org_activation
+ WHERE task_finished_at IS NOT NULL;
+```
 
 ## Local walkthrough: two GitHub users, two orgs, isolation and enrollment
 

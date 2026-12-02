@@ -18,6 +18,12 @@
 //! plane ([`check_policy`]): denied calls never run, calls a policy holds wait for an
 //! approval, and allowed calls go on to Claude Code's own permission mode. When the
 //! control plane can't be asked, only reads and the agent's own bookkeeping go ahead.
+//!
+//! Codex runs the same hook ([`codex_hook_args`]): its hooks take Claude Code's input and
+//! answers. opencode has no command hooks, so it gets a plugin ([`opencode_plugin`]) whose
+//! `tool.execute.before` runs the hook and throws when it blocks. Both load the check
+//! themselves, and a hook that didn't load lets calls through without a word, so the worker
+//! also watches what they report running ([`crate::guard`]).
 
 use std::future::Future;
 use std::io::{BufRead, Write};
@@ -57,6 +63,8 @@ pub struct Ask {
 
 /// The `kind` the policy hook sends.
 pub const POLICY_KIND: &str = "policy";
+/// The `kind` opencode's policy plugin sends once it has loaded, before the task reaches it.
+pub const READY_KIND: &str = "ready";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
@@ -304,6 +312,121 @@ pub fn hook_settings(exe: &Path, socket: &Path, wait: Duration, watch: bool) -> 
         "type": "command", "command": command, "timeout": (wait + Duration::from_secs(60)).as_secs(),
     }]}]}})
     .to_string()
+}
+
+/// `s` as a TOML basic string, for Codex's `-c key=value`.
+fn toml_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The flags that make `codex exec` run `<exe> policy-hook --socket <socket>` before every
+/// tool call. Codex skips a hook nobody has trusted, without a word, so they trust it for
+/// this run: the worker wrote it. Web search is a hosted tool that never reaches hooks, so
+/// it is turned off.
+pub fn codex_hook_args(exe: &Path, socket: &Path, wait: Duration, watch: bool) -> Vec<String> {
+    let mut command = format!("{} policy-hook --socket {}", shell_quote(&exe.to_string_lossy()), shell_quote(&socket.to_string_lossy()));
+    if watch {
+        command.push_str(" --watch");
+    }
+    let hook = format!(
+        "hooks.PreToolUse=[{{matcher=\"*\",hooks=[{{type=\"command\",command={},timeout={}}}]}}]",
+        toml_string(&command),
+        (wait + Duration::from_secs(60)).as_secs()
+    );
+    vec![
+        crate::detect::CODEX_HOOK_TRUST_FLAG.into(),
+        "-c".into(),
+        "features.hooks=true".into(),
+        "-c".into(),
+        hook,
+        "-c".into(),
+        "web_search=\"disabled\"".into(),
+    ]
+}
+
+/// opencode's policy plugin, an ES module: on load it tells the worker it is there (so the
+/// task is sent only then), and before every tool call it runs `<exe> policy-hook`, throwing
+/// when the hook blocks. A hook that can't be run blocks too, unless the org only watches.
+pub fn opencode_plugin(exe: &Path, socket: &Path, watch: bool) -> String {
+    let js = |s: &str| Value::String(s.to_string()).to_string();
+    format!(
+        r#"// Sidefleet: checks each of opencode's tool calls against the org's policies before it runs.
+// The Sidefleet worker wrote this file for one task and removes it when the task ends.
+import {{ spawn }} from "node:child_process";
+
+const EXE = {exe};
+const SOCKET = {socket};
+const WATCH = {watch};
+
+function hook(args, input) {{
+  return new Promise((resolve) => {{
+    let p;
+    try {{
+      p = spawn(EXE, args, {{ stdio: ["pipe", "ignore", "pipe"] }});
+    }} catch (e) {{
+      resolve({{ code: -1, err: String(e) }});
+      return;
+    }}
+    let err = "";
+    p.stderr.on("data", (d) => (err += d));
+    p.on("error", (e) => resolve({{ code: -1, err: String(e) }}));
+    p.on("close", (code) => resolve({{ code, err }}));
+    p.stdin.on("error", () => {{}});
+    p.stdin.end(input);
+  }});
+}}
+
+export const SidefleetPolicy = async ({{ directory }}) => {{
+  await hook(["policy-hook", "--socket", SOCKET, "--ready"], "");
+  return {{
+    "tool.execute.before": async (input, output) => {{
+      const call = JSON.stringify({{ tool_name: input.tool, tool_input: output.args, tool_use_id: input.callID, cwd: directory }});
+      const r = await hook(["policy-hook", "--socket", SOCKET, ...(WATCH ? ["--watch"] : [])], call);
+      if (r.code === 0 || (WATCH && r.code !== 2)) return;
+      throw new Error(r.err.trim() || "Sidefleet could not check this tool call against the org's policies, so it was denied.");
+    }},
+  }};
+}};
+"#,
+        exe = js(&exe.to_string_lossy()),
+        socket = js(&socket.to_string_lossy()),
+        watch = watch,
+    )
+}
+
+/// `OPENCODE_CONFIG_CONTENT` that loads the plugin at `plugin`, on top of any the worker
+/// itself was started with.
+pub fn opencode_config(plugin: &Path, existing: Option<&str>) -> String {
+    let mut config = existing.and_then(|e| serde_json::from_str::<Value>(e).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let url = format!("file://{}", plugin.to_string_lossy());
+    match config.get_mut("plugin").and_then(Value::as_array_mut) {
+        Some(list) => list.push(json!(url)),
+        None => config["plugin"] = json!([url]),
+    }
+    config.to_string()
+}
+
+/// `sidefleet policy-hook --socket <path> --ready`: tell the worker the plugin loaded.
+pub fn send_ready(socket: &Path) -> i32 {
+    let ask = Ask { kind: Some(READY_KIND.into()), ..Default::default() };
+    let _ = (|| -> std::io::Result<()> {
+        let mut s = std::os::unix::net::UnixStream::connect(socket)?;
+        writeln!(s, "{}", serde_json::to_string(&ask)?)?;
+        let mut line = String::new();
+        std::io::BufReader::new(s).read_line(&mut line)?;
+        Ok(())
+    })();
+    0
 }
 
 /// What the hook tells Claude Code.

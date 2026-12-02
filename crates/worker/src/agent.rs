@@ -69,9 +69,12 @@ pub struct AgentSpec {
     pub files: Vec<PathBuf>,
     /// "Ask me" with Claude Code: where its permission prompts go (see [`crate::approval`]).
     pub approval: Option<ApprovalHook>,
-    /// Claude Code: the `PreToolUse` hook that checks every tool call against the org's
-    /// policies. The same socket as `approval`.
+    /// The hook that checks every tool call against the org's policies: Claude Code's and
+    /// Codex's `PreToolUse` hook, opencode's plugin. The same socket as `approval`.
     pub policy_hook: Option<ApprovalHook>,
+    /// Codex and opencode: what the policy check saw, to stop the task if the agent runs a
+    /// tool it never saw (see [`crate::guard`]).
+    pub guard: Option<std::sync::Arc<crate::guard::Guard>>,
 }
 
 /// How Claude Code reaches the page for a permission: `exe approval-mcp --socket <socket>`.
@@ -84,6 +87,8 @@ pub struct ApprovalHook {
     pub timeout: Duration,
     /// The policy hook only: the org just watches, so nothing is ever blocked.
     pub watch: bool,
+    /// opencode: the policy plugin the worker wrote for this run.
+    pub plugin: Option<PathBuf>,
 }
 
 impl AgentSpec {
@@ -202,6 +207,9 @@ impl AgentSpec {
             "plan" => a.extend(["-c".into(), "sandbox_mode=\"read-only\"".into()]),
             _ => a.extend(["-c".into(), "sandbox_mode=\"workspace-write\"".into()]),
         }
+        if let Some(h) = &self.policy_hook {
+            a.extend(crate::approval::codex_hook_args(&h.exe, &h.socket, h.timeout, h.watch));
+        }
         if !self.model.is_empty() {
             a.extend(["-m".into(), self.model.clone()]);
         }
@@ -259,6 +267,10 @@ impl AgentSpec {
                 if let Some(p) = perms {
                     env.push(("OPENCODE_PERMISSION", p.to_string()));
                 }
+                if let Some(plugin) = self.policy_hook.as_ref().and_then(|h| h.plugin.as_deref()) {
+                    let existing = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
+                    env.push(("OPENCODE_CONFIG_CONTENT", crate::approval::opencode_config(plugin, existing.as_deref())));
+                }
                 env
             }
             // Claude Code gives up on an MCP tool call after its own timeout; the
@@ -307,6 +319,11 @@ impl Outcome {
     }
 }
 
+/// A note on the page that doesn't fail the task.
+fn warning(message: &str) -> NewEvent {
+    NewEvent { kind: "warning".into(), payload: json!({"message": message}) }
+}
+
 /// Event kinds that mean the agent got to work (so a later failure is the task's, not a
 /// lost sign-in's). Text alone doesn't count: an API error can arrive as a message.
 const WORK_KINDS: &[&str] = &["tool_use", "tool_result", "assistant_thinking"];
@@ -348,9 +365,23 @@ pub async fn execute(
     };
     let pid = child.id().unwrap_or(0) as i32;
     track(pid);
+    // opencode loads its policy plugin before it reads the task: the task goes in only once
+    // the plugin says it is there, so no call can run before the check is in place.
+    let (no_plugin_tx, mut no_plugin) = tokio::sync::oneshot::channel::<()>();
     if let (Some(text), Some(mut stdin)) = (spec.stdin().map(str::to_string), child.stdin.take()) {
+        let wait_for = spec.guard.clone().filter(|_| spec.agent == Agent::Opencode && spec.policy_hook.is_some());
+        let sink = sink.clone();
         // Written from a task so a large task cannot block reading stdout; dropping closes it.
         tokio::spawn(async move {
+            if let Some(g) = wait_for {
+                if !g.wait_ready(g.ready_wait).await {
+                    if g.enforcing {
+                        let _ = no_plugin_tx.send(());
+                        return;
+                    }
+                    let _ = sink.send(warning("opencode didn't load Sidefleet's policy plugin, so this task's tool calls aren't checked or recorded.")).await;
+                }
+            }
             let _ = stdin.write_all(text.as_bytes()).await;
         });
     }
@@ -374,6 +405,10 @@ pub async fn execute(
     let mut stopped = false;
     let mut stdout_done = false;
     let mut stderr_done = false;
+    // Why Sidefleet stopped the task itself, and the tool call its policy check never saw.
+    let mut refused: Option<String> = None;
+    let mut unchecked_call: Option<String> = None;
+    let mut waiting_for_plugin = spec.stdin().is_some();
 
     let exit_status = loop {
         tokio::select! {
@@ -384,9 +419,37 @@ pub async fn execute(
                     kill_group(pid, &send).await;
                 }
             }
+            gone = &mut no_plugin, if waiting_for_plugin && refused.is_none() => {
+                waiting_for_plugin = false;
+                if gone.is_ok() {
+                    let waited = spec.guard.as_ref().map_or(0, |g| g.ready_wait.as_secs());
+                    let msg = format!(
+                        "Sidefleet didn't start this task: opencode didn't load the plugin that checks its tool calls against your org's policies within {waited} seconds. Check that opencode 1.x is installed on this machine."
+                    );
+                    send(NewEvent { kind: "error".into(), payload: json!({"message": msg}) }).await;
+                    refused = Some(msg);
+                    kill_group(pid, &send).await;
+                }
+            }
             line = out_lines.next_line(), if !stdout_done => {
                 match line {
-                    Ok(Some(line)) => match stream.map_line(&line) {
+                    Ok(Some(line)) => {
+                    if let Some(ran) = spec.guard.as_ref().and_then(|g| g.unchecked(&line)) {
+                        let enforcing = spec.guard.as_ref().is_some_and(|g| g.enforcing);
+                        if enforcing && refused.is_none() {
+                            let msg = format!(
+                                "Sidefleet stopped this task: {ran} without Sidefleet checking it against your org's policies first. The agent's policy hook may not have loaded."
+                            );
+                            tracing::warn!(agent = %spec.agent, "{msg}");
+                            send(NewEvent { kind: "error".into(), payload: json!({"message": msg, "unchecked": ran}) }).await;
+                            refused = Some(msg);
+                            unchecked_call = Some(ran);
+                            kill_group(pid, &send).await;
+                        } else if !enforcing {
+                            send(warning(&format!("{ran} without Sidefleet checking it, so it isn't in the activity log."))).await;
+                        }
+                    }
+                    match stream.map_line(&line) {
                         MappedLine::Events(evs) => {
                             for ev in evs {
                                 if ev.kind == "result" {
@@ -405,7 +468,8 @@ pub async fn execute(
                             }
                             send(NewEvent { kind: "stderr".into(), payload: json!({"text": text, "stream": "stdout"}) }).await;
                         }
-                    },
+                    }
+                    }
                     _ => stdout_done = true,
                 }
             }
@@ -428,6 +492,13 @@ pub async fn execute(
     };
 
     untrack(pid);
+    if let Some(msg) = refused {
+        let mut result = json!({"error": msg, "policy_unchecked": true});
+        if let Some(ran) = unchecked_call {
+            result["unchecked"] = json!(ran);
+        }
+        return Outcome::new(RunStatus::Failed, result);
+    }
     // Agents without a final result line (opencode) get one from what they printed.
     if !stopped {
         let ok = exit_status.as_ref().map(|s| s.success()).unwrap_or(false);

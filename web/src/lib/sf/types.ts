@@ -133,8 +133,17 @@ export interface RunSummary extends Run {
 	latest_effort: string | null;
 	/** The last machine to take a message of the thread. */
 	latest_worker_id: string | null;
-	/** Why a queued thread can't start now: its agent is suspended, or the machines that could run it are full. */
-	blocked?: SuspendedBlock | BusyBlock | null;
+	/** Why a queued thread can't start now: its agent is suspended, the machines that could run it are full, or none can check its agent's tool calls. */
+	blocked?: SuspendedBlock | BusyBlock | UncheckedBlock | null;
+}
+
+/** The org enforces its policies, and no machine that could run the task checks its agent's tool calls. */
+export interface UncheckedBlock {
+	reason: 'unchecked';
+	agent: AgentId;
+	/** The first machine that would run it if the org didn't enforce its policies. */
+	machine: string;
+	machines: number;
 }
 
 /** Every machine that could run a queued task has all its task slots taken. */
@@ -195,7 +204,8 @@ export interface Capabilities {
 	new_repos_root?: string;
 	agents: {
 		claude?: { version: string; signed_in: boolean; sign_in_error?: string; models?: Record<string, string> };
-		codex?: { version: string; signed_in?: boolean; models?: string[] };
+		/** `hooks`: this Codex runs the hook Sidefleet gives it, so its tool calls can be checked. */
+		codex?: { version: string; signed_in?: boolean; models?: string[]; hooks?: boolean };
 		/** `models` is capped; `models_total` is how many opencode reported. */
 		opencode?: { version: string; models: string[]; models_total: number };
 		ollama?: { version: string; models: string[] };
@@ -211,6 +221,8 @@ export interface Capabilities {
 	signed_out?: SignedOut[];
 	/** This machine's Sidefleet can sign agents in when the page asks. */
 	can_sign_in?: boolean;
+	/** The agents whose tool calls this machine checks against the org's policies. Absent from older machines, which check Claude Code only. */
+	checked_agents?: AgentId[];
 }
 
 /** An agent on a machine whose sign-in expired. */

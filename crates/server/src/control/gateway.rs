@@ -337,3 +337,34 @@ pub async fn check(pool: &PgPool, org: Uuid, agent: &AgentRow, run: Option<(&Run
         events,
     }))
 }
+
+/// A worker stopped a task because its agent ran a tool call the gateway never saw: the hook
+/// that checks it didn't run (see the worker's `guard`). The call ran unchecked, so it goes on
+/// the audit log.
+pub async fn unchecked(pool: &PgPool, org: Uuid, run: &Run, worker_id: &str, what: &str) -> sqlx::Result<()> {
+    let agent = super::agents::discovered(pool, org, worker_id, run.agent).await?;
+    let name = agent.as_ref().map_or_else(|| run.agent.display_name().to_string(), |a| a.name.clone());
+    audit::append_now(
+        pool,
+        org,
+        NewRecord {
+            actor: Actor::agent(&name),
+            event: "policy.unchecked",
+            agent_id: agent.as_ref().map(|a| a.id),
+            target: name.clone(),
+            detail: what.chars().take(200).collect(),
+            data: Investigate {
+                what: format!("{what} without the gateway checking it. The worker stopped the task."),
+                agent: agent.as_ref().map_or_else(|| name.clone(), |a| a.label()),
+                owner: agent.as_ref().map_or_else(|| "Unassigned".into(), |a| a.owner_label()),
+                permissions: "Not checked: the agent's policy hook didn't run".into(),
+                policy: "None: the call never reached the gateway".into(),
+                approval: "Not applicable".into(),
+                decided_by: "Sidefleet worker".into(),
+                outcome: "Ran unchecked, then the task was stopped".into(),
+            },
+        },
+    )
+    .await?;
+    Ok(())
+}

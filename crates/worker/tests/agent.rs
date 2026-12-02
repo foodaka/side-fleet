@@ -36,6 +36,7 @@ fn spec(task: &str) -> AgentSpec {
         files: vec![],
         approval: None,
         policy_hook: None,
+        guard: None,
     }
 }
 
@@ -354,6 +355,7 @@ fn every_claude_code_tool_call_goes_through_the_policy_hook() {
         socket: "/tmp/sf-ask-1/a.sock".into(),
         timeout: Duration::from_secs(600),
         watch: false,
+        plugin: None,
     };
     for mode in ["acceptEdits", "bypassPermissions", "plan", "ask"] {
         let s = AgentSpec { permission_mode: mode.into(), policy_hook: Some(hook.clone()), ..spec("t") };
@@ -362,9 +364,149 @@ fn every_claude_code_tool_call_goes_through_the_policy_hook() {
         let settings: serde_json::Value = serde_json::from_str(&args[i + 1]).unwrap();
         assert_eq!(settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "'/opt/sidefleet' policy-hook --socket '/tmp/sf-ask-1/a.sock'", "{mode}");
     }
-    // Codex has no hook to give it.
-    let s = AgentSpec { policy_hook: Some(hook), ..agent_spec(Agent::Codex, "t") };
-    assert!(!s.args().iter().any(|a| a == "--settings"));
+}
+
+/// Codex runs the same hook, from flags (see `crates/worker/src/approval.rs`).
+#[test]
+fn every_codex_tool_call_goes_through_the_policy_hook() {
+    let hook = sidefleet_worker::agent::ApprovalHook {
+        exe: "/opt/side fleet/sidefleet".into(),
+        socket: "/tmp/sf-ask-1/a.sock".into(),
+        timeout: Duration::from_secs(600),
+        watch: false,
+        plugin: None,
+    };
+    for (mode, resume) in [("acceptEdits", None), ("bypassPermissions", None), ("plan", Some("thread-1".to_string()))] {
+        let s = AgentSpec { permission_mode: mode.into(), policy_hook: Some(hook.clone()), resume_session_id: resume, ..agent_spec(Agent::Codex, "t") };
+        let args = s.args();
+        let end = args.iter().position(|a| a == "--").unwrap();
+        let flags = &args[..end];
+        // Codex skips a hook nobody trusted, without a word.
+        assert!(flags.contains(&"--dangerously-bypass-hook-trust".to_string()), "{mode}: {args:?}");
+        assert!(flags.windows(2).any(|w| w[0] == "-c" && w[1] == "features.hooks=true"), "{mode}");
+        // Web search never reaches hooks, so it is off.
+        assert!(flags.windows(2).any(|w| w[0] == "-c" && w[1] == "web_search=\"disabled\""), "{mode}");
+        let hook_flag = flags.iter().find(|a| a.starts_with("hooks.PreToolUse=")).unwrap_or_else(|| panic!("{mode}: {args:?}"));
+        assert_eq!(
+            hook_flag,
+            r#"hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="'/opt/side fleet/sidefleet' policy-hook --socket '/tmp/sf-ask-1/a.sock'",timeout=660}]}]"#
+        );
+    }
+    // Without a policy hook, none of it.
+    let s = agent_spec(Agent::Codex, "t");
+    assert!(!s.args().iter().any(|a| a.contains("hook")));
+}
+
+/// opencode gets a plugin, loaded through OPENCODE_CONFIG_CONTENT, on top of any the worker was given.
+#[test]
+fn opencode_loads_the_policy_plugin() {
+    let hook = sidefleet_worker::agent::ApprovalHook {
+        exe: "/opt/sidefleet".into(),
+        socket: "/tmp/sf-ask-1/a.sock".into(),
+        timeout: Duration::from_secs(600),
+        watch: false,
+        plugin: Some("/tmp/sf-ask-1/sidefleet-policy.mjs".into()),
+    };
+    let s = AgentSpec { policy_hook: Some(hook), ..agent_spec(Agent::Opencode, "t") };
+    let env = s.env();
+    let content = &env.iter().find(|(k, _)| *k == "OPENCODE_CONFIG_CONTENT").expect("config content").1;
+    let v: serde_json::Value = serde_json::from_str(content).unwrap();
+    assert!(v["plugin"].as_array().unwrap().iter().any(|p| p == "file:///tmp/sf-ask-1/sidefleet-policy.mjs"), "{v}");
+    let merged: serde_json::Value = serde_json::from_str(&sidefleet_worker::approval::opencode_config(
+        std::path::Path::new("/p.mjs"),
+        Some(r#"{"plugin":["mine"],"model":"x/y"}"#),
+    ))
+    .unwrap();
+    assert_eq!(merged, serde_json::json!({"plugin": ["mine", "file:///p.mjs"], "model": "x/y"}));
+    assert!(!agent_spec(Agent::Opencode, "t").env().iter().any(|(k, _)| *k == "OPENCODE_CONFIG_CONTENT"));
+}
+
+fn guarded(agent: Agent, enforcing: bool) -> (AgentSpec, std::sync::Arc<sidefleet_worker::guard::Guard>) {
+    let base = agent_spec(agent, "t");
+    let mut guard = sidefleet_worker::guard::Guard::new(agent, &base.cwd, enforcing);
+    guard.ready_wait = Duration::from_millis(300);
+    let guard = std::sync::Arc::new(guard);
+    let hook = sidefleet_worker::agent::ApprovalHook {
+        exe: "/nonexistent/sidefleet".into(),
+        socket: "/nonexistent/a.sock".into(),
+        timeout: Duration::from_secs(5),
+        watch: !enforcing,
+        plugin: (agent == Agent::Opencode).then(|| "/nonexistent/sidefleet-policy.mjs".into()),
+    };
+    (AgentSpec { policy_hook: Some(hook), guard: Some(guard.clone()), ..base }, guard)
+}
+
+fn policy_ask(tool: &str, input: serde_json::Value, id: &str) -> sidefleet_worker::approval::Ask {
+    sidefleet_worker::approval::Ask { tool_name: tool.into(), input, tool_use_id: Some(id.into()), kind: Some("policy".into()) }
+}
+
+/// The safety net: a tool the policy check never saw stops the task when the org enforces.
+#[tokio::test]
+async fn a_codex_command_nobody_checked_stops_the_task() {
+    let (spec, _guard) = guarded(Agent::Codex, true);
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (outcome, events) = tokio::join!(execute(spec, tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Failed);
+    assert_eq!(outcome.result["policy_unchecked"], true, "{}", outcome.result);
+    let e = events.iter().find(|e| e.kind == "error").expect("an error on the page");
+    assert_eq!(e.payload["unchecked"], "Codex ran `git status --short`");
+    assert!(events.iter().any(|e| e.kind == "stopped"), "the agent was stopped");
+
+    // Checked: it goes ahead.
+    let (spec, guard) = guarded(Agent::Codex, true);
+    guard.saw(&policy_ask("Bash", serde_json::json!({"command": "git status --short"}), "call_1"), &sidefleet_worker::approval::Decision::Defer);
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (outcome, events) = tokio::join!(execute(spec, tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Succeeded, "{events:?}");
+
+    // Watching only: a note, and the task goes on.
+    let (spec, _guard) = guarded(Agent::Codex, false);
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (outcome, events) = tokio::join!(execute(spec, tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    assert!(events.iter().any(|e| e.kind == "warning" && e.payload["message"].as_str().unwrap().contains("git status")), "{events:?}");
+}
+
+/// opencode gets its task only once its plugin says it loaded; a call it didn't check stops it.
+#[tokio::test]
+async fn opencode_needs_its_plugin() {
+    // The plugin never loads: the task never reaches opencode.
+    let (spec, _guard) = guarded(Agent::Opencode, true);
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (outcome, events) = tokio::join!(execute(spec, tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Failed);
+    assert!(outcome.result["error"].as_str().unwrap().contains("didn't load the plugin"), "{}", outcome.result);
+    assert!(!events.iter().any(|e| e.kind == "tool_use"), "nothing ran: {events:?}");
+
+    // Loaded, and its call checked: it goes ahead.
+    let (spec, guard) = guarded(Agent::Opencode, true);
+    guard.mark_ready();
+    guard.saw(&policy_ask("bash", serde_json::json!({"command": "git status --short"}), "c1"), &sidefleet_worker::approval::Decision::Defer);
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (outcome, _) = tokio::join!(execute(spec, tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+
+    // Loaded, but the call skipped it.
+    let (spec, guard) = guarded(Agent::Opencode, true);
+    guard.mark_ready();
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (outcome, _) = tokio::join!(execute(spec, tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Failed);
+    assert_eq!(outcome.result["policy_unchecked"], true);
+
+    // Watching only: the task goes in anyway, with a note.
+    let (spec, _guard) = guarded(Agent::Opencode, false);
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (outcome, events) = tokio::join!(execute(spec, tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    assert!(events.iter().any(|e| e.kind == "warning" && e.payload["message"].as_str().unwrap().contains("didn't load")), "{events:?}");
 }
 
 #[test]
@@ -374,6 +516,7 @@ fn ask_me_relays_claude_codes_permission_prompts() {
         socket: "/tmp/sf-ask-1/a.sock".into(),
         timeout: Duration::from_secs(600),
         watch: false,
+        plugin: None,
     };
     let s = AgentSpec { permission_mode: "ask".into(), approval: Some(hook), ..spec("t") };
     let args = s.args();

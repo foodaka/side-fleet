@@ -160,7 +160,7 @@ go into a path.
 | Method | Path | |
 |---|---|---|
 | `POST` | `/v1/runs` `{task, agent?, model, effort?, repo, permission_mode?, isolation?, worker_id?, failover?, images?, files?, start_at?}` | `202 {id, status}`; agent is `claude` (default), `codex` or `opencode`; for `claude` the model is one of `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, for the others any model id the machine offers, or empty for its default; `effort` (reasoning) is for `claude` one of `low`, `medium`, `high`, `xhigh`, `max` (its `--effort`), `ultrathink` or `ultracode` (keywords added to the message; ultracode also runs at `xhigh`), for `codex` one of `minimal`, `low`, `medium`, `high`, `xhigh` (its `model_reasoning_effort`), absent for the agent's default, and not accepted for `opencode`; mode one of `acceptEdits`, `bypassPermissions`, `plan`, `ask` (Claude Code only; `400` with another agent), `default`, `dontAsk`; isolation `worktree` (default) or `checkout`; `worker_id` pins the run to that machine (any machine with the repo when omitted); `failover: true` moves the run to another machine if its machine drops, pushing checkpoints of its branch to `origin` (see step 4; default false; follow-ups inherit it); `images` is up to 8 `{media_type, data}` (base64 PNG, JPEG, GIF or WebP, 10 MB each) for the agent to look at; the run lists them as `images: [{id, media_type, bytes}]`; `files` is up to 8 `{name, media_type?, data}` (base64, any type such as markdown, text, code or PDF, 10 MB each) for the agent to read; the name keeps only its last path part, and the run lists them as `files: [{id, name, media_type, bytes}]`; `start_at` (RFC 3339) starts the task later: it stays `queued` and no machine claims it before then (at most 30 days ahead, `400` past that or in a room; a time already past means now), and the run lists it as `start_at` |
-| `GET` | `/v1/runs?limit=50` | threads (root runs) with `thread_status`, `follow_ups`, `last_activity_at`; pinned threads first, then by `last_activity_at`. A queued thread that can't start now has `blocked`: every online machine that could run it has the agent suspended (`{reason: "agent_suspended", agent_id, agent, agent_name, machine, worker_id, by, why, at}`), or has all its task slots taken (`{reason: "busy", machine, worker_id, busy, slots, machines, holders: [{task_id, title, waiting_on_you}]}`, the tasks waiting for your approval first) |
+| `GET` | `/v1/runs?limit=50` | threads (root runs) with `thread_status`, `follow_ups`, `last_activity_at`; pinned threads first, then by `last_activity_at`. A queued thread that can't start now has `blocked`: every online machine that could run it has the agent suspended (`{reason: "agent_suspended", agent_id, agent, agent_name, machine, worker_id, by, why, at}`), or has all its task slots taken (`{reason: "busy", machine, worker_id, busy, slots, machines, holders: [{task_id, title, waiting_on_you}]}`, the tasks waiting for your approval first), or the org enforces its policies and no machine that could run it checks its agent's tool calls (`{reason: "unchecked", agent, machine, machines}`, see "The execution gateway") |
 | `GET` | `/v1/runs/:id` | the run |
 | `GET` | `/v1/runs/:id/thread` | all runs in the thread, root first |
 | `GET` | `/v1/runs/:id/summary` | the thread in a few lines, for scripts and chat agents: `status` (of its latest message), `machine`, `reply` (what the agent last said, the end of it when over 4,000 characters), `error`, `changed_files` (`count`, `additions`, `deletions`, up to 30 `files` with their stats), `pending_approvals` (`id`, `tool`, `input`), `pr` and the page's `url` |
@@ -471,7 +471,7 @@ an agent without an owner), and `engine` `{p95_ms}`.
 Policies are enforced where tool calls run, not on the page.
 
 **Claude Code on a Sidefleet machine.** In an org whose mode isn't `off`, every Claude Code run
-gets a `PreToolUse` hook (through `--settings`) that runs `sidefleet policy-hook --socket <path>`
+(and every Codex and opencode run, below) gets a `PreToolUse` hook (through `--settings`) that runs `sidefleet policy-hook --socket <path>`
 before each tool call. The worker learns the mode from the claimed run's `enforcement` field; a
 control plane that doesn't send one (from before the control plane) means `off`, and so does a
 `404` from the policy route. The hook
@@ -496,9 +496,38 @@ tool_name, tool_use_id, command, policy, guidance}` instead.
 
 If the control plane cannot be reached, or the answer is unreadable, an enforcing mode lets only
 reads (`fs.read`) and agent housekeeping (`agent.*`) go ahead: everything else is denied. In
-`watch` the call goes ahead. Codex and opencode have no
-hook Sidefleet can use yet, so their tool calls are not checked; a suspension still stops their
-new tasks and running ones.
+`watch` the call goes ahead.
+
+**Codex on a Sidefleet machine.** Codex runs the same hook, given on its command line:
+`-c hooks.PreToolUse=[…]` with `features.hooks=true`, and `--dangerously-bypass-hook-trust`,
+because `codex exec` silently skips a hook nobody has trusted. Its shell commands arrive as `Bash`
+(file edits Codex's models run as `apply_patch <<'EOF' …` count as writes to the patched files),
+its freeform edits as `apply_patch`, and its MCP calls under their `mcp__server__tool` names. Web
+search is a hosted tool that never reaches hooks, so it is turned off (`web_search="disabled"`).
+Text Codex types into a command that is already running (`write_stdin`) isn't checked again.
+A machine checks Codex when its `codex exec --help` lists the trust flag (`agents.codex.hooks`).
+
+**opencode on a Sidefleet machine** gets a plugin the worker writes for the run and loads through
+`OPENCODE_CONFIG_CONTENT`. Its `tool.execute.before` runs the same hook for each call (opencode's
+lowercase tool names: `bash`, `edit`, `write`, `read`, `webfetch`, …) and throws when it blocks. The
+plugin tells the worker when it has loaded, and the task reaches opencode (on stdin) only then: if
+it doesn't load within a minute, the task fails without running anything. opencode 1.x only.
+
+**The safety net.** Codex and opencode load the check themselves, and a hook that doesn't run lets
+calls through without a word. So the worker reads what they report running (Codex's
+`command_execution`, `file_change` and `mcp_tool_call` items; opencode's `tool_use` parts, by call
+id) and compares it with the calls the check saw. One that ran unchecked stops the task in an
+enforcing mode: the run gets an `error` event with `unchecked` (what ran), fails with
+`result.policy_unchecked: true` and `result.unchecked`, and the control plane writes
+`policy.unchecked` to the audit log. In `watch` the run gets a `warning` event `{message}` instead.
+
+**Which machines take which tasks.** A worker reports the agents it checks in
+`capabilities.checked_agents` (workers from before the list check Claude Code only). In `balanced`
+and `strict`, an agent's task goes only to a machine that checks that agent; while none can, the
+queued thread's `blocked` says so (`reason: "unchecked"`). A machine that is sent one anyway (an
+older control plane) refuses it, and in `watch` it runs the task with a `warning` that its calls
+aren't recorded. Runs that start no agent (restores, hand-offs, pull requests, merges) go anywhere.
+A suspension stops an agent's new tasks and running ones whatever the agent.
 
 **Custom agents** call the gateway themselves with their agent key, `Bearer sfk_…`:
 

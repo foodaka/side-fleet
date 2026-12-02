@@ -1201,8 +1201,9 @@ pub async fn get_run(pool: &PgPool, org: Uuid, id: Uuid) -> sqlx::Result<Option<
 
 /// Why a queued thread waits, when a machine could run it but won't now: every online machine
 /// that could run its waiting message has that agent suspended (`agent_suspended`), or has all
-/// its task slots taken (`busy`, with the tasks holding them). None when one could take it now
-/// (it waits its turn), or when no machine could at all (the page already says so).
+/// its task slots taken (`busy`, with the tasks holding them). When none may run it because
+/// the org enforces its policies and none can check its agent: `unchecked`. None when one could
+/// take it now (it waits its turn), or when no machine could at all (the page already says so).
 pub async fn queue_block(pool: &PgPool, root: Uuid) -> sqlx::Result<Option<Value>> {
     let rows = sqlx::query(&format!(
         "SELECT w.id AS worker_id, w.display_name, w.slots_parallel, w.slots_active,
@@ -1218,7 +1219,7 @@ pub async fn queue_block(pool: &PgPool, root: Uuid) -> sqlx::Result<Option<Value
     .fetch_all(pool)
     .await?;
     if rows.is_empty() {
-        return Ok(None);
+        return unchecked_block(pool, root).await;
     }
     let suspended = |r: &sqlx::postgres::PgRow| r.get::<Option<DateTime<Utc>>, _>("suspended_at").is_some();
     if rows.iter().all(suspended) {
@@ -1579,11 +1580,11 @@ pub async fn request_stop(pool: &PgPool, org: Uuid, run_id: Uuid) -> sqlx::Resul
     Ok(Some(out))
 }
 
-/// SQL condition: worker `w` could run queued run `r` now. It is online, has
-/// the repo (by identity or path name) and the agent, has not hit that agent's
-/// usage limit, and is not the machine that lost the run (failover). Workers from before multi-agent support report no
-/// agents and run Claude Code. Only machines of the run's own org count.
-const CAN_RUN: &str = "w.org_id = r.org_id
+/// [`CAN_RUN`] without the policy check: what the machine could run if its org didn't
+/// enforce its policies.
+macro_rules! can_run_any {
+    () => {
+        "w.org_id = r.org_id
       AND w.owner_id IS NOT DISTINCT FROM r.created_by
       AND w.last_heartbeat_at > now() - interval '45 seconds'
       AND NOT (w.id = ANY(r.excluded_worker_ids))
@@ -1592,7 +1593,61 @@ const CAN_RUN: &str = "w.org_id = r.org_id
       AND (w.capabilities->'agents' ? r.agent
            OR (r.agent = 'claude' AND COALESCE(w.capabilities->'agents', '{}'::jsonb) - 'ollama' = '{}'::jsonb))
       AND NOT EXISTS (SELECT 1 FROM worker_limits l WHERE l.org_id = w.org_id AND l.worker_id = w.id AND l.agent = r.agent AND l.until > now())
-      AND NOT (COALESCE(w.capabilities->'signed_out', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('agent', r.agent)))";
+      AND NOT (COALESCE(w.capabilities->'signed_out', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('agent', r.agent)))"
+    };
+}
+
+/// SQL condition: worker `w` could run queued run `r` now. It is online, has
+/// the repo (by identity or path name) and the agent, has not hit that agent's
+/// usage limit, and is not the machine that lost the run (failover). Workers from before multi-agent support report no
+/// agents and run Claude Code. Only machines of the run's own org count. When the org
+/// enforces its policies, an agent's task goes only to a machine that checks that agent's
+/// tool calls (`checked_agents`; workers from before the list check Claude Code only).
+/// Runs that start no agent (restores, hand-offs, pull requests, merges) go anywhere.
+const CAN_RUN: &str = concat!(can_run_any!(), "\n      AND ", checks_agent!("w"));
+
+/// SQL condition: worker `$w` may run `r`'s agent under its org's policies (see [`CAN_RUN`]).
+macro_rules! checks_agent {
+    ($w:literal) => {
+        concat!(
+            "(r.kind IN ('restore', 'handoff', 'pr', 'merge', 'integrate')
+           OR COALESCE((SELECT o.enforcement FROM orgs o WHERE o.id = r.org_id), 'off') NOT IN ('balanced', 'strict')
+           OR CASE WHEN ", $w, ".capabilities ? 'checked_agents' THEN ", $w, ".capabilities->'checked_agents' ? r.agent
+                   ELSE r.agent = 'claude' END)"
+        )
+    };
+}
+use checks_agent;
+
+/// The claiming worker (`$1` in org `$9`) may run `r`'s agent under its org's policies.
+const CLAIMER_CHECKS_AGENT: &str = concat!("EXISTS (SELECT 1 FROM workers m WHERE m.org_id = $9 AND m.id = $1 AND ", checks_agent!("m"), ")");
+
+/// Why a queued thread waits when no machine may run it but one would if the org didn't
+/// enforce its policies: none of them can check its agent's tool calls (`unchecked`).
+async fn unchecked_block(pool: &PgPool, root: Uuid) -> sqlx::Result<Option<Value>> {
+    let rows = sqlx::query(&format!(
+        "SELECT w.display_name, r.agent
+           FROM runs r
+           JOIN workers w ON {}
+          WHERE r.id = (SELECT q.id FROM runs q WHERE (q.id = $1 OR q.parent_id = $1) AND q.status = 'queued' AND (q.start_at IS NULL OR q.start_at <= now())
+                         ORDER BY q.created_at LIMIT 1)
+            AND r.kind NOT IN ('restore', 'handoff', 'pr', 'merge', 'integrate')
+            AND COALESCE((SELECT o.enforcement FROM orgs o WHERE o.id = r.org_id), 'off') IN ('balanced', 'strict')
+          ORDER BY w.id",
+        can_run_any!()
+    ))
+    .bind(root)
+    .fetch_all(pool)
+    .await?;
+    let Some(r) = rows.first() else { return Ok(None) };
+    let agent = Agent::parse(r.get::<&str, _>("agent")).unwrap_or(Agent::Claude);
+    Ok(Some(json!({
+        "reason": "unchecked",
+        "agent": agent.as_str(),
+        "machine": r.get::<String, _>("display_name"),
+        "machines": rows.len(),
+    })))
+}
 
 /// How long a new run waits for the least busy machine before any machine that
 /// can run it may take it (that machine may have the repo busy, or be slow to poll).
@@ -1680,6 +1735,7 @@ pub async fn claim_run(
                            AND p.status IN ('queued', 'running'))
                   AND (NOT ($1 = ANY(r.excluded_worker_ids)) OR COALESCE(r.start_at, r.created_at) < now() - make_interval(secs => $7))
                   AND r.agent = ANY($4)
+                  AND {CLAIMER_CHECKS_AGENT}
                   AND r.kind = ANY($8)
                   AND (r.forked_from IS NULL OR 'fork' = ANY($8))
                   AND (r.forked_from IS NULL OR r.resume_from_branch IS NULL OR NOT EXISTS (

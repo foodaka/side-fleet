@@ -52,6 +52,9 @@ enum DemoData {
                     "can_manage_prs": .bool(id != "macbook-pro"),
                     "new_repos_root": id == "macbook-pro" ? .null : .string("/home/dev/code"),
                     "can_sign_in": .bool(id != "macbook-pro"),
+                    // Which agents' tool calls each checks against the org's policies: the VPS's opencode
+                    // is too old (0.9), and the MacBook's older build doesn't say (Claude Code only).
+                    "checked_agents": id == "hetzner-vps" ? ["claude"] : id == "mac-mini" ? ["claude", "codex"] : .null,
                     // Claude Code's sign-in on the VPS expired: it takes no Claude Code tasks.
                     "signed_out": id == "hetzner-vps"
                         ? [["agent": "claude", "since": iso(now.addingTimeInterval(-6 * 60)), "message": "Failed to authenticate: OAuth session expired and could not be refreshed"]]
@@ -61,7 +64,7 @@ enum DemoData {
         }
         // What each alias runs, as a worker reads it from Claude Code: the picker's versions come from here.
         let claude: JSONValue = ["version": "2.4.1", "signed_in": true, "models": ["sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5", "fable": "claude-fable-5-2", "haiku": "claude-haiku-5-5"]]
-        let codex: JSONValue = ["version": "0.61.0", "signed_in": true, "models": ["gpt-6-luna", "gpt-6-luna-mini"]]
+        let codex: JSONValue = ["version": "0.61.0", "signed_in": true, "models": ["gpt-6-luna", "gpt-6-luna-mini"], "hooks": true]
         let opencodeModels: [JSONValue] = [
             "anthropic/claude-haiku-5-5", "anthropic/claude-sonnet-5-5", "deepseek/deepseek-v4", "deepseek/deepseek-v4-flash",
             "google/gemini-3-flash", "google/gemini-3-pro", "meta-llama/llama-5-70b", "mistralai/devstral-2",

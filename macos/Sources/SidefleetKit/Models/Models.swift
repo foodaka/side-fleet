@@ -303,6 +303,9 @@ public struct RunSummary: Sendable, Hashable, Decodable, Identifiable {
     public var blocked: SuspendedBlock?
     /// Why a queued thread can't start now: every machine that could run it has its slots taken.
     public var busy: BusyBlock?
+    /// Why a queued thread can't start: the org enforces its policies and no machine that could run
+    /// it checks its agent's tool calls.
+    public var unchecked: UncheckedBlock?
 
     public var id: String { run.id }
 
@@ -325,6 +328,7 @@ public struct RunSummary: Sendable, Hashable, Decodable, Identifiable {
         let block = f.opt("blocked", JSONValue.self)
         blocked = block?["reason"]?.string == "agent_suspended" ? f.opt("blocked") : nil
         busy = block?["reason"]?.string == "busy" ? f.opt("blocked") : nil
+        unchecked = block?["reason"]?.string == "unchecked" ? f.opt("blocked") : nil
     }
 
     public var isLive: Bool { threadStatus.isLive }
@@ -400,6 +404,37 @@ public struct BusyBlock: Sendable, Hashable, Decodable {
         let place = others > 0 ? "\(machine) and the other \(others == 1 ? "machine" : "\(others) machines") that could run it" : machine
         let held = holdersText
         return "Waiting for a free slot on \(place): \(busy) of \(slots) busy\(held.isEmpty ? "" : " (\(held))")."
+    }
+}
+
+/// The org enforces its policies, and no machine that could run a queued task checks its agent's
+/// tool calls, so it waits. The web app's UncheckedNotice says the same.
+public struct UncheckedBlock: Sendable, Hashable, Decodable {
+    public var agent: AgentID
+    /// The first machine that would run it if the org didn't enforce its policies.
+    public var machine: String
+    public var machines: Int
+
+    public init(agent: AgentID, machine: String, machines: Int = 1) {
+        self.agent = agent
+        self.machine = machine
+        self.machines = machines
+    }
+
+    public init(from decoder: Decoder) throws {
+        let f = try Fields(decoder)
+        agent = f.opt("agent") ?? .claude
+        machine = f.str("machine")
+        machines = max(1, f.int("machines"))
+    }
+
+    /// The sidebar row.
+    public var short: String { "Waiting for a machine that checks \(Format.agentName(agent))" }
+    /// "Mac mini", or "Mac mini and 2 other machines".
+    public var place: String { machines > 1 ? "\(machine) and \(machines - 1) other machine\(machines > 2 ? "s" : "")" : machine }
+    /// The thread's notice.
+    public var note: String {
+        "Your org enforces its policies, and \(place) can't check \(Format.agentName(agent))'s tool calls against them, so this task waits. \(Format.checkHint(agent)) Or reply with another agent."
     }
 }
 
@@ -592,6 +627,9 @@ public struct Capabilities: Sendable, Hashable, Decodable {
     public var signedOut: [SignedOutAgent]
     /// This worker's build signs agents in when the page asks.
     public var canSignIn: Bool
+    /// The agents whose tool calls this machine checks against the org's policies. Nil from
+    /// older machines, which check Claude Code only.
+    public var checkedAgents: [AgentID]?
 
     public init(from decoder: Decoder) throws {
         let f = try Fields(decoder)
@@ -607,6 +645,7 @@ public struct Capabilities: Sendable, Hashable, Decodable {
         newReposRoot = f.opt("new_repos_root")
         signedOut = f.opt("signed_out") ?? []
         canSignIn = f.bool("can_sign_in")
+        checkedAgents = f.opt("checked_agents")
     }
 }
 
@@ -678,6 +717,8 @@ public struct Worker: Sendable, Hashable, Decodable, Identifiable {
     public func isSignedOut(_ agent: AgentID) -> Bool { capabilities.signedOut.contains { $0.agent == agent } }
     /// Installed and signed in: it can take tasks for this agent.
     public func canRun(_ agent: AgentID) -> Bool { hasAgent(agent) && !isSignedOut(agent) }
+    /// It checks the agent's tool calls against the org's policies; older machines check Claude Code only.
+    public func checks(_ agent: AgentID) -> Bool { capabilities.checkedAgents?.contains(agent) ?? (agent == .claude) }
     public func hasRepo(_ key: String) -> Bool { capabilities.repos.contains { $0.key == key } }
 }
 

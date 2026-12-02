@@ -252,6 +252,12 @@ private struct MachineCard: View {
         }
     }
 
+    /// While the org checks tool calls against its policies: whether this machine can check the agent's.
+    private func policyLine(_ agent: AgentID) -> String {
+        guard stores.fleet.enforcement != .off else { return "" }
+        return worker.checks(agent) ? ". Its tool calls are checked against your policies." : ". Its tool calls can't be checked against your policies here: \(Format.checkHint(agent))"
+    }
+
     private var chips: some View {
         FlowRow(spacing: 6, lineSpacing: 6) {
             if let a = c.agents?.claude {
@@ -260,12 +266,12 @@ private struct MachineCard: View {
             }
             if let a = c.agents?.codex {
                 AgentChip(name: "Codex", detail: a.version, ok: a.signedIn == true, bad: a.signedIn == false,
-                          help: a.signedIn == false ? "Not signed in: run `codex login` on this machine once" : a.signedIn == true ? "Signed in; \(Format.plural(a.models.count, "model"))" : "Sign-in not checked (older Sidefleet)")
+                          help: (a.signedIn == false ? "Not signed in: run `codex login` on this machine once" : a.signedIn == true ? "Signed in; \(Format.plural(a.models.count, "model"))" : "Sign-in not checked (older Sidefleet)") + policyLine(.codex))
             }
             if let a = c.agents?.opencode {
                 let none = (a.modelsTotal ?? 0) == 0
                 AgentChip(name: "opencode", detail: none ? a.version : Format.plural(a.modelsTotal ?? 0, "model"), ok: !none, bad: none,
-                          help: none ? "No provider set up: run `opencode auth login` on this machine (e.g. OpenRouter)" : "Version \(a.version)")
+                          help: (none ? "No provider set up: run `opencode auth login` on this machine (e.g. OpenRouter)" : "Version \(a.version)") + policyLine(.opencode))
             }
             if let a = c.agents?.ollama {
                 AgentChip(name: "Ollama", detail: Format.plural(a.models.count, "model"), ok: false, bad: false, help: "Version \(a.version)")

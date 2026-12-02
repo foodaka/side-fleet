@@ -15,7 +15,7 @@
 	import { api } from '#lib/sf/api';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
-	import { AGENTS, MODELS, permsFor, agentName, defaultModel, effortValid, hasAgent, machineModels, modelValid, rel, duration, repoKey, repoLabel, startTime, plural } from '#lib/sf/format';
+	import { AGENTS, MODELS, permsFor, agentName, defaultModel, effortValid, hasAgent, checksAgent, machineModels, modelValid, rel, duration, repoKey, repoLabel, startTime, plural } from '#lib/sf/format';
 	import type { AgentId } from '#lib/sf/types';
 	import AddMachine from '#lib/sf/ui/AddMachine.svelte';
 	import Onboarding from '#lib/sf/ui/Onboarding.svelte';
@@ -30,6 +30,7 @@
 	import SafetyLine from '#lib/sf/ui/SafetyLine.svelte';
 	import SignedOutNotice from '#lib/sf/ui/SignedOutNotice.svelte';
 	import SuspendedNotice from '#lib/sf/ui/SuspendedNotice.svelte';
+	import UncheckedNotice from '#lib/sf/ui/UncheckedNotice.svelte';
 	import { isSignedOut } from '#lib/sf/signin.svelte';
 	import StepStrip from '#lib/sf/ui/StepStrip.svelte';
 	import { control } from '#lib/sf/control.svelte';
@@ -123,6 +124,12 @@
 		const on = pinned ? [pinned] : machines;
 		const hits = on.map((w) => ({ w, a: control.suspendedOn(w.id, agent) }));
 		return hits.length && hits.every((h) => h.a) ? hits[0] : null;
+	});
+	/** The org enforces its policies and no machine the task could land on checks the agent's tool calls: it would wait. */
+	const unchecked = $derived.by(() => {
+		if (control.mode !== 'balanced' && control.mode !== 'strict') return null;
+		const on = pinned ? [pinned] : machines;
+		return on.length && !on.some((w) => checksAgent(w, agent)) ? { machine: on[0].display_name, machines: on.length } : null;
 	});
 	/** Live load of the machine the task lands on; only when there is one, not "whichever is free first". */
 	const stats = $derived(pinned || machines.length === 1 ? target?.capabilities.system : undefined);
@@ -404,6 +411,11 @@
 			{#if suspended?.a}
 				<p class="text-center text-xs text-err-ink" role="status">
 					<SuspendedNotice compact agent={agent} machine={suspended.w.display_name} agent_id={suspended.a.id} name={suspended.a.name} by={suspended.a.suspension?.by} />
+				</p>
+			{/if}
+			{#if unchecked && !suspended?.a}
+				<p class="text-center text-xs text-queue-ink" role="status">
+					<UncheckedNotice compact agent={agent} machine={unchecked.machine} machines={unchecked.machines} />
 				</p>
 			{/if}
 			{#each signedOutEverywhere as s (s.agent)}

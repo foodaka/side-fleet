@@ -99,6 +99,16 @@ public final class NewTaskModel {
         return (first.0, a)
     }
 
+    /// The org enforces its policies and no machine the task could land on checks the agent's tool
+    /// calls, so it would wait: the line under the box. The web composer says the same.
+    public var uncheckedNote: String? {
+        guard fleet.enforcement == .balanced || fleet.enforcement == .strict else { return nil }
+        let on = pinned.map { [$0] } ?? machines
+        guard let first = on.first, !on.contains(where: { $0.checks(agent) }) else { return nil }
+        let place = UncheckedBlock(agent: agent, machine: first.displayName, machines: on.count).place
+        return "Your org enforces its policies, and \(place) can't check \(Format.agentName(agent))'s tool calls, so this task would wait. \(Format.checkHint(agent))"
+    }
+
     /// Why the chosen machine may fail the task, if it can tell.
     public var warning: String? {
         guard let a = target?.capabilities.agents else { return nil }

@@ -597,6 +597,9 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 			t.items.push({ kind: 'note', key, tone: 'err', text: p.message ?? 'Error', at: ev.at });
 			t.activity = null;
 			break;
+		case 'warning':
+			t.items.push({ kind: 'note', key, tone: 'muted', text: p.message ?? '', at: ev.at });
+			break;
 		case 'omitted':
 			// The server refused part of the output (a firewall in front of it, most likely); the turn goes on.
 			t.items.push({

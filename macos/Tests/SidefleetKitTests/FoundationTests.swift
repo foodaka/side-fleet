@@ -232,6 +232,15 @@ final class TurnTests: XCTestCase {
         XCTAssertEqual(n.text, "Opened pull request #12")
     }
 
+    /// A call nobody checked while the org only watches: a note, and the turn goes on.
+    func testWarningsAreQuietNotes() throws {
+        var t = Turn(run: try run(["status": "running", "worker_id": "box"]))
+        _ = t.apply(ev(0, "warning", ["message": "Codex ran `ls` without Sidefleet checking it, so it isn't in the activity log."]))
+        guard case .note(let n)? = t.items.last else { return XCTFail() }
+        XCTAssertEqual(n.tone, .muted)
+        XCTAssertEqual(n.text, "Codex ran `ls` without Sidefleet checking it, so it isn't in the activity log.")
+    }
+
     func testUnknownEventsAreIgnored() throws {
         var t = Turn(run: try run())
         XCTAssertEqual(t.apply(ev(0, "from_the_future", ["x": 1])), [])

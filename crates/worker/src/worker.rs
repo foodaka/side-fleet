@@ -153,6 +153,7 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
         signin::mark(&mut caps, Agent::Codex, "Not logged in");
     }
     caps.version = cfg.version.clone();
+    caps.checked_agents = Some(checked_agents(&caps, &cfg));
     log_caps(&caps);
     let caps = Arc::new(Mutex::new(caps));
     let active_count = Arc::new(AtomicUsize::new(0));
@@ -211,6 +212,7 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                     if let Some(agents) = detect::detect_missing(&current, &detect_opts).await {
                         let mut c = caps.lock().await;
                         c.agents = agents;
+                        c.checked_agents = Some(checked_agents(&c, &cfg2));
                         tracing::info!("found a newly installed agent");
                         log_caps(&c);
                     }
@@ -958,15 +960,34 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
     // The org's enforcement mode, from the claim. A control plane that doesn't say (one
     // from before the control plane) checks nothing: the same as `off`.
     let enforcement = run.enforcement.as_deref().unwrap_or("off");
-    let checked = run.agent == Agent::Claude && matches!(enforcement, "watch" | "balanced" | "strict");
     let watch_only = enforcement == "watch";
+    let wants_checks = matches!(enforcement, "watch" | "balanced" | "strict");
+    let can_check = checked_agents(&*caps.lock().await, cfg).contains(&run.agent);
+    if wants_checks && !can_check {
+        let agent = run.agent.display_name();
+        if !watch_only {
+            // The control plane sends an enforcing org's tasks only to machines that check their
+            // agent; this is for one from before that, or a machine that changed since.
+            let msg = format!(
+                "Sidefleet didn't start this task: your org enforces its policies, and this machine can't check {agent}'s tool calls against them. {}",
+                cant_check_why(run.agent)
+            );
+            let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
+            report_finish(client, active, run_id, RunStatus::Failed, json!({"error": msg, "policy_unchecked": true}), None, None).await;
+            return;
+        }
+        let msg = format!("This machine can't check {agent}'s tool calls, so they aren't recorded in the activity log. {}", cant_check_why(run.agent));
+        let _ = client.post_events(run_id, vec![NewEvent { kind: "warning".into(), payload: json!({"message": msg}) }]).await;
+    }
+    let checked = wants_checks && can_check;
 
-    // Claude Code's tool calls come to us over a socket: each one from the policy hook (the
-    // org's policies, checked with the control plane) and, with "Ask me", its permission
-    // prompts, which go to the page.
+    // The agent's tool calls come to us over a socket: each one from the policy hook (the
+    // org's policies, checked with the control plane) and, with "Ask me", Claude Code's
+    // permission prompts, which go to the page.
+    let guard = (checked && run.agent != Agent::Claude).then(|| Arc::new(crate::guard::Guard::new(run.agent, &cwd, !watch_only)));
     let mut bridge = None;
-    if run.agent == Agent::Claude && cfg.approval_exe.is_some() && (checked || permission_mode == ASK_MODE) {
-        match start_approvals(client, cfg, run_id, &stop_tx, &cwd, !watch_only) {
+    if cfg.approval_exe.is_some() && (checked || (run.agent == Agent::Claude && permission_mode == ASK_MODE)) {
+        match start_approvals(client, cfg, run_id, &stop_tx, &cwd, !watch_only, guard.clone()) {
             Ok(b) => bridge = Some(b),
             Err(e) => {
                 let what = if permission_mode == ASK_MODE { "\"Ask me\" or the policy check" } else { "the policy check" };
@@ -981,20 +1002,25 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         }
     }
     let approval = match (&bridge, &cfg.approval_exe) {
-        (Some(b), Some(exe)) if permission_mode == ASK_MODE => {
-            Some(ApprovalHook { exe: exe.clone(), socket: b.socket.clone(), timeout: cfg.approval_timeout, watch: false })
+        (Some(b), Some(exe)) if run.agent == Agent::Claude && permission_mode == ASK_MODE => {
+            Some(ApprovalHook { exe: exe.clone(), socket: b.socket.clone(), timeout: cfg.approval_timeout, watch: false, plugin: None })
         }
         _ => None,
     };
     // Without a bridge the hook finds no worker on the socket: it fails closed when the org
     // enforces, and lets everything through when it only watches.
     let policy_hook = match (checked, &cfg.approval_exe) {
-        (true, Some(exe)) => Some(ApprovalHook {
-            exe: exe.clone(),
-            socket: bridge.as_ref().map_or_else(|| approval::socket_dir(run_id).join("a.sock"), |b| b.socket.clone()),
-            timeout: cfg.approval_timeout,
-            watch: watch_only,
-        }),
+        (true, Some(exe)) => {
+            let socket = bridge.as_ref().map_or_else(|| approval::socket_dir(run_id).join("a.sock"), |b| b.socket.clone());
+            // opencode's plugin goes next to the socket, in the run's private folder.
+            let plugin = (run.agent == Agent::Opencode).then(|| socket.with_file_name("sidefleet-policy.mjs"));
+            if let Some(p) = &plugin {
+                if let Err(e) = std::fs::write(p, approval::opencode_plugin(exe, &socket, watch_only)) {
+                    tracing::warn!(error = %e, "writing opencode's policy plugin failed");
+                }
+            }
+            Some(ApprovalHook { exe: exe.clone(), socket, timeout: cfg.approval_timeout, watch: watch_only, plugin })
+        }
         _ => None,
     };
 
@@ -1020,6 +1046,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         files,
         approval,
         policy_hook,
+        guard,
     };
 
     let (event_tx, mut event_rx) = mpsc::channel::<NewEvent>(256);
@@ -1339,18 +1366,64 @@ impl LiveText {
     }
 }
 
+/// The agents whose tool calls this worker checks against the org's policies: Claude Code
+/// always; Codex when it runs hooks given on its command line; opencode 1.x, through a plugin.
+/// None without the worker's own executable, which the hooks run.
+pub fn checked_agents(caps: &sidefleet_core::Capabilities, cfg: &WorkerConfig) -> Vec<Agent> {
+    if cfg.approval_exe.is_none() {
+        return vec![];
+    }
+    let mut out = vec![Agent::Claude];
+    if caps.agents.codex.as_ref().is_some_and(|c| c.hooks) {
+        out.push(Agent::Codex);
+    }
+    if caps.agents.opencode.as_ref().is_some_and(|o| detect::opencode_plugin_supported(&o.version)) {
+        out.push(Agent::Opencode);
+    }
+    out
+}
+
+/// What it would take for this machine to check `agent`'s tool calls.
+fn cant_check_why(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Codex => "Update Codex on it (`npm i -g @openai/codex`): Sidefleet needs a Codex that runs hooks.",
+        Agent::Opencode => "Sidefleet checks opencode 1.x, through a plugin.",
+        Agent::Claude => "Update Sidefleet on it.",
+    }
+}
+
 /// `enforcing`: the org enforces its policies, so a call that can't be checked is refused.
-fn start_approvals(client: &ControlClient, cfg: &WorkerConfig, run_id: Uuid, stop: &watch::Sender<bool>, workdir: &Path, enforcing: bool) -> Result<Bridge> {
+/// `guard` keeps what the check saw, for an agent that loads the check itself.
+fn start_approvals(
+    client: &ControlClient,
+    cfg: &WorkerConfig,
+    run_id: Uuid,
+    stop: &watch::Sender<bool>,
+    workdir: &Path,
+    enforcing: bool,
+    guard: Option<Arc<crate::guard::Guard>>,
+) -> Result<Bridge> {
     anyhow::ensure!(cfg.approval_exe.is_some(), "this worker does not know its own executable");
     let (client, timeout, stop) = (client.clone(), cfg.approval_timeout, stop.subscribe());
     let workdir = workdir.to_string_lossy().to_string();
     let bridge = Bridge::start(approval::socket_dir(run_id), move |ask| {
-        let (client, stop, workdir) = (client.clone(), stop.clone(), workdir.clone());
+        let (client, stop, workdir, guard) = (client.clone(), stop.clone(), workdir.clone(), guard.clone());
         async move {
-            if ask.kind.as_deref() == Some(approval::POLICY_KIND) {
-                approval::check_policy(&client, run_id, &ask, Some(&workdir), timeout, enforcing, stop).await
-            } else {
-                approval::ask_page(&client, run_id, &ask, timeout, stop).await
+            match ask.kind.as_deref() {
+                Some(approval::READY_KIND) => {
+                    if let Some(g) = &guard {
+                        g.mark_ready();
+                    }
+                    approval::Decision::Defer
+                }
+                Some(approval::POLICY_KIND) => {
+                    let decision = approval::check_policy(&client, run_id, &ask, Some(&workdir), timeout, enforcing, stop).await;
+                    if let Some(g) = &guard {
+                        g.saw(&ask, &decision);
+                    }
+                    decision
+                }
+                _ => approval::ask_page(&client, run_id, &ask, timeout, stop).await,
             }
         }
     })

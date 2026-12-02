@@ -228,7 +228,21 @@ pub async fn detect_codex(bin: &str, check_sign_in: bool) -> Option<CodexAgent> 
         Some((true, out, _)) => codex_models(&out),
         _ => vec![],
     };
-    Some(CodexAgent { version, signed_in, models })
+    // Hooks run in `codex exec` only once trusted, or with this flag for one invocation.
+    let mut cmd = agent_command(bin);
+    cmd.args(["exec", "--help"]);
+    let hooks = matches!(run_with_timeout(cmd, Duration::from_secs(10)).await, Some((true, out, _)) if out.contains(CODEX_HOOK_TRUST_FLAG));
+    Some(CodexAgent { version, signed_in, models, hooks })
+}
+
+/// Runs the hooks given on the command line without asking anyone to trust them first.
+pub const CODEX_HOOK_TRUST_FLAG: &str = "--dangerously-bypass-hook-trust";
+
+/// Whether an opencode version loads a plugin's `tool.execute.before` the way the worker's
+/// policy plugin expects: 1.x. opencode 2 changed the plugin interface.
+pub fn opencode_plugin_supported(version: &str) -> bool {
+    let mut parts = version.trim().trim_start_matches('v').split('.');
+    matches!(parts.next().and_then(|m| m.parse::<u32>().ok()), Some(1))
 }
 
 /// The `list`-visible slugs from `codex debug models`, in Codex's own order.
@@ -496,6 +510,7 @@ pub async fn detect_all(opts: &DetectOptions) -> Capabilities {
         new_repos_root: Some(opts.repos_root.to_string_lossy().to_string()),
         signed_out: vec![],
         can_sign_in: true,
+        checked_agents: None,
         agents: Agents { claude, codex, opencode, ollama },
         repos: scan_repos(&opts.repos_root, opts.scan_depth),
         hostname: gethostname::gethostname().to_string_lossy().to_string(),

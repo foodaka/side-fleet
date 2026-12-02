@@ -24,6 +24,27 @@ The "Book a demo" form posts to `api/demo.mjs`, which sends the request to Teleg
 chat as `api/feedback.mjs` (feedback from the app). Both need `TELEGRAM_BOT_TOKEN` and
 `TELEGRAM_CHAT_ID` on the Vercel project.
 
+## Blog
+
+`blog/` holds the blog: `index.html` lists the posts, and each post is one plain HTML file served
+at `/blog/<slug>` (Vercel's `cleanUrls` drops the `.html`). `blog.css` adds the article styles on
+top of `styles.css`, and `blog.js` sends the same Vercel Web Analytics events as the home page,
+with `where` naming the post.
+
+Every page has its own `<title>` and meta description, a canonical URL, Open Graph and Twitter
+tags, `BlogPosting` and `BreadcrumbList` JSON-LD, one `<h1>`, and links to the home page and to
+three related posts. The nav and footer are copies of the ones in `index.html` with absolute
+links, so copy any change there into the blog pages too.
+
+To add a post, copy an existing one and change all of the above, including `datePublished`, the
+table of contents and the related cards. Then add it to `blog/index.html` (the list and the `Blog`
+JSON-LD), to `sitemap.xml`, and as a related card on two or three posts on the same topic. Check
+every command and feature against the README and the code before publishing, and name no
+competitors.
+
+`python3 -m http.server` doesn't do clean URLs, so links between posts 404 there. Open the `.html`
+files directly, or run `vercel dev` from `site/`.
+
 ## Brand
 
 `brand/` holds the mark: the page on the left, fibres fanning out to two machines (cool

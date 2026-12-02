@@ -487,7 +487,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 				<div class="hosted-copy">
 					<span class="eyebrow">Hosted · Free for 2 machines</span>
 					<h2 id="hosted-title">Start in two minutes. No server to run.</h2>
-					<p>Sign in with GitHub and connect a machine. We run the page and the database; the agents and your code stay on your machines.</p>
+					<p>Sign in with GitHub and connect a machine. We run the page and the database; the agents and your repos stay on your machines.</p>
 				</div>
 				<div class="install-cmds">
 					<div class="cmd">
@@ -543,7 +543,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 					<details><summary>Where does my code go?</summary><p>Nowhere new. Agents run on your machines, in worktrees of checkouts that are already there. The control plane, yours or the hosted one, sees the agent's messages, its tool calls, up to 2&nbsp;KB of each tool result (which can include parts of files it read) and the diffs of the changes it makes, with secrets redacted.</p></details>
 					<details><summary>Can I use it from my phone?</summary><p>Yes. The page works on any browser that can reach your control plane. Put it on Tailscale and it's reachable from your phone anywhere, without exposing it to the internet.</p></details>
 					<details><summary>My laptop went to sleep mid-task. Is the work lost?</summary><p>Not if the task has “Move if it drops” on: the worker pushes the task's own <code>sidefleet/…</code> branch as it goes, and another machine with the repo continues from the last pushed commit. Without it, the task stops with the machine.</p></details>
-					<details><summary>Is there a hosted version?</summary><p>Yes, at app.sidefleet.xyz: sign in with GitHub and connect up to 2 machines for free. The worker is MIT open source and runs on your machines, so your code doesn't move. <a href="https://app.sidefleet.xyz/auth/github/login">Start free</a>.</p></details>
+					<details><summary>Is there a hosted version?</summary><p>Yes, at app.sidefleet.xyz: sign in with GitHub and connect up to 2 machines for free. The worker is MIT open source and runs on your machines, so your repos stay where they are. <a href="https://app.sidefleet.xyz/auth/github/login">Start free</a>.</p></details>
 					<details><summary>Is it open source?</summary><p>The worker, the <code>sidefleet</code> CLI and the Mac app are MIT. The control plane (the server, the web page and this site) is source-available under <a href="https://fsl.software">FSL-1.1-ALv2</a>: free to self-host for your own use, but not to resell as a competing service. Each version becomes Apache 2.0 two years after release. <a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">Read the license</a>.</p></details>
 					<details><summary>Is there a Mac app?</summary><p>Yes, an early native one. It signs in to the same control plane, hosted or your own, and does what the page does. <a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Download it</a> for macOS 14 or later; it's signed and notarized, so it opens without a warning.</p></details>
 					<details><summary>Which platforms does it run on?</summary><p>macOS (arm64 and x86_64) and Linux (x86_64 and arm64). The control plane needs Postgres: <code>sidefleet up</code> runs its own in Docker, or point it at yours.</p></details>

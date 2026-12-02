@@ -1,8 +1,11 @@
 # Sidefleet website
 
-The marketing site: one static page, no build step. `index.html`, `styles.css`,
-`fibres.js` (the canvas strands and their travelling pulses) and `page.js` (the
-animated stories in each section). Screenshots in `img/` are copies of
+The marketing site: static pages, no build step. `index.html` is the homepage and
+`guardrails.html` (served at `/guardrails`) covers policies, approvals and the audit log for team
+leads. Both use `styles.css` and `common.js` (the nav, sections fading in, analytics events and the
+copy buttons). The homepage also loads `fibres.js` (the canvas strands and their travelling pulses)
+and `page.js` (the animated stories in each section). The guardrails page's table and FAQ repeat
+the default policies in `crates/server/src/control/policies.rs`, so change them together. Screenshots in `img/` are copies of
 `docs/screenshots/`, except the `cp-*` ones: the control plane's screens, taken from a `sidefleet up`
 with made-up tasks, in light and dark; Inter is the same font file the app ships.
 
@@ -42,7 +45,7 @@ links, so copy any change there into the blog pages too.
 
 To add a post, copy an existing one and change all of the above, including `datePublished`, the
 table of contents and the related cards. Then add it to `blog/index.html` (the list and the `Blog`
-JSON-LD), to `sitemap.xml`, and as a related card on two or three posts on the same topic. Check
+JSON-LD), to `sitemap.xml`, to the Guides list in `llms.txt`, and as a related card on two or three posts on the same topic. Check
 every command and feature against the README and the code before publishing, and name no
 competitors.
 

@@ -1,5 +1,5 @@
 /*
- * The page's little stories: the hero task routed to a machine, the setup steps,
+ * The homepage's little stories: the hero task routed to a machine, the setup steps,
  * the live fleet, the phone thread, failover, restore/fork and the screenshots.
  * Every loop only advances while its section is on screen.
  */
@@ -29,20 +29,6 @@
 		}
 		return s.on ? Promise.resolve() : new Promise((r) => s.waiters.push(r));
 	}
-
-	/* ───────── Nav and reveals ───────── */
-	const nav = $('.nav');
-	const onScroll = () => nav.classList.toggle('scrolled', scrollY > 8);
-	addEventListener('scroll', onScroll, { passive: true });
-	onScroll();
-
-	const revealer = new IntersectionObserver((entries) => {
-		for (const e of entries) if (e.isIntersecting) {
-			e.target.classList.add('in');
-			revealer.unobserve(e.target);
-		}
-	}, { rootMargin: '0px 0px -8% 0px' });
-	$$('.reveal').forEach((el) => revealer.observe(el));
 
 	/* ───────── Hero ───────── */
 	const hero = $('.hero');
@@ -556,20 +542,6 @@
 	shotFrame('shots', 'data-shot');
 	shotFrame('cp', 'data-cpshot');
 
-	/* ───────── Analytics ───────── */
-	// Which calls to action people use, as Vercel Web Analytics events.
-	document.addEventListener('click', (e) => {
-		const el = e.target.closest('a, [data-copy]');
-		if (!el) return;
-		const where = el.closest('header') ? 'nav' : el.closest('.hero') ? 'hero' : el.closest('.hosted') ? 'hosted' : el.closest('.closing') ? 'closing' : el.closest('footer') ? 'footer' : 'page';
-		if (el.dataset.copy) window.va('event', { name: 'Copy command', data: { command: el.dataset.copy.split(' ')[0] === 'curl' ? 'install' : el.dataset.copy.split(' ')[1] } });
-		else if (el.getAttribute('href') === '#install') window.va('event', { name: 'Install click', data: { where } });
-		else if (el.getAttribute('href') === '#demo') window.va('event', { name: 'Demo click', data: { where } });
-		else if (el.hostname === 'app.sidefleet.xyz') window.va('event', { name: 'Sign in click', data: { where } });
-		else if (el.hostname === 'github.com' && el.pathname.endsWith('.dmg')) window.va('event', { name: 'Mac download', data: { where } });
-		else if (el.hostname === 'github.com') window.va('event', { name: 'GitHub click', data: { where } });
-	});
-
 	/* ───────── Book a demo ───────── */
 	// Posts to /api/demo, which forwards the request to Telegram.
 	const df = $('#demo-form');
@@ -622,20 +594,4 @@
 		});
 	}
 
-	/* ───────── Copy ───────── */
-	$$('[data-copy]').forEach((b) =>
-		b.addEventListener('click', async () => {
-			try {
-				await navigator.clipboard.writeText(b.dataset.copy);
-			} catch {
-				return;
-			}
-			b.classList.add('ok');
-			$('use', b).setAttribute('href', '#i-check');
-			setTimeout(() => {
-				b.classList.remove('ok');
-				$('use', b).setAttribute('href', '#i-copy');
-			}, 1400);
-		}),
-	);
 })();

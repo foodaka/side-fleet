@@ -33,6 +33,7 @@
 	<!-- Vercel Web Analytics: no cookies; the script is served by Vercel, so it 404s on a local preview. -->
 	<script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>
 	<script defer src="/_vercel/insights/script.js"></script>
+	<script defer src="common.js"></script>
 	<script defer src="fibres.js"></script>
 	<script defer src="page.js"></script>
 </head>
@@ -62,7 +63,7 @@
 			<nav class="nav-links" aria-label="Sections">
 				<a href="#how">How it works</a>
 				<a href="#fleet">Fleet</a>
-				<a href="#guardrails">Guardrails</a>
+				<a href="/guardrails">Guardrails</a>
 				<a href="#security">Security</a>
 				<a href="#hosted">Hosted</a>
 				<a href="#faq">Questions</a>
@@ -253,7 +254,10 @@ Opening the page, <u>signed in</u>.</span></pre>
 					<span class="eyebrow">Policies, approvals and an audit log</span>
 					<h2 id="gr-title">Let agents work unattended, inside rules you set</h2>
 				</div>
-				<p>Before a Claude Code agent runs a command, Sidefleet checks it against your org's policies. The command runs, waits for a person to approve it, or is blocked. Sidefleet records every check.</p>
+				<div class="head-copy">
+					<p>Before a Claude Code agent runs a command, Sidefleet checks it against your org's policies. The command runs, waits for a person to approve it, or is blocked. Sidefleet records every check.</p>
+					<a class="more" href="/guardrails">What each safety level allows, and how approvals work</a>
+				</div>
 			</section>
 			<div class="gap"></div>
 
@@ -606,7 +610,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 					<a class="foot-gh" href="https://github.com/foodaka/side-fleet"><svg><use href="#i-github" /></svg>Star on GitHub</a>
 				</div>
 				<div class="foot-cols">
-					<div><h3>Product</h3><a href="#how">How it works</a><a href="#fleet">Fleet</a><a href="#guardrails">Guardrails</a><a href="#security">Security</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="#faq">Questions</a></div>
+					<div><h3>Product</h3><a href="#how">How it works</a><a href="#fleet">Fleet</a><a href="/guardrails">Guardrails</a><a href="#security">Security</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="#faq">Questions</a></div>
 					<div><h3>Docs</h3><a href="/blog">Blog</a><a href="https://github.com/foodaka/side-fleet#readme">README</a><a href="https://github.com/foodaka/side-fleet/blob/main/HOSTING.md">Hosting</a><a href="https://github.com/foodaka/side-fleet/blob/main/docs/API.md">API</a></div>
 					<div><h3>Project</h3><a href="#demo">Book a demo</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">License</a></div>
 				</div>

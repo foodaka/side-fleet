@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+	<meta name="color-scheme" content="light dark" />
+	<meta name="theme-color" content="#fbfbfa" media="(prefers-color-scheme: light)" />
+	<meta name="theme-color" content="#121211" media="(prefers-color-scheme: dark)" />
+	<title>Claude Code guardrails: approvals, policies, audit log</title>
+	<meta name="description" content="Sidefleet checks each command a Claude Code agent runs against your team's policies. Risky ones wait for approval, and every decision goes in an audit log." />
+	<link rel="canonical" href="https://www.sidefleet.xyz/guardrails" />
+	<meta property="og:type" content="website" />
+	<meta property="og:site_name" content="Sidefleet" />
+	<meta property="og:title" content="Guardrails for Claude Code agents" />
+	<meta property="og:description" content="Policies check each command before it runs. Risky ones wait for a person, and every decision goes in an audit log." />
+	<meta property="og:url" content="https://www.sidefleet.xyz/guardrails" />
+	<meta property="og:image" content="https://www.sidefleet.xyz/brand/og.png" />
+	<meta property="og:image:width" content="1200" />
+	<meta property="og:image:height" content="630" />
+	<meta property="og:image:alt" content="The Sidefleet mark beside the line: Your machines. Your agents. One page." />
+	<meta name="twitter:card" content="summary_large_image" />
+	<meta name="twitter:title" content="Guardrails for Claude Code agents" />
+	<meta name="twitter:description" content="Policies check each command before it runs. Risky ones wait for a person, and every decision goes in an audit log." />
+	<meta name="twitter:image" content="https://www.sidefleet.xyz/brand/og.png" />
+	<link rel="icon" href="brand/favicon.ico" sizes="48x48" />
+	<link rel="icon" type="image/svg+xml" href="brand/mark-small.svg" />
+	<link rel="apple-touch-icon" href="brand/apple-touch-icon.png" />
+	<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
+	<link rel="stylesheet" href="styles.css" />
+	<!-- Vercel Web Analytics: no cookies; the script is served by Vercel, so it 404s on a local preview. -->
+	<script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>
+	<script defer src="/_vercel/insights/script.js"></script>
+	<script defer src="common.js"></script>
+</head>
+<body>
+	<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+		<defs>
+			<symbol id="logo" viewBox="0 0 32 32"><g fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".95"><path d="M6.00 16.00 L6.79 15.73 L7.52 15.49 L8.19 15.23 L8.80 14.96 L9.35 14.69 L9.86 14.40 L10.31 14.11 L10.73 13.81 L11.11 13.52 L11.46 13.22 L11.79 12.92 L12.10 12.62 L12.39 12.32 L12.68 12.02 L12.97 11.71 L13.25 11.41 L13.55 11.10 L13.85 10.78 L14.16 10.47 L14.49 10.15 L14.84 9.83 L15.20 9.51 L15.59 9.20 L16.01 8.89 L16.44 8.59 L16.91 8.31 L17.40 8.04 L17.91 7.79 L18.46 7.57 L19.03 7.37 L19.62 7.21 L20.24 7.08 L20.87 6.99 L21.54 6.93 L22.22 6.92 L22.92 6.94 L23.65 7.00 L24.41 7.11 L25.19 7.26 L26.00 7.50" stroke="#3fb8c9"/><path d="M6.00 16.00 L6.80 15.98 L7.56 15.94 L8.27 15.86 L8.94 15.76 L9.57 15.63 L10.16 15.48 L10.72 15.31 L11.25 15.12 L11.75 14.90 L12.22 14.67 L12.67 14.43 L13.09 14.16 L13.50 13.89 L13.89 13.61 L14.26 13.31 L14.62 13.01 L14.98 12.70 L15.32 12.39 L15.66 12.07 L16.00 11.75 L16.34 11.43 L16.68 11.11 L17.02 10.80 L17.38 10.49 L17.74 10.19 L18.11 9.89 L18.50 9.61 L18.91 9.34 L19.33 9.07 L19.78 8.83 L20.25 8.60 L20.75 8.38 L21.28 8.19 L21.84 8.02 L22.43 7.87 L23.06 7.74 L23.73 7.64 L24.44 7.56 L25.20 7.52 L26.00 7.50" stroke="#5c98ff"/><path d="M6.00 16.00 L6.81 16.24 L7.59 16.39 L8.35 16.50 L9.08 16.56 L9.78 16.58 L10.46 16.57 L11.13 16.51 L11.76 16.42 L12.38 16.29 L12.97 16.13 L13.54 15.93 L14.09 15.71 L14.60 15.46 L15.09 15.19 L15.56 14.91 L15.99 14.61 L16.41 14.30 L16.80 13.99 L17.16 13.67 L17.51 13.35 L17.84 13.03 L18.15 12.72 L18.45 12.40 L18.75 12.09 L19.03 11.79 L19.32 11.48 L19.61 11.18 L19.90 10.88 L20.21 10.58 L20.54 10.28 L20.89 9.98 L21.27 9.69 L21.69 9.39 L22.14 9.10 L22.65 8.81 L23.20 8.54 L23.81 8.27 L24.48 8.01 L25.21 7.77 L26.00 7.50" stroke="#6f7cff"/><path d="M6.00 16.00 L6.81 15.76 L7.59 15.61 L8.35 15.50 L9.08 15.44 L9.78 15.42 L10.46 15.43 L11.13 15.49 L11.76 15.58 L12.38 15.71 L12.97 15.87 L13.54 16.07 L14.09 16.29 L14.60 16.54 L15.09 16.81 L15.56 17.09 L15.99 17.39 L16.41 17.70 L16.80 18.01 L17.16 18.33 L17.51 18.65 L17.84 18.97 L18.15 19.28 L18.45 19.60 L18.75 19.91 L19.03 20.21 L19.32 20.52 L19.61 20.82 L19.90 21.12 L20.21 21.42 L20.54 21.72 L20.89 22.02 L21.27 22.31 L21.69 22.61 L22.14 22.90 L22.65 23.19 L23.20 23.46 L23.81 23.73 L24.48 23.99 L25.21 24.23 L26.00 24.50" stroke="#ff6fae"/><path d="M6.00 16.00 L6.80 16.02 L7.56 16.06 L8.27 16.14 L8.94 16.24 L9.57 16.37 L10.16 16.52 L10.72 16.69 L11.25 16.88 L11.75 17.10 L12.22 17.33 L12.67 17.57 L13.09 17.84 L13.50 18.11 L13.89 18.39 L14.26 18.69 L14.62 18.99 L14.98 19.30 L15.32 19.61 L15.66 19.93 L16.00 20.25 L16.34 20.57 L16.68 20.89 L17.02 21.20 L17.38 21.51 L17.74 21.81 L18.11 22.11 L18.50 22.39 L18.91 22.66 L19.33 22.93 L19.78 23.17 L20.25 23.40 L20.75 23.62 L21.28 23.81 L21.84 23.98 L22.43 24.13 L23.06 24.26 L23.73 24.36 L24.44 24.44 L25.20 24.48 L26.00 24.50" stroke="#f7797d"/><path d="M6.00 16.00 L6.79 16.27 L7.52 16.51 L8.19 16.77 L8.80 17.04 L9.35 17.31 L9.86 17.60 L10.31 17.89 L10.73 18.19 L11.11 18.48 L11.46 18.78 L11.79 19.08 L12.10 19.38 L12.39 19.68 L12.68 19.98 L12.97 20.29 L13.25 20.59 L13.55 20.90 L13.85 21.22 L14.16 21.53 L14.49 21.85 L14.84 22.17 L15.20 22.49 L15.59 22.80 L16.01 23.11 L16.44 23.41 L16.91 23.69 L17.40 23.96 L17.91 24.21 L18.46 24.43 L19.03 24.63 L19.62 24.79 L20.24 24.92 L20.87 25.01 L21.54 25.07 L22.22 25.08 L22.92 25.06 L23.65 25.00 L24.41 24.89 L25.19 24.74 L26.00 24.50" stroke="#f08a2e"/></g><g fill="currentColor"><circle cx="6.0" cy="16.0" r="3.2"/><circle cx="26.0" cy="7.5" r="3.2"/><circle cx="26.0" cy="24.5" r="3.2"/></g></symbol>
+			<symbol id="i-claude" viewBox="0 0 24 24"><g stroke="#d97757" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4M8.5 3.6l7 16.8M15.5 3.6l-7 16.8" /></g></symbol>
+			<symbol id="i-codex" viewBox="0 0 24 24"><rect x="1" y="1" width="22" height="22" rx="7" fill="url(#codex-g)" /><path d="m7 9 3 3-3 3M12.5 15.5h4.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" /></symbol>
+			<linearGradient id="codex-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7aa7ff" /><stop offset="1" stop-color="#6a4cf0" /></linearGradient>
+			<symbol id="i-opencode" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="#1b1b1a" stroke="#4a4a47" /><rect x="7" y="6.5" width="10" height="11" rx="1.2" fill="none" stroke="#fff" stroke-width="2" /><rect x="9.5" y="9.5" width="5" height="5" fill="#8f8e88" /></symbol>
+			<symbol id="i-desktop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></symbol>
+			<symbol id="i-laptop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.6" /><path d="M2 19h20" /></symbol>
+			<symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="7" rx="1.6" /><rect x="3" y="13.5" width="18" height="7" rx="1.6" /><path d="M7 7h.01M7 17h.01" /></symbol>
+			<symbol id="i-mini" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="8" rx="2.4" /><path d="M7 12h3" /></symbol>
+			<symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></symbol>
+			<symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5" /></symbol>
+			<symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6" /></symbol>
+			<symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14" /></symbol>
+			<symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" d="M12 1.5a10.5 10.5 0 0 0-3.32 20.46c.53.1.72-.23.72-.5v-1.8c-2.92.63-3.54-1.25-3.54-1.25-.48-1.22-1.17-1.54-1.17-1.54-.95-.65.08-.64.08-.64 1.05.08 1.6 1.08 1.6 1.08.94 1.6 2.46 1.14 3.06.87.1-.68.37-1.14.66-1.4-2.33-.27-4.78-1.17-4.78-5.18 0-1.15.41-2.08 1.08-2.82-.1-.26-.47-1.33.1-2.78 0 0 .88-.28 2.88 1.07a10 10 0 0 1 5.24 0c2-1.35 2.88-1.07 2.88-1.07.57 1.45.21 2.52.1 2.78.68.74 1.08 1.67 1.08 2.82 0 4.02-2.45 4.9-4.79 5.16.38.33.71.97.71 1.96v2.9c0 .28.19.61.73.5A10.5 10.5 0 0 0 12 1.5Z" /></symbol>
+		</defs>
+	</svg>
+
+	<header class="nav">
+		<div class="nav-in">
+			<a class="brand" href="/" aria-label="Sidefleet home"><svg><use href="#logo" /></svg>Sidefleet</a>
+			<nav class="nav-links" aria-label="Sections">
+				<a href="/#how">How it works</a>
+				<a href="/#fleet">Fleet</a>
+				<a href="/guardrails" aria-current="page">Guardrails</a>
+				<a href="/#security">Security</a>
+				<a href="/#hosted">Hosted</a>
+				<a href="/#faq">Questions</a>
+			</nav>
+			<div class="nav-end">
+				<a class="nav-gh" href="https://github.com/foodaka/side-fleet"><svg><use href="#i-github" /></svg><span>GitHub</span></a>
+				<a class="btn btn-light btn-sm nav-demo" href="/#demo">Book a demo</a>
+				<a class="btn btn-dark btn-sm" href="https://app.sidefleet.xyz/auth/github/login">Start free</a>
+			</div>
+		</div>
+	</header>
+
+	<main id="top">
+		<section class="g-hero" aria-labelledby="g-title">
+			<div class="g-hero-copy">
+				<span class="eyebrow">Policies, approvals and an audit log</span>
+				<h1 id="g-title">Guardrails for Claude Code agents</h1>
+				<p class="lede">Sidefleet checks every command a Claude Code agent wants to run against your team's policies, before it runs. Reading files, editing in the task's worktree and running tests go ahead. Pushes to main and deletes on production data are blocked. Database queries, deploys and secrets wait until someone approves them, from the page, a phone notification or a chat app. Every decision goes into an audit log that shows if anyone tampers with it. The agents run on your own machines, under your own sign-ins.</p>
+				<div class="ctas">
+					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with Watch only</a>
+					<a class="btn btn-light" href="/#demo">Book a demo</a>
+				</div>
+				<p class="fine">Watch only blocks nothing and shows what Balanced would have stopped · Hosted or self-hosted</p>
+			</div>
+			<div class="g-hero-art">
+				<div class="gate" role="img" aria-label="A Claude Code task's commands: three allowed, a push to main blocked, and a production database query waiting for approval">
+					<div class="gate-head"><span><svg><use href="#i-claude" /></svg><b>Add a CSV export to reports</b></span><span class="gate-mode">Balanced</span></div>
+					<div class="gate-feed">
+						<div class="gr"><span class="k">Read</span><code>src/reports/export.ts</code><span class="badge ok">Allowed</span></div>
+						<div class="gr"><span class="k">Edit</span><code>src/reports/export.ts</code><span class="badge ok">Allowed</span></div>
+						<div class="gr"><span class="k">Bash</span><code>pnpm test reports</code><span class="badge ok">Allowed</span></div>
+						<div class="gr"><span class="k">Bash</span><code>git push origin main</code><span class="badge err">Blocked</span><span class="why">Policy: no pushes to main</span></div>
+						<div class="gr"><span class="k">Bash</span><code>psql "$PROD_DATABASE_URL" -c "select count(*) from orders"</code><span class="badge hold">Held</span></div>
+					</div>
+					<div class="gate-ask on">
+						<div class="ga-top"><b>Needs your approval</b><small>Production database access</small></div>
+						<code class="ga-cmd">psql "$PROD_DATABASE_URL" -c "select count(*) from orders"</code>
+						<div class="ga-btns"><span>Approve once</span><span>Always allow in this repo</span><span>Always allow for this agent</span><span class="deny">Deny</span></div>
+					</div>
+				</div>
+			</div>
+		</section>
+
+		<div class="rail">
+			<!-- ───────────────────────── How a command is checked ───────────────────────── -->
+			<section class="cell split reveal" id="how-it-works" aria-labelledby="check-title">
+				<div class="split-art tinted">
+					<div class="term g-term">
+						<div class="term-bar"><i></i><i></i><i></i><span>claude · sidefleet/41af</span></div>
+						<pre><span class="p">Bash</span>  git push origin main
+<span class="g-no">✕ Blocked by "Push to protected branches"</span>
+<span class="g-say">  pushing to main isn't allowed; push the task
+  branch and open a pull request instead.</span>
+
+<span class="p">Bash</span>  git push -u origin sidefleet/41af
+<span class="g-ok">✓ Allowed by "Push task branches"</span></pre>
+					</div>
+				</div>
+				<div class="split-copy">
+					<h2 id="check-title">How does Sidefleet check an agent's commands?</h2>
+					<p>On a Sidefleet machine, each Claude Code run gets a hook that fires before every tool call. The hook sends the call to your control plane, which matches it against your policies and answers: run it, hold it for a person, or block it.</p>
+					<p>A blocked call never runs. The agent gets one sentence saying why and what to do instead, so it can carry on with the task.</p>
+					<ul class="ticks">
+						<li><b>An approval covers one exact command.</b> Sidefleet stores a SHA-256 of it and lets only that command through. If the agent changes it, it asks again.</li>
+						<li><b>It fails closed.</b> If the control plane can't be reached, the agent can still read files, and everything else is denied.</li>
+						<li><b>Nothing waits forever.</b> A request nobody answers within 15 minutes is denied, and the command doesn't run.</li>
+					</ul>
+				</div>
+			</section>
+
+			<div class="gap"></div>
+
+			<!-- ───────────────────────── Safety levels ───────────────────────── -->
+			<section class="cell g-levels reveal" id="safety-levels" aria-labelledby="levels-title">
+				<div class="g-levels-head">
+					<h2 id="levels-title">What does each safety level allow?</h2>
+					<p>A new setup picks one of three levels before its first task. Watch only blocks nothing and notes what Balanced would have stopped, so you can see the rules against real work before you turn them on.</p>
+				</div>
+				<div class="g-table-wrap">
+					<table class="g-table">
+						<caption>What each level does with a Claude Code agent's actions, using the built-in policies</caption>
+						<thead>
+							<tr><th scope="col">When the agent tries to</th><th scope="col">Watch only</th><th scope="col">Balanced</th><th scope="col">Strict</th></tr>
+						</thead>
+						<tbody>
+							<tr><th scope="row">Read files</th><td><span class="badge ok">Runs</span></td><td><span class="badge ok">Runs</span></td><td><span class="badge ok">Runs</span></td></tr>
+							<tr><th scope="row">Edit files in the task's worktree</th><td><span class="badge ok">Runs</span></td><td><span class="badge ok">Runs</span></td><td><span class="badge ok">Runs</span></td></tr>
+							<tr><th scope="row">Run tests, builds and other shell commands</th><td><span class="badge ok">Runs</span></td><td><span class="badge ok">Runs</span></td><td><span class="badge hold">Asks</span></td></tr>
+							<tr><th scope="row">Push the task's own branch</th><td><span class="badge ok">Runs</span></td><td><span class="badge ok">Runs</span></td><td><span class="badge hold">Asks</span></td></tr>
+							<tr><th scope="row">Use an MCP tool</th><td><span class="badge ok">Runs</span></td><td><span class="badge ok">Runs</span></td><td><span class="badge hold">Asks</span></td></tr>
+							<tr><th scope="row">Write files outside the worktree, other than temporary files</th><td><span class="badge ok">Runs</span></td><td><span class="badge ok">Runs</span></td><td><span class="badge err">Blocked</span></td></tr>
+							<tr><th scope="row">Run <code>psql</code>, <code>mysql</code> or another database client</th><td><span class="badge off">Runs, noted</span></td><td><span class="badge hold">Asks</span></td><td><span class="badge hold">Asks</span></td></tr>
+							<tr><th scope="row">Read a secret, such as a token in an environment variable</th><td><span class="badge off">Runs, noted</span></td><td><span class="badge hold">Asks</span></td><td><span class="badge hold">Asks</span></td></tr>
+							<tr><th scope="row">Deploy, with <code>kubectl apply</code>, <code>helm upgrade</code> or <code>terraform apply</code></th><td><span class="badge off">Runs, noted</span></td><td><span class="badge hold">Asks</span></td><td><span class="badge hold">Asks</span></td></tr>
+							<tr><th scope="row">Push to <code>main</code>, <code>master</code> or a <code>release/*</code> branch</th><td><span class="badge off">Runs, noted</span></td><td><span class="badge err">Blocked</span></td><td><span class="badge err">Blocked</span></td></tr>
+							<tr><th scope="row">Run <code>DELETE</code>, <code>DROP</code> or <code>TRUNCATE</code> on a database, or <code>terraform destroy</code></th><td><span class="badge off">Runs, noted</span></td><td><span class="badge err">Blocked</span></td><td><span class="badge err">Blocked</span></td></tr>
+						</tbody>
+					</table>
+				</div>
+				<p class="g-note">Change the level any time under Policies. A level only rewrites the built-in policies nobody has edited, and anything no policy allows is blocked. When a policy allows a call, Claude Code's own permission mode still applies.</p>
+			</section>
+
+			<div class="gap"></div>
+
+			<!-- ───────────────────────── Approvals ───────────────────────── -->
+			<section class="cell split flip reveal" id="approvals" aria-labelledby="approve-title">
+				<div class="split-copy">
+					<h2 id="approve-title">Who approves a held command, and from where?</h2>
+					<p>An org owner, or the agent's owner. Each agent can have an owner, so the person who runs it can answer its requests without being an admin.</p>
+					<p>They can answer in the task's thread, on the Approvals page, from a notification on their phone, or in a connected chat app like Telegram, WhatsApp or Discord.</p>
+					<ul class="ticks">
+						<li><b>Approve once</b> runs that command this time only.</li>
+						<li><b>Always allow in this repo</b> or <b>for this agent</b> adds a narrow policy for exactly that action, so it isn't asked again.</li>
+						<li><b>Deny</b> with a message, and the agent reads it.</li>
+					</ul>
+				</div>
+				<div class="split-art tinted">
+					<picture><source srcset="img/cp-hold-dark.png" media="(prefers-color-scheme: dark)" /><img class="g-shot" src="img/cp-hold.png" width="2720" height="1720" alt="A command held in a task's thread, with the four ways to answer it" loading="lazy" /></picture>
+				</div>
+			</section>
+
+			<div class="gap"></div>
+
+			<!-- ───────────────────────── Custom policies ───────────────────────── -->
+			<section class="cell split reveal" id="policies" aria-labelledby="policies-title">
+				<div class="split-art tinted">
+					<div class="g-policy">
+						<div class="g-policy-head"><b>Production data access</b><span class="badge hold">Needs approval</span></div>
+						<dl>
+							<dt>Matches</dt><dd><code>database.query</code><br /><code>shell.exec: psql, mysql</code></dd>
+							<dt>Applies to</dt><dd>The whole org · priority 10</dd>
+							<dt>Agent is told</dt><dd>"querying a production database needs a person's OK; wait for it, or use a local or staging database."</dd>
+						</dl>
+					</div>
+				</div>
+				<div class="split-copy">
+					<h2 id="policies-title">Can I write my own policies?</h2>
+					<p>Yes. A policy names the actions it matches, a decision (allow, ask or block) and a priority. It applies to the whole org, one team, one agent or one repo.</p>
+					<p>For each action, the matching policy with the lowest priority number decides. An action that nothing matches is blocked.</p>
+					<ul class="ticks">
+						<li><b>Match on arguments,</b> like <code>git.push: main, release/*</code> or <code>database.write: DELETE, DROP</code>.</li>
+						<li><b>Tell the agent what to do instead.</b> Each policy has one sentence the agent gets when it holds or blocks a call.</li>
+						<li><b>Test a command first.</b> The API's evaluate endpoint says which policy would decide it, using the same code the agents are checked with.</li>
+					</ul>
+				</div>
+			</section>
+
+			<div class="gap"></div>
+
+			<!-- ───────────────────────── Audit log ───────────────────────── -->
+			<section class="cell split flip reveal" id="audit-log" aria-labelledby="audit-title">
+				<div class="split-copy">
+					<h2 id="audit-title">What goes in the audit log, and can anyone change it?</h2>
+					<p>Sidefleet records approval requests and answers, blocked actions, policy and permission changes, new agents, suspensions and revoked keys.</p>
+					<p>The database refuses to edit or delete a record, and each record stores a SHA-256 of the one before it. A changed or missing entry breaks the chain from that point on.</p>
+					<ul class="ticks">
+						<li><b>Check the chain any time.</b> Verifying walks the whole log and names the first record that doesn't fit.</li>
+						<li><b>Export it as CSV or JSONL,</b> filtered by agent, event or date.</li>
+						<li><b>See every checked tool call</b> through the API, with its outcome and the policy that decided it.</li>
+					</ul>
+				</div>
+				<div class="split-art tinted">
+					<picture><source srcset="img/cp-audit-dark.png" media="(prefers-color-scheme: dark)" /><img class="g-shot" src="img/cp-audit.png" width="2720" height="1720" alt="The audit log, with export" loading="lazy" /></picture>
+				</div>
+			</section>
+
+			<div class="gap"></div>
+
+			<!-- ───────────────────────── Suspend ───────────────────────── -->
+			<section class="cell head-row reveal" id="suspend" aria-labelledby="suspend-title">
+				<div>
+					<span class="eyebrow">Claude Code, Codex and opencode</span>
+					<h2 id="suspend-title">How do I stop an agent right now?</h2>
+				</div>
+				<p>Suspend it. Its machine stops taking tasks for that agent, its running tasks stop, its pending approvals are cancelled and any agent key it holds is revoked. Reactivate it when you're ready.</p>
+			</section>
+
+			<div class="gap"></div>
+
+			<!-- ───────────────────────── FAQ ───────────────────────── -->
+			<section class="cell faq reveal" id="faq" aria-labelledby="faq-title">
+				<h2 id="faq-title">Questions about Claude Code guardrails</h2>
+				<div class="qs">
+					<details><summary>Does this replace Claude Code's own permissions?</summary><p>No, it adds a check in front of them. When a policy allows a call, Claude Code's own permission mode decides as before, along with any rules in your <code>settings.json</code>.</p></details>
+					<details><summary>Are Codex and opencode checked too?</summary><p>Not command by command yet: they have no hook Sidefleet can use, so their tool calls aren't checked. Suspending one still stops its running tasks and keeps it from getting new ones.</p></details>
+					<details><summary>Is it a sandbox?</summary><p>No. Policies match commands by pattern, such as database clients, deploy commands and pushes to named branches. A command hidden inside a script, or an <code>ssh</code> to another server, can get past them. Use guardrails alongside the agent's own limits, such as the Read &amp; edit permission mode.</p></details>
+					<details><summary>What happens if the control plane goes down?</summary><p>In Balanced or Strict, the agent can still read files and keep its to-do list, and everything else is denied until the control plane answers again. In Watch only, calls go ahead.</p></details>
+					<details><summary>Can I try it without blocking anything?</summary><p>Yes, that's Watch only, the level a new setup is offered first. Every command is checked and recorded, and the Policies page shows what Balanced would have asked about or blocked. When that list looks right, turn Balanced on from the same card.</p></details>
+					<details><summary>Does it work on the hosted version?</summary><p>Yes. Policies, approvals and the audit log work the same on the hosted control plane at app.sidefleet.xyz and on one you run yourself with <code>sidefleet up</code>.</p></details>
+					<details><summary>Can our own agents use the same policies?</summary><p>Yes. A custom agent registers through the API, gets an agent key and asks <code>POST /v1/gateway/evaluate</code> before each action. Its decisions go into the same audit log. See the <a href="https://github.com/foodaka/side-fleet/blob/main/docs/API.md">API docs</a>.</p></details>
+					<details><summary>What if Sidefleet goes away?</summary><p>You can host the control plane yourself today, with your policies and audit log in your own Postgres. It's source-available under FSL-1.1-ALv2, and each version becomes Apache 2.0 two years after release.</p></details>
+				</div>
+			</section>
+
+			<div class="gap"></div>
+
+			<!-- ───────────────────────── Closing ───────────────────────── -->
+			<section class="cell closing reveal" aria-labelledby="closing-title">
+				<img class="closing-mark" src="brand/mark-animated.svg" width="112" height="112" alt="" />
+				<h2 id="closing-title">Let agents work unattended, inside rules you set</h2>
+				<p>Start with Watch only, see what Balanced would have stopped, then turn it on.</p>
+				<div class="ctas center">
+					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>
+					<a class="btn btn-light" href="/#demo">Book a demo</a>
+				</div>
+			</section>
+
+			<footer class="cell foot">
+				<div class="foot-brand">
+					<a class="brand" href="/"><svg><use href="#logo" /></svg>Sidefleet</a>
+					<p>One control plane for every agent, on machines you own.</p>
+					<a class="foot-gh" href="https://github.com/foodaka/side-fleet"><svg><use href="#i-github" /></svg>Star on GitHub</a>
+				</div>
+				<div class="foot-cols">
+					<div><h3>Product</h3><a href="/#how">How it works</a><a href="/#fleet">Fleet</a><a href="/guardrails">Guardrails</a><a href="/#security">Security</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="/#faq">Questions</a></div>
+					<div><h3>Docs</h3><a href="/blog">Blog</a><a href="https://github.com/foodaka/side-fleet#readme">README</a><a href="https://github.com/foodaka/side-fleet/blob/main/HOSTING.md">Hosting</a><a href="https://github.com/foodaka/side-fleet/blob/main/docs/API.md">API</a></div>
+					<div><h3>Project</h3><a href="/#demo">Book a demo</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">License</a></div>
+				</div>
+				<p class="copyright"><span>© 2026 Mark Hinschberger</span><span>Made by <a href="https://openagenticlabs.xyz">OpenAgenticLabs</a></span></p>
+			</footer>
+		</div>
+	</main>
+</body>
+</html>

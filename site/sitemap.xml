@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 	<url><loc>https://www.sidefleet.xyz/</loc></url>
+	<url><loc>https://www.sidefleet.xyz/guardrails</loc><lastmod>2026-12-02</lastmod></url>
 	<url><loc>https://www.sidefleet.xyz/mark</loc><lastmod>2026-12-02</lastmod></url>
 	<url><loc>https://www.sidefleet.xyz/blog</loc><lastmod>2026-12-02</lastmod></url>
 	<url><loc>https://www.sidefleet.xyz/blog/run-claude-code-on-multiple-machines</loc><lastmod>2026-12-02</lastmod></url>

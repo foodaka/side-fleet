@@ -142,10 +142,23 @@ async fn always_allow(State(state): State<AppState>, Extension(caller): Extensio
     if a.status != sidefleet_core::ApprovalStatus::Pending {
         return Err(ApiError(StatusCode::CONFLICT, format!("this approval was already {}", a.status.as_str())));
     }
+    // An "Ask me" prompt is a person's call on one tool call, not something to make a rule of.
+    if a.kind != "policy" {
+        return Err(bad("only a call a policy held can be allowed for good; approve it once instead"));
+    }
+    // Adding a rule is changing policy: org owners may scope it to a repo, and the agent's owner
+    // only to their own agent.
+    if !caller.is_owner() && (body.scope != "agent" || a.agent_owner.is_none() || a.agent_owner != caller.user_id()) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "only org owners can allow an action for a whole repo; the agent's owner can allow it for their agent".into()));
+    }
     let (scope, applies_to, label) = match body.scope.as_str() {
         "repo" => {
-            let repo = a.context.get("repo").and_then(Value::as_str).filter(|r| !r.is_empty()).map(str::to_string);
-            let repo = repo.ok_or_else(|| bad("this action wasn't made in a repo; allow it for the agent instead"))?;
+            // The task's repo, never the one the agent says it is in.
+            let repo = match a.run_id {
+                Some(run) => crate::db::get_run(&state.pool, caller.org_id(), run).await?.map(|r| r.repo).filter(|r| !r.is_empty()),
+                None => None,
+            };
+            let repo = repo.ok_or_else(|| bad("this action wasn't made in a task's repo; allow it for the agent instead"))?;
             // The rule matches the full repo id; people read it as owner/name.
             let label = format!("in {}", crate::mcp::repo_label(&repo));
             ("repo", repo, label)
@@ -157,16 +170,20 @@ async fn always_allow(State(state): State<AppState>, Extension(caller): Extensio
         }
         _ => return Err(bad("scope must be repo or agent")),
     };
-    // Exactly this action: each part of it, as the gateway saw it.
+    // Exactly this action: each part of it, as the gateway saw it, matched as a whole (`tool: =target`),
+    // so a longer command or one with more chained onto it is still asked about.
     let input: Value = sqlx::query_scalar("SELECT input FROM approvals WHERE id = $1").bind(id).fetch_one(&state.pool).await?;
     let tools: Vec<String> = sidefleet_core::policy::classify(&a.tool_name, &input, None)
         .into_iter()
         .filter(|act| !act.target.trim().is_empty())
-        // A comma would split the pattern into arguments: keep the part before it.
-        .map(|act| format!("{}: {}", act.tool, act.target.split(',').next().unwrap_or_default().trim()))
+        .map(|act| format!("{}: ={}", act.tool, act.target.trim()))
         .collect();
     if tools.is_empty() {
         return Err(bad("there is no specific action here to allow; approve it once instead"));
+    }
+    // Patterns are kept to 300 characters: a longer one would be cut and never match.
+    if tools.iter().any(|t| t.chars().count() > 300) {
+        return Err(bad("this action is too long to save as a rule; approve it once instead"));
     }
     let held_priority: Option<i32> = match a.policy.as_ref().and_then(|p| p.get("id")).and_then(Value::as_str).and_then(|s| Uuid::parse_str(s).ok()) {
         Some(pid) => policies::get(&state.pool, caller.org_id(), pid).await?.map(|p| p.priority),
@@ -270,6 +287,17 @@ async fn claim_agent(State(state): State<AppState>, Extension(caller): Extension
         Some(me) => {
             if a.owner_login.is_some() && a.owner_id != Some(me) {
                 return Err(ApiError(StatusCode::CONFLICT, "someone already owns this agent".into()));
+            }
+            // An agent found on a machine is that machine's owner's to claim (or an org owner's):
+            // owning an agent means deciding what it may do on their machine.
+            if a.source == "discovered" && !caller.is_owner() {
+                let machine_owner = match &a.worker_id {
+                    Some(w) => crate::db::worker_owner(&state.pool, caller.org_id(), w).await?,
+                    None => None,
+                };
+                if machine_owner != Some(me) {
+                    return Err(ApiError(StatusCode::FORBIDDEN, "only the machine's owner or an org owner can claim an agent on it".into()));
+                }
             }
             AgentInput { owner_id: Some(me), ..Default::default() }
         }

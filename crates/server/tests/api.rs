@@ -1355,20 +1355,56 @@ async fn messages_queue_behind_a_running_one_and_resume_its_session() {
     assert_eq!(c.resume_session_id.as_deref(), Some("s2"), "resumes the latest session, settled at claim time");
     api.finish("w1", m2, "succeeded", json!({})).await;
 
-    // A queued message behind a run that never started a session fails instead of starting fresh.
+    // A queued message behind a run that never started a session (its machine restarted, say)
+    // starts a new session on the same machine, with the conversation so far.
+    let claim_new = |w: &'static str| {
+        let api = &api;
+        async move {
+            let r = api
+                .worker(reqwest::Method::POST, "/v1/worker/claim")
+                .json(&json!({"worker_id": w, "repos": ["r"], "busy_repos": [], "agents": ["claude"], "kinds": ["agent", "fork"]}))
+                .send()
+                .await
+                .unwrap();
+            if r.status() == StatusCode::NO_CONTENT { None } else { Some(r.json::<Run>().await.unwrap()) }
+        }
+    };
     let (_, v) = api.create_run("other", "r").await;
     let root2: Uuid = v["id"].as_str().unwrap().parse().unwrap();
     let n1 = send_message(&api, root2, "follow").await;
     assert_eq!(api.claim("w1", &["r"]).await.unwrap().id, root2);
     api.finish("w1", root2, "failed", json!({"error": "boom"})).await;
-    assert!(api.claim("w1", &["r"]).await.is_none());
-    let n1run = api.get_run(n1).await;
-    assert_eq!(n1run.status, RunStatus::Failed);
-    assert!(n1run.result.unwrap()["error"].as_str().unwrap().contains("nothing to continue"));
+    assert!(claim_new("w2").await.is_none(), "it stays on the machine with the files");
+    let c = claim_new("w1").await.expect("claimed, not failed");
+    assert_eq!(c.id, n1);
+    assert_eq!(c.resume_session_id, None);
+    let ctx = c.context.expect("a transcript to start from");
+    assert!(ctx.contains("other") && ctx.contains("failed before finishing"), "{ctx}");
+    api.post_events("w1", n1, json!([{"kind": "agent_init", "payload": {"session_id": "t1"}}])).await;
+    api.finish("w1", n1, "succeeded", json!({})).await;
+    // Once that new session exists, the next message resumes it.
+    let n2 = send_message(&api, root2, "more").await;
+    let c = claim_new("w1").await.unwrap();
+    assert_eq!((c.id, c.resume_session_id.as_deref()), (n2, Some("t1")));
+    api.finish("w1", n2, "succeeded", json!({})).await;
 
-    // A finished thread without any session still refuses replies.
-    let r = api.dev(reqwest::Method::POST, &format!("/v1/runs/{root2}/messages")).json(&json!({"task": "x"})).send().await.unwrap();
-    assert_eq!(r.status(), StatusCode::CONFLICT);
+    // A finished thread without any session takes a reply too, and starts it the same way.
+    let (_, v) = api.create_run("third thread", "r").await;
+    let root3: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(api.claim("w1", &["r"]).await.unwrap().id, root3);
+    api.finish("w1", root3, "failed", json!({"error": "the worker w1 restarted while this run was in progress"})).await;
+    let p1 = send_message(&api, root3, "try again").await;
+    let p1run = api.get_run(p1).await;
+    assert_eq!((p1run.resume_session_id, p1run.pinned_worker_id.as_deref()), (None, Some("w1")));
+    // A machine too old to hand the agent a transcript fails it, saying why.
+    assert!(api.claim("w1", &["r"]).await.is_none());
+    let p1run = api.get_run(p1).await;
+    assert_eq!(p1run.status, RunStatus::Failed);
+    assert!(p1run.result.unwrap()["error"].as_str().unwrap().contains("too old"));
+    let p2 = send_message(&api, root3, "try again").await;
+    let c = claim_new("w1").await.unwrap();
+    assert_eq!(c.id, p2);
+    assert!(c.context.unwrap().contains("third thread"));
 
     env.teardown().await;
 }

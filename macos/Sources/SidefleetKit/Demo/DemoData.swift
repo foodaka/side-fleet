@@ -363,6 +363,16 @@ enum DemoData {
                 ("status", ["status": "failed", "reason": "the agent exited with an error"], ago(60)),
             ])])
 
+        // Its machine restarted before the agent got going: no session, so a reply starts a new one.
+        let restartAt = ago(50)
+        out.append([SeedRun(
+            json: run("demo-restart", "Add a dark mode toggle to the account settings page", status: "failed", created: restartAt, started: restartAt, finished: ago(49.8), worker: "hetzner-vps", session: nil),
+            events: [
+                ("status", ["status": "running", "worker_id": "hetzner-vps"], restartAt),
+                ("workspace", ["mode": "worktree", "branch": "sidefleet/5d2a90c3", "from": ["ref": "origin/main", "commit": "e03b19d4c1"]], restartAt),
+                ("status", ["status": "failed", "reason": "worker restarted"], ago(49.8)),
+            ])])
+
         // Merged yesterday, with a follow-up.
         let jsonAt = ago(60 * 26)
         var jsonRoot = run("demo-json", "Add a `--json` flag to the `export` command", status: "succeeded", created: jsonAt, started: jsonAt, finished: ago(60 * 25.8), worker: "mac-mini", repo: "github.com/acme/cli", model: "gpt-6-luna", agent: "codex", perm: "acceptEdits", extra: ["effort": "medium"])

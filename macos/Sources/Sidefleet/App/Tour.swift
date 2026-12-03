@@ -32,6 +32,8 @@ enum Tour {
                 ("thread-policy", .thread("demo-ledger")),
                 ("thread-live", .thread("demo-guide")),
                 ("thread-failed", .thread("demo-stripe")),
+                // Its machine restarted before the agent started: Try again, and a reply starts a new session.
+                ("thread-no-session", .thread("demo-restart")),
                 // A page the agent showed (show_html), under its tool call, then open full size.
                 ("thread-page", .thread("demo-contrast")),
                 ("page-sheet", .thread("demo-contrast")),

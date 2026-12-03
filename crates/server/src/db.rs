@@ -378,12 +378,10 @@ pub async fn wake_if_snoozed_before(pool: &PgPool, root: Uuid, since: DateTime<U
 }
 
 pub enum FollowUpOutcome {
-    Created(Run, RunEvent),
+    Created(Box<Run>, RunEvent),
     NotFound,
     /// Already `MAX_QUEUED_MESSAGES` messages waiting in the thread.
     QueueFull,
-    /// The previous run never reported a session id (it failed before starting, or was stopped early).
-    NoSession(Run),
     /// The model (or effort) isn't one the agent takes.
     BadModel(String),
     /// The thread's machine doesn't have the agent asked to switch to.
@@ -414,7 +412,9 @@ pub fn session_for(thread: &[Run], agent: Agent, worker: Option<&str>) -> Option
 /// With another `agent` than the thread's latest message, the thread switches
 /// agents: the new one starts a session of its own in the same worktree, with
 /// a transcript of the thread so far (written at claim time, once the messages
-/// before it have finished).
+/// before it have finished). A thread with no session to resume (its machine
+/// restarted, or the agent crashed, before the agent got going) starts afresh
+/// the same way.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_follow_up(
     pool: &PgPool,
@@ -460,12 +460,9 @@ pub async fn create_follow_up(
     if busy && thread.iter().filter(|r| r.status == RunStatus::Queued).count() >= MAX_QUEUED_MESSAGES {
         return Ok(FollowUpOutcome::QueueFull);
     }
+    // Without a session to resume (another agent spoke since, or none ever started), the new
+    // message starts one of its own with a transcript, written when it is claimed.
     let session = session_for(&thread, agent, None);
-    // Another agent has spoken since this one's last session (or it never had one): hand over a transcript.
-    let handoff = session.is_none() && thread.iter().any(|r| r.agent != agent);
-    if !busy && session.is_none() && !handoff {
-        return Ok(FollowUpOutcome::NoSession(latest));
-    }
     let machine = thread.iter().rev().find_map(|r| r.worker_id.clone());
     if agent != latest.agent {
         if let Some(w) = &machine {
@@ -517,7 +514,7 @@ pub async fn create_follow_up(
     // Writing in an archived or snoozed thread brings it back.
     sqlx::query("UPDATE runs SET archived_at = NULL, snoozed_until = NULL, snoozed_at = NULL WHERE id = $1").bind(root_id).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(FollowUpOutcome::Created(run, ev))
+    Ok(FollowUpOutcome::Created(Box::new(run), ev))
 }
 
 /// The model a switch to `agent` uses when none is given (the web's default too).
@@ -1641,7 +1638,7 @@ const CAN_RUN: &str = "w.org_id = r.org_id
 const LEAST_BUSY_GRACE_SECS: i64 = 10;
 
 /// What a claim produced: the run to execute, plus queued messages that were
-/// failed on the way because there was no session left to continue.
+/// failed on the way (a machine too old to start a session with a transcript).
 pub struct Claimed {
     pub run: Option<(Run, RunEvent)>,
     /// Events to publish besides the claim: messages failed on the way, a handoff given up on.
@@ -1685,7 +1682,7 @@ pub async fn claim_run(
             .await?;
     }
     let mut failed = Vec::new();
-    // Each pass either claims a run, finds none, or fails one unresumable message and looks again.
+    // Each pass either claims a run, finds none, or fails one message it can't start and looks again.
     for _ in 0..=MAX_QUEUED_MESSAGES {
         let mut tx = pool.begin().await?;
         if let Some(max) = max_running {
@@ -1757,17 +1754,16 @@ pub async fn claim_run(
         // (A restore carries the thread's session itself and starts no agent.)
         if let (Some(root), None, None, "agent") = (run.parent_id, &run.resume_session_id, &run.moved_from, run.kind.as_str()) {
             // A message that waited behind another, or one that switches agents: continue this agent's
-            // latest session on this machine, or hand it a transcript when another agent spoke since.
-            // (A run moved to another machine is created after the messages waiting behind it.)
+            // latest session on this machine, or start a new one with a transcript when there is none
+            // to continue (another agent spoke since, or the earlier message ended before its agent
+            // started one). (A run moved to another machine is created after the messages waiting behind it.)
             let earlier: Vec<Run> = thread_runs(pool, org, root)
                 .await?
                 .into_iter()
                 .filter(|r| r.id != run.id && (r.created_at < run.created_at || r.moved_from.is_some()))
                 .collect();
-            let session = session_for(&earlier, run.agent, Some(worker_id));
-            let handoff = session.is_none() && earlier.iter().any(|r| r.agent != run.agent);
-            let fail = match (session, handoff) {
-                (Some(sid), _) => {
+            let fail = match session_for(&earlier, run.agent, Some(worker_id)) {
+                Some(sid) => {
                     sqlx::query("UPDATE runs SET resume_session_id = $2, pinned_worker_id = $3 WHERE id = $1")
                         .bind(run.id)
                         .bind(&sid)
@@ -1779,10 +1775,10 @@ pub async fn claim_run(
                     None
                 }
                 // Workers before forks don't pass `context` to the agent.
-                (None, true) if !kinds.iter().any(|k| k == "fork") => {
-                    Some("this machine's sidefleet is too old to switch agents in a thread; update it and send the message again")
-                }
-                (None, true) => {
+                None if !kinds.iter().any(|k| k == "fork") => Some(
+                    "there is no session to continue, and this machine's sidefleet is too old to start a new one with the conversation so far; update it and send the message again",
+                ),
+                None => {
                     let mut history = Vec::with_capacity(earlier.len());
                     for r in earlier {
                         let events = events_since(pool, r.id, 0).await?;
@@ -1799,7 +1795,6 @@ pub async fn claim_run(
                     run.pinned_worker_id = Some(worker_id.to_string());
                     None
                 }
-                (None, false) => Some("the earlier message ended before the agent started a session, so there is nothing to continue"),
             };
             if let Some(reason) = fail {
                 sqlx::query("UPDATE runs SET status = 'failed', worker_id = NULL, started_at = NULL, finished_at = now(), result = $2 WHERE id = $1")

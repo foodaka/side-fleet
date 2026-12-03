@@ -349,6 +349,25 @@ final class StoreTests: XCTestCase {
         thread.dispose()
     }
 
+    func testAThreadWithoutASessionCanStillBeAnswered() async throws {
+        let (api, _, _, _) = world()
+        let thread = ThreadStore(api: api, liveInterval: .milliseconds(1))
+        await thread.load("demo-restart")
+        XCTAssertFalse(thread.hasSession)
+        XCTAssertTrue(thread.fresh)
+        let failed = try XCTUnwrap(thread.latest)
+        XCTAssertTrue(thread.canTryAgain(failed))
+        let reply = ReplyModel(thread: thread, toasts: ToastCenter())
+        reply.syncFromThread()
+        XCTAssertEqual(reply.hint, "Starts a new session on hetzner-vps with the conversation so far, same files.")
+
+        try await thread.tryAgain(failed)
+        XCTAssertEqual(thread.turns.count, 2)
+        XCTAssertEqual(thread.latest?.task, failed.task, "the same message again")
+        XCTAssertFalse(thread.canTryAgain(failed), "only the last message, and not while one is on its way")
+        thread.dispose()
+    }
+
     func testSwitchingAgentInAReply() async throws {
         let (api, _, _, _) = world()
         let thread = ThreadStore(api: api)

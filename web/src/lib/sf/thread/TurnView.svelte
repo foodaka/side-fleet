@@ -6,6 +6,7 @@
 	import GitBranch from '@lucide/svelte/icons/git-branch';
 	import ArrowRightLeft from '@lucide/svelte/icons/arrow-right-left';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+	import RotateCw from '@lucide/svelte/icons/rotate-cw';
 	import GitFork from '@lucide/svelte/icons/git-fork';
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 	import GitMerge from '@lucide/svelte/icons/git-merge';
@@ -37,6 +38,7 @@
 		onstartnow,
 		onopendiff,
 		onrestore,
+		ontryagain,
 		ondecide
 	}: {
 		turn: Turn;
@@ -55,6 +57,8 @@
 		onopendiff?: (runId: string, path: string | null) => void;
 		/** Put the files back to how they were before this turn; absent when that isn't possible now. */
 		onrestore?: () => Promise<void>;
+		/** Send this message again; only for one that ended before its agent started a session. */
+		ontryagain?: () => void;
 		/** Approve or deny a tool call the agent is waiting on. */
 		ondecide?: (item: Extract<Turn['items'][number], { kind: 'approval' }>, approve: boolean) => Promise<void>;
 	} = $props();
@@ -277,6 +281,14 @@
 
 		{#if finished && !live && !isPr && !isIntegrate && !isHandoff}
 			<div class="flex justify-end gap-1">
+				{#if ontryagain}
+					<button
+						type="button"
+						onclick={ontryagain}
+						title="Send this message again. It ended before {agentName(run.agent)} got going, so it starts a new session in the same files."
+						class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-foreground/80 transition-colors hover:bg-muted hover:text-foreground"
+					><RotateCw class="size-3" />Try again</button>
+				{/if}
 				{#if onrestore && turn.snapshot}
 					<button
 						type="button"

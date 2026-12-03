@@ -150,8 +150,10 @@
 	/** The model this agent last used in the thread, else its default. */
 	const lastModel = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a)?.model ?? defaultModel(a);
 	const lastEffort = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a)?.effort ?? '';
-	// A new agent starts a session of its own, so a thread without one can carry on that way.
-	const canReply = $derived(!!thread?.hasSession || live || switching);
+	// No session to continue (the machine restarted or the agent crashed before it got going):
+	// a reply starts a new one with the conversation so far, as switching agents does.
+	const fresh = $derived(!!thread && !thread.hasSession && !live);
+	const canReply = $derived(!!thread);
 
 	async function send(e?: Event) {
 		e?.preventDefault();
@@ -274,7 +276,7 @@
 	const hint = $derived(
 		switching ? `Switches to ${agentName(agent)}: a new session with the conversation so far, same files.`
 		: live ? 'Your message waits until this one finishes; Send now interrupts it.'
-		: !thread?.hasSession ? 'There is no session to continue; start a new task instead.'
+		: fresh ? `Starts a new session on ${thread?.machine ?? 'that machine'} with the conversation so far, same files.`
 		: `Continues the same session on ${thread?.machine ?? 'that machine'}${thread?.branch ? `, on ${thread.branch}` : ''}.`
 	);
 </script>
@@ -401,6 +403,7 @@
 							onstartnow={theirs ? undefined : () => startNow(turn.run.id)}
 							onopendiff={openDiff}
 							onrestore={!live && !theirs && turn.run.isolation === 'worktree' ? () => restore(turn.run.id) : undefined}
+							ontryagain={fresh && !theirs && !thread.outbox.length && turn.run.id === thread.latest?.id && turn.run.kind === 'agent' && turn.run.status !== 'succeeded' ? () => thread!.reply(turn.run.task) : undefined}
 							ondecide={theirs ? undefined : (item, approve) => thread!.decide(item, approve).then(() => void fleet.refresh())}
 						/>
 					{/each}

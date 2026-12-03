@@ -44,6 +44,20 @@ public final class ThreadStore {
     public var branch: String? { turns.first { $0.branch != nil }?.branch }
     public var machine: String? { turns.last { $0.machine != nil }?.machine }
     public var hasSession: Bool { turns.contains { $0.run.sessionID != nil } }
+    /// No session to continue (the machine restarted, or the agent crashed, before it got going):
+    /// the next message starts a new one with the conversation so far.
+    public var fresh: Bool { !hasSession && !live }
+
+    /// Whether `run` gets a Try again: the thread's last message, which ended before its agent started a session.
+    public func canTryAgain(_ run: Run) -> Bool {
+        fresh && run.id == latest?.id && run.kind == .agent && run.status != .succeeded
+    }
+
+    /// Send a message that ended before its agent got going once more, with the thread's agent and settings.
+    public func tryAgain(_ run: Run) async throws {
+        guard canTryAgain(run) else { return }
+        try await reply(run.task, permission: nil)
+    }
 
     /// Everything the thread has changed: the latest turn that changed anything knows the total.
     public var changes: DiffSet? {

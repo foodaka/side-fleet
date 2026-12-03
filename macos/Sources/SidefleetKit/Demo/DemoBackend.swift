@@ -338,9 +338,6 @@ private actor DemoWorld {
         case ("GET", "thread"):
             return try encode(.array(thread.compactMap { runs[$0].map { .object($0.json) } }))
         case ("POST", "messages"):
-            guard thread.contains(where: { runs[$0]?.json["session_id"]?.string != nil }) || thread.contains(where: { runs[$0]?.isLive ?? false }) else {
-                throw APIError.status(409, "This thread has no session to continue")
-            }
             let new = makeRun(task: body?["task"]?.string ?? "", from: runs[thread.last ?? rootID]?.json ?? run.json, parent: thread.last ?? rootID, body: body, now: now)
             add(new, to: rootID)
             if thread.contains(where: { $0 != new.id && (runs[$0]?.isLive ?? false) }) {

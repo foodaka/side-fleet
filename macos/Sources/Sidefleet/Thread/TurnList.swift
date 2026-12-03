@@ -149,6 +149,7 @@ private struct TurnRows: View {
     @Environment(Stores.self) private var stores
     @State private var confirmingRestore = false
     @State private var restoring = false
+    @State private var retrying = false
 
     private var run: Run { turn.run }
     private var finished: Bool { [.succeeded, .failed, .stopped].contains(run.status) }
@@ -329,6 +330,14 @@ private struct TurnRows: View {
         if finished, !live, run.kind != .pr, run.kind != .merge, run.kind != .integrate {
             HStack(spacing: 4) {
                 Spacer()
+                if !theirs, thread.canTryAgain(run) {
+                    Button(action: tryAgain) {
+                        Label(retrying ? "Sending…" : "Try again", systemImage: "arrow.clockwise").font(SF.font(12)).padding(.horizontal, 8).padding(.vertical, 2)
+                    }
+                    .buttonStyle(QuietButtonStyle())
+                    .disabled(retrying)
+                    .help("Send this message again. It ended before \(Format.agentName(run.agent)) got going, so it starts a new session in the same files.")
+                }
                 if !thread.live, !theirs, run.isolation == "worktree", turn.hasSnapshot {
                     Button(action: restore) {
                         Label(restoring ? "Restoring…" : confirmingRestore ? "Click again to restore" : "Restore to before", systemImage: "arrow.counterclockwise")
@@ -373,6 +382,19 @@ private struct TurnRows: View {
             }
             restoring = false
             confirmingRestore = false
+        }
+    }
+
+    private func tryAgain() {
+        retrying = true
+        Task {
+            do {
+                try await thread.tryAgain(run)
+                await stores.fleet.refresh()
+            } catch {
+                stores.toasts.error("Could not send", error)
+            }
+            retrying = false
         }
     }
 

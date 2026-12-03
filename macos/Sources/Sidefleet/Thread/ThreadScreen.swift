@@ -165,7 +165,7 @@ private struct ThreadContent: View {
             Divider()
             if let root, theirs { teammateBar(root) } else if root != nil { composer.zIndex(1) }
         }
-        .modifier(DropTarget(enabled: reply.canReply && !theirs) { attach($0, to: &reply.images, toasts: stores.toasts) })
+        .modifier(DropTarget(enabled: !theirs) { attach($0, to: &reply.images, toasts: stores.toasts) })
     }
 
     // MARK: Header
@@ -340,7 +340,6 @@ private struct ThreadContent: View {
                         Image(systemName: "paperclip").font(.system(size: 13)).frame(width: 32, height: 32)
                     }
                     .buttonStyle(QuietButtonStyle())
-                    .disabled(!reply.canReply)
                     .help("Attach images (or drop or paste them)")
                     .accessibilityLabel("Attach images")
                     sendOrStop
@@ -372,7 +371,7 @@ private struct ThreadContent: View {
 
     /// The menu after `/` lists what Claude Code offers on the thread's machine, in its repo.
     private func syncSlash() {
-        slash.update(text: reply.text, worker: host.first?.id, repo: root?.repo ?? "", enabled: reply.agent == .claude && reply.canReply, api: stores.api)
+        slash.update(text: reply.text, worker: host.first?.id, repo: root?.repo ?? "", enabled: reply.agent == .claude, api: stores.api)
     }
 
     /// While it runs and the box is empty, Stop stands in for Send; a draft only gets Queue.
@@ -560,7 +559,7 @@ private struct ReplyEditor: View {
     var body: some View {
         MessageEditor(
             text: $reply.text, height: $height, fontSize: 14, minHeight: 44, maxHeight: 220,
-            inset: NSSize(width: 16, height: 12), enabled: reply.canReply,
+            inset: NSSize(width: 16, height: 12),
             enterSends: { stores.prefs.enterSends(.reply) }, onSend: send,
             onPasteImages: { attach($0, to: &reply.images, toasts: stores.toasts) },
             accessibility: "Reply", focusTick: focusTick, onKey: onKey

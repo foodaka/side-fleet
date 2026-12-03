@@ -594,7 +594,6 @@ async fn follow_up(
         }
         FollowUpOutcome::NotFound => Err(not_found()),
         FollowUpOutcome::QueueFull => Err(ApiError(StatusCode::CONFLICT, format!("{} messages are already waiting; wait for them or stop some", db::MAX_QUEUED_MESSAGES))),
-        FollowUpOutcome::NoSession(_) => Err(ApiError(StatusCode::CONFLICT, "this thread has no agent session to resume; start a new task instead".into())),
         FollowUpOutcome::BadModel(e) => Err(ApiError(StatusCode::BAD_REQUEST, e)),
         FollowUpOutcome::AgentMissing(w) => Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -1623,7 +1622,7 @@ async fn claim_run(
                 db::claim_run(&state.pool, *org, &req.worker_id, &req.repos, &req.busy_repos, &org_agents, req.slots.as_ref(), &kinds, max_running)
                     .await?;
             for ev in claimed.failed {
-                tracing::warn!(run_id = %ev.run_id, "queued message had no session to continue; failed");
+                tracing::warn!(run_id = %ev.run_id, "queued message could not start on this machine; failed");
                 state.events.publish(ev);
             }
             if let Some((mut run, ev)) = claimed.run {

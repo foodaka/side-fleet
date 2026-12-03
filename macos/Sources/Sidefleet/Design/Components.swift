@@ -208,6 +208,13 @@ extension View {
     func column(_ width: CGFloat = SF.column) -> some View {
         frame(maxWidth: width).frame(maxWidth: .infinity)
     }
+
+    /// The window's toolbar in the page's colour, so the strip above a screen doesn't read as a
+    /// third grey between the sidebar and the page.
+    func pageToolbar() -> some View {
+        toolbarBackground(SF.background, for: .windowToolbar)
+            .toolbarBackground(.visible, for: .windowToolbar)
+    }
 }
 
 /// The app's main action: ink on the warm ground.

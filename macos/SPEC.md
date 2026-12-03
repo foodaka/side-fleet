@@ -422,8 +422,9 @@ small bottom-right overlay.
 | `diffAdd`, `diffDel` | `#2da44e` `#e5484d` | `#3fb950` `#f85149` | Tints blended into `card` at the page's percentages |
 | `merged` | `#7c3aed` | `#b794f6` | Merged PR |
 
-The sidebar uses the system's material rather than `#f7f7f5`, with a neutral selected row in place
-of the system's blue, so it feels like macOS and still like Sidefleet.
+The sidebar and the window's toolbar are painted `background`, as on the web, rather than left to
+the system's materials. The sidebar material takes on the wallpaper's colour, and next to the warm
+page it read as a second, cooler grey. Selected rows are neutral rather than the system's blue.
 
 **Type** (points; `.monospacedDigit()` wherever numbers change)
 

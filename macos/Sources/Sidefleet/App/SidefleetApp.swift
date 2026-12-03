@@ -29,6 +29,7 @@ struct SidefleetApp: App {
                     .preferredColorScheme(stores.prefs.appearance.colorScheme)
                     .frame(minWidth: 620, minHeight: 480)
                     .overlay(alignment: .bottomTrailing) { ToastOverlay(center: stores.toasts) }
+                    .pageToolbar()
             }
         }
         .defaultSize(width: 820, height: 820)
@@ -171,6 +172,7 @@ private struct MainView: View {
             .overlay(alignment: .bottomTrailing) { ToastOverlay(center: stores.toasts) }
             .navigationTitle(title)
         }
+        .pageToolbar()
         // ⌘B, as on the page; the system's own ⌃⌘S works too.
         .focusedSceneValue(\.toggleSidebar) {
             withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }

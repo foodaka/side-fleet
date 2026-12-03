@@ -9,9 +9,11 @@
 	import Globe from '@lucide/svelte/icons/globe';
 	import Wrench from '@lucide/svelte/icons/wrench';
 	import ListChecks from '@lucide/svelte/icons/list-checks';
+	import AppWindow from '@lucide/svelte/icons/app-window';
 	import { Loader } from '#lib/components/ai-elements/loader';
-	import { toolVerb, type Item } from '../thread.svelte';
+	import { SHOW_HTML_TOOL, toolVerb, type Item } from '../thread.svelte';
 	import ToolImages from './ToolImages.svelte';
+	import HtmlPages from './HtmlPages.svelte';
 
 	let { item, live }: { item: Extract<Item, { kind: 'tool' }>; live: boolean } = $props();
 	const icon = $derived(
@@ -21,6 +23,7 @@
 		: /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(item.name) ? Pencil
 		: /^Web/.test(item.name) ? Globe
 		: item.name === 'TodoWrite' ? ListChecks
+		: item.name === SHOW_HTML_TOOL ? AppWindow
 		: Wrench
 	);
 	const Icon = $derived(icon);
@@ -54,3 +57,4 @@
 </Collapsible.Root>
 {#if !open && item.isError && firstLine}<p class="ml-7.5 truncate text-xs text-err-ink">{firstLine}</p>{/if}
 {#if item.images.length}<ToolImages images={item.images} />{/if}
+{#if item.page}<HtmlPages pages={[item.page]} />{/if}

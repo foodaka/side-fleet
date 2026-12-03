@@ -7,7 +7,9 @@
 //! as the tool's text.
 //!
 //! The MCP server is this binary (`sidefleet approval-mcp --socket <path>`), which
-//! Claude Code spawns over stdio from `--mcp-config`. It holds no credentials: each
+//! Claude Code spawns over stdio from `--mcp-config`. It also serves `show_html`
+//! (see [`crate::page`]), in every permission mode; without `--socket` that is the
+//! only tool it lists. It holds no credentials: each
 //! question goes over a Unix socket to the worker that started the agent ([`Bridge`]),
 //! which asks the control plane ([`ask_page`]) and waits for someone to decide or
 //! for the time to run out (then it denies).
@@ -79,12 +81,17 @@ impl Decision {
     }
 }
 
-/// The `--mcp-config` that makes Claude Code spawn `<exe> approval-mcp --socket <socket>`.
-pub fn mcp_config(exe: &Path, socket: &Path) -> String {
+/// The `--mcp-config` that makes Claude Code spawn `<exe> approval-mcp [--socket <socket>]`:
+/// with a socket for "Ask me", without one for `show_html` alone.
+pub fn mcp_config(exe: &Path, socket: Option<&Path>) -> String {
+    let mut args = vec!["approval-mcp".to_string()];
+    if let Some(s) = socket {
+        args.extend(["--socket".to_string(), s.to_string_lossy().to_string()]);
+    }
     json!({"mcpServers": {MCP_SERVER: {
         "type": "stdio",
         "command": exe.to_string_lossy(),
-        "args": ["approval-mcp", "--socket", socket.to_string_lossy()],
+        "args": args,
     }}})
     .to_string()
 }
@@ -382,10 +389,10 @@ pub fn serve_hook_stdio(socket: &Path, watch: bool) -> i32 {
 
 // ---- the MCP server Claude Code spawns ----
 
-/// Serve the prompt tool over MCP (JSON-RPC lines on `input`/`output`) until `input`
-/// closes. Each tool call is relayed to the worker on `socket` on its own thread, so
-/// questions about parallel tool calls wait side by side.
-pub fn serve_mcp(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, socket: &Path) -> std::io::Result<()> {
+/// Serve `show_html` and, given the worker's `socket`, the prompt tool over MCP
+/// (JSON-RPC lines on `input`/`output`) until `input` closes. Each prompt is relayed
+/// to the worker on its own thread, so questions about parallel tool calls wait side by side.
+pub fn serve_mcp(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, socket: Option<&Path>) -> std::io::Result<()> {
     let send = |out: &Arc<Mutex<dyn Write + Send>>, v: Value| {
         let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
         let _ = writeln!(o, "{v}");
@@ -407,21 +414,35 @@ pub fn serve_mcp(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, sock
                 })
             }
             "ping" => json!({}),
-            "tools/list" => json!({"tools": [{
-                "name": TOOL,
-                "description": "Asks the user on the Sidefleet page whether a tool call may run.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "tool_name": {"type": "string"},
-                        "input": {"type": "object"},
-                        "tool_use_id": {"type": "string"},
-                    },
-                    "required": ["tool_name", "input"],
-                },
-            }]}),
+            "tools/list" => {
+                let mut tools = vec![crate::page::tool_spec()];
+                if socket.is_some() {
+                    tools.push(json!({
+                        "name": TOOL,
+                        "description": "Asks the user on the Sidefleet page whether a tool call may run.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "tool_name": {"type": "string"},
+                                "input": {"type": "object"},
+                                "tool_use_id": {"type": "string"},
+                            },
+                            "required": ["tool_name", "input"],
+                        },
+                    }));
+                }
+                json!({"tools": tools})
+            }
+            "tools/call" if msg.pointer("/params/name").and_then(Value::as_str) == Some(crate::page::TOOL) => {
+                crate::page::call(msg.pointer("/params/arguments").unwrap_or(&Value::Null))
+            }
             "tools/call" => {
                 let args = msg.pointer("/params/arguments").cloned().unwrap_or(Value::Null);
+                let Some(socket) = socket else {
+                    let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
+                    send(&output, json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": format!("unknown tool: {name}")}}));
+                    continue;
+                };
                 let (socket, out) = (socket.to_path_buf(), output.clone());
                 threads.push(std::thread::spawn(move || {
                     let reply = relay(&socket, &args);
@@ -461,8 +482,8 @@ fn relay(socket: &Path, args: &Value) -> Value {
     })
 }
 
-/// `sidefleet approval-mcp --socket <path>`: serve on stdin/stdout.
-pub fn serve_mcp_stdio(socket: &Path) -> std::io::Result<()> {
+/// `sidefleet approval-mcp [--socket <path>]`: serve on stdin/stdout.
+pub fn serve_mcp_stdio(socket: Option<&Path>) -> std::io::Result<()> {
     serve_mcp(std::io::stdin().lock(), Arc::new(Mutex::new(std::io::stdout())), socket)
 }
 
@@ -485,10 +506,41 @@ mod tests {
 
     #[test]
     fn mcp_config_spawns_this_binary() {
-        let c: Value = serde_json::from_str(&mcp_config(Path::new("/usr/local/bin/sidefleet"), Path::new("/tmp/sf-ask-1/a.sock"))).unwrap();
+        let c: Value = serde_json::from_str(&mcp_config(Path::new("/usr/local/bin/sidefleet"), Some(Path::new("/tmp/sf-ask-1/a.sock")))).unwrap();
         let s = &c["mcpServers"]["sidefleet"];
         assert_eq!(s["command"], "/usr/local/bin/sidefleet");
         assert_eq!(s["args"], json!(["approval-mcp", "--socket", "/tmp/sf-ask-1/a.sock"]));
+        let c: Value = serde_json::from_str(&mcp_config(Path::new("/usr/local/bin/sidefleet"), None)).unwrap();
+        assert_eq!(c["mcpServers"]["sidefleet"]["args"], json!(["approval-mcp"]));
+    }
+
+    /// Without a socket the server only shows pages: no prompt tool, and calls to it fail.
+    #[test]
+    fn without_a_socket_only_show_html_is_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("plan.html");
+        std::fs::write(&page, "<h1>Plan</h1>").unwrap();
+        let input = [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "show_html", "arguments": {"path": page.to_string_lossy(), "title": "Plan"}}}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "show_html", "arguments": {"path": "notes.md"}}}),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "approve", "arguments": {"tool_name": "Bash", "input": {}}}}),
+        ]
+        .iter()
+        .map(|v| v.to_string() + "\n")
+        .collect::<String>();
+        let out: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        serve_mcp(std::io::Cursor::new(input), out.clone(), None).unwrap();
+        let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+        let replies: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let by_id = |id: i64| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply to {id}: {text}")).clone();
+        let tools = by_id(1)["result"]["tools"].as_array().unwrap().clone();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "show_html");
+        assert_eq!(by_id(2)["result"]["content"][0]["text"], "Shown on the user's Sidefleet page as \"Plan\". There's no need to describe it again.");
+        assert!(by_id(2)["result"].get("isError").is_none());
+        assert_eq!(by_id(3)["result"]["isError"], true);
+        assert_eq!(by_id(4)["error"]["code"], -32602);
     }
 
     /// Claude Code's side of the conversation, over the real socket bridge.
@@ -518,14 +570,14 @@ mod tests {
         .collect::<String>();
         let out: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
         let out2: Arc<Mutex<dyn Write + Send>> = out.clone();
-        tokio::task::spawn_blocking(move || serve_mcp(std::io::Cursor::new(input), out2, &socket)).await.unwrap().unwrap();
+        tokio::task::spawn_blocking(move || serve_mcp(std::io::Cursor::new(input), out2, Some(&socket))).await.unwrap().unwrap();
 
         let text = String::from_utf8(out.lock().unwrap().clone()).unwrap();
         let replies: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         let by_id = |id: Value| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply to {id}: {text}")).clone();
         assert_eq!(by_id(json!("server-discover-probe-1"))["error"]["code"], -32601);
         assert_eq!(by_id(json!(0))["result"]["protocolVersion"], "2025-11-25");
-        assert_eq!(by_id(json!(1))["result"]["tools"][0]["name"], "approve");
+        assert_eq!(by_id(json!(1))["result"]["tools"][1]["name"], "approve");
         let answer = |id| serde_json::from_str::<Value>(by_id(json!(id))["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(answer(2), json!({"behavior": "allow", "updatedInput": {"command": "ls"}}));
         assert_eq!(answer(3), json!({"behavior": "deny", "message": "not on the page"}));

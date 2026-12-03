@@ -214,14 +214,16 @@ fn map_value(v: &Value) -> MappedLine {
                     Some("tool_use") => {
                         let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
                         let input = block.get("input").cloned().unwrap_or(Value::Null);
-                        out.push(NewEvent {
-                            kind: "tool_use".into(),
-                            payload: json!({
-                                "id": block.get("id").cloned().unwrap_or(Value::Null),
-                                "name": name,
-                                "summary": summarize_tool_input(name, &input),
-                            }),
+                        let mut payload = json!({
+                            "id": block.get("id").cloned().unwrap_or(Value::Null),
+                            "name": name,
+                            "summary": summarize_tool_input(name, &input),
                         });
+                        // The worker reads the file when the call succeeds, and takes this out.
+                        if name == crate::page::SHOW_HTML_TOOL {
+                            payload["show"] = json!({"path": input.get("path"), "title": input.get("title")});
+                        }
+                        out.push(NewEvent { kind: "tool_use".into(), payload });
                     }
                     Some("thinking") => {
                         // Thinking blocks are not forwarded verbatim; just note one happened.
@@ -416,6 +418,15 @@ mod tests {
         let s = e[0].payload["summary"].as_str().unwrap();
         assert!(!s.contains("plainlookingvalue"), "{s}");
         assert!(s.contains("\"q\":\"hi\""), "{s}");
+    }
+
+    #[test]
+    fn show_html_calls_carry_the_path_for_the_worker() {
+        let e = events(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu1","name":"mcp__sidefleet__show_html","input":{"path":"docs/plan.html","title":"Plan"}}]}}"#);
+        assert_eq!(e[0].payload["summary"], "docs/plan.html");
+        assert_eq!(e[0].payload["show"], serde_json::json!({"path": "docs/plan.html", "title": "Plan"}));
+        let other = events(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu2","name":"Read","input":{"file_path":"a.html"}}]}}"#);
+        assert!(other[0].payload.get("show").is_none());
     }
 
     #[test]

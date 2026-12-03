@@ -180,6 +180,39 @@ enum DemoData {
      });
     """
 
+    /// Pages agents showed (`show_html`), by id, as `GET /v1/pages/:id` serves them.
+    static let pages: [String: String] = ["page-contrast": contrastPage]
+
+    private static let contrastPage = #"""
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Product cards: contrast</title>
+<style>
+  body { margin: 0; font: 15px/1.5 -apple-system, system-ui, sans-serif; background: #f6f5f1; color: #1d1b16; }
+  main { max-width: 880px; margin: 0 auto; padding: 28px 24px 36px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.lede { margin: 0 0 22px; color: #5b574d; }
+  .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; }
+  .col h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: #5b574d; margin: 0 0 10px; }
+  .card { border-radius: 14px; padding: 16px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 6px 20px rgba(0,0,0,.05); }
+  .swatch { height: 120px; border-radius: 10px; margin-bottom: 12px; background: linear-gradient(135deg, #f3c98b, #e07a5f); }
+  .name { font-weight: 600; }
+  .price { font-size: 20px; font-weight: 700; margin-top: 4px; }
+  .old .meta { color: #b9b4a8; } .old .tag { background: #f2efe8; color: #c8c2b4; }
+  .new .meta { color: #5b574d; } .new .tag { background: #1d1b16; color: #fff; }
+  .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; margin-top: 8px; }
+  .ratio { margin-top: 10px; font-size: 13px; font-weight: 600; }
+  .bad { color: #b42318; } .good { color: #067647; }
+</style></head>
+<body><main>
+  <h1>Product cards: contrast</h1>
+  <p class="lede">The grey text on the cards was 1.9:1 against white. It's now 7.1:1, past WCAG AA's 4.5:1.</p>
+  <div class="row">
+    <div class="col old"><h2>Before</h2><div class="card"><div class="swatch"></div><div class="name">Linen throw</div><div class="meta">Oatmeal · 130 × 170 cm</div><div class="price">$68</div><span class="tag">Back in stock</span><div class="ratio bad">1.9:1 · fails AA</div></div></div>
+    <div class="col new"><h2>After</h2><div class="card"><div class="swatch"></div><div class="name">Linen throw</div><div class="meta">Oatmeal · 130 × 170 cm</div><div class="price">$68</div><span class="tag">Back in stock</span><div class="ratio good">7.1:1 · passes AA</div></div></div>
+  </div>
+</main></body></html>
+"""#
+
     static func threads(now: Date) -> [[SeedRun]] {
         func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
         var out: [[SeedRun]] = []
@@ -375,7 +408,22 @@ enum DemoData {
         coupons[0].events.insert(("workspace", ["mode": "worktree", "branch": "sidefleet/5d2a90c4", "from": ["ref": "origin/main", "commit": "9a41c07e2b"]], couponsAt), at: 1)
         coupons[0].events.insert(("diff", ["turn": couponsDiff], couponsAt.addingTimeInterval(230)), at: coupons[0].events.count - 2)
         out.append(coupons)
-        out.append(simple("demo-contrast", "Fix the colour contrast on the product cards", hours: 122, machine: "mac-mini"))
+        // Showed a page: the cards before and after, which the thread shows under the tool call.
+        var contrast = simple("demo-contrast", "Fix the colour contrast on the product cards, and show me before and after", hours: 122, machine: "mac-mini")
+        let contrastAt = now.addingTimeInterval(-122 * 3600)
+        let shown: JSONValue = [
+            "tool_use_id": "p2", "content": "Shown on the user's Sidefleet page as \"Product cards: contrast\".", "is_error": false,
+            "page": ["id": "page-contrast", "title": "Product cards: contrast", "bytes": .number(Double(contrastPage.utf8.count))],
+        ]
+        let showCall: JSONValue = ["id": "p2", "name": .string(PageHTML.tool), "summary": "docs/contrast.html"]
+        let contrastEvents: [(kind: String, payload: JSONValue, at: Date)] = [
+            ("tool_use", ["id": "p1", "name": "Edit", "summary": "src/components/ProductCard.css"], contrastAt.addingTimeInterval(120)),
+            ("tool_result", ["tool_use_id": "p1", "content": "Applied 2 edits", "is_error": false], contrastAt.addingTimeInterval(121)),
+            ("tool_use", showCall, contrastAt.addingTimeInterval(150)),
+            ("tool_result", shown, contrastAt.addingTimeInterval(151)),
+        ]
+        contrast[0].events.insert(contentsOf: contrastEvents, at: 1)
+        out.append(contrast)
         out.append(simple("demo-sitemap", "Generate the sitemap from the route table", hours: 76, machine: "mac-mini", repo: "github.com/acme/docs"))
         out.append(simple("demo-review", "Summarise what changed on main this week", hours: 30, machine: "mac-mini", extra: ["snoozed_until": iso(now.addingTimeInterval(3 * 3600))]))
         out.append(simple("demo-old", "Remove the old feature flag for guest checkout", hours: 200, machine: "hetzner-vps", extra: ["archived_at": iso(now.addingTimeInterval(-100 * 3600))]))

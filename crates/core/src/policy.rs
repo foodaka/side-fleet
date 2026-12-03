@@ -206,6 +206,10 @@ pub fn classify(tool_name: &str, input: &Value, workdir: Option<&str>) -> Vec<Ac
         };
         return vec![Action::new(tool_name.to_lowercase(), target)];
     }
+    // Showing a page reads a file the agent names; it changes nothing.
+    if tool_name == crate::page::SHOW_HTML_TOOL {
+        return vec![Action::new("fs.read", s("path"))];
+    }
     if READ_TOOLS.contains(&tool_name) {
         let path = [s("file_path"), s("notebook_path"), s("path")].into_iter().find(|v| !v.is_empty());
         // Grep's pattern is a regex, not a path: leave it as it is.
@@ -618,6 +622,7 @@ mod tests {
         assert_eq!(decide("Bash", json!({"command": "PGPASSWORD=x psql -h db"})).0, Decision::RequireApproval);
         assert_eq!(decide("secrets.read", json!("ZENDESK_API_TOKEN")).0, Decision::RequireApproval);
         assert_eq!(decide("mcp__linear__create_issue", json!({"title": "x"})).0, Decision::Deny);
+        assert_eq!(decide("mcp__sidefleet__show_html", json!({"path": "/work/tree/docs/plan.html"})).0, Decision::Allow);
     }
 
     #[test]

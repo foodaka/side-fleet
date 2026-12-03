@@ -4,7 +4,7 @@ import SwiftUI
 import QuickLook
 
 /// A run of consecutive tool calls folded into one line ("Ran 2 commands, read a file"). Opens to the
-/// individual rows; images stay visible while folded.
+/// individual rows; images and pages stay visible while folded.
 struct ToolGroupView: View {
     var tools: [ToolCall]
     var live: Bool
@@ -13,6 +13,7 @@ struct ToolGroupView: View {
     private var failed: Int { tools.filter(\.isError).count }
     private var pending: Bool { live && tools.contains { $0.output == nil } }
     private var images: [ImageRef] { tools.flatMap(\.images) }
+    private var pages: [PageRef] { tools.compactMap(\.page) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -45,8 +46,13 @@ struct ToolGroupView: View {
                 .padding(.top, 2)
                 .padding(.bottom, 4)
                 .transition(.opacity)
-            } else if !images.isEmpty {
-                ImageStrip(images: images).padding(.vertical, 4)
+            } else {
+                if !images.isEmpty {
+                    ImageStrip(images: images).padding(.vertical, 4)
+                }
+                if !pages.isEmpty {
+                    PageCards(pages: pages).padding(.vertical, 4)
+                }
             }
         }
     }
@@ -88,6 +94,7 @@ private struct ToolRow: View {
         case .edit: "pencil"
         case .web: "globe"
         case .plan: "checklist"
+        case .page: "macwindow"
         case .tool: "wrench"
         }
     }
@@ -144,6 +151,9 @@ private struct ToolRow: View {
             }
             if !item.images.isEmpty {
                 ImageStrip(images: item.images).padding(.leading, 30).padding(.vertical, 4)
+            }
+            if let page = item.page {
+                PageCards(pages: [page]).padding(.leading, 30).padding(.vertical, 4)
             }
         }
     }

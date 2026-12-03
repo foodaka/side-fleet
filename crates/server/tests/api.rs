@@ -1422,6 +1422,56 @@ async fn tool_result_images_are_stored_apart_and_served_to_the_page() {
 }
 
 #[tokio::test]
+async fn shown_pages_are_stored_apart_and_served_as_text() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    api.register("w1", &["r"]).await;
+    let (_, v) = api.create_run("mock it up", "r").await;
+    let id: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    api.claim("w1", &["r"]).await.unwrap();
+
+    let html = "<!doctype html><h1>Night shift</h1><script>const k = 'ghp_abcdefghijklmnopqrstuvwxyz0123';</script>";
+    let (status, _) = api.post_events("w1", id, json!([
+        {"kind": "tool_use", "payload": {"id": "t1", "name": "mcp__sidefleet__show_html", "summary": "docs/night.html"}},
+        {"kind": "tool_result", "payload": {"tool_use_id": "t1", "content": "Shown", "page": {"title": "Night shift", "html": html}}},
+        {"kind": "tool_use", "payload": {"id": "t2", "name": "mcp__sidefleet__show_html", "summary": "big.html"}},
+        {"kind": "tool_result", "payload": {"tool_use_id": "t2", "content": "Shown", "page": {"title": "Big", "html": "x".repeat(sidefleet_core::MAX_PAGE_BYTES + 1)}}},
+    ])).await;
+    assert_eq!(status, StatusCode::OK);
+    api.finish("w1", id, "succeeded", json!({})).await;
+
+    let mut sse = Sse::open(&api, id, None).await;
+    let mut results = Vec::new();
+    while let Some(ev) = sse.next_event(Duration::from_secs(5)).await {
+        if ev.kind == "tool_result" {
+            results.push(ev.payload);
+        }
+    }
+    assert_eq!(results.len(), 2);
+    assert!(results[1].get("page").is_none(), "a page past the limit is dropped: {}", results[1]);
+    let page = &results[0]["page"];
+    assert!(page.get("html").is_none(), "the HTML must not be stored in the event");
+    assert_eq!(page["title"], "Night shift");
+
+    let pid = page["id"].as_str().unwrap();
+    let r = api.dev(reqwest::Method::GET, &format!("/v1/pages/{pid}")).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["content-type"], "text/plain; charset=utf-8", "never served as HTML from this origin");
+    assert_eq!(r.headers()["content-security-policy"], "default-src 'none'; sandbox");
+    assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+    let text = r.text().await.unwrap();
+    assert!(text.starts_with("<!doctype html><h1>Night shift</h1>"), "{text}");
+    assert!(!text.contains("ghp_abc"), "secrets are redacted: {text}");
+    assert_eq!(page["bytes"], text.len());
+    let r = Client::new().get(format!("{}/v1/pages/{pid}", env.base_url)).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let r = api.dev(reqwest::Method::GET, &format!("/v1/pages/{}", Uuid::new_v4())).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    env.teardown().await;
+}
+
+#[tokio::test]
 async fn images_attached_to_tasks_and_replies_reach_the_worker() {
     use base64::Engine;
     let env = TestEnv::start().await;

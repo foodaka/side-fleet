@@ -931,6 +931,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         None => None,
     };
     let diff_cwd = cwd.clone();
+    let mut pages = crate::page::Pages::new(cwd.clone());
 
     let keep_at = std::time::Instant::now();
     let (images_dir, images, files) = fetch_attachments(client, &run).await;
@@ -1020,6 +1021,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         files,
         approval,
         policy_hook,
+        mcp_exe: if run.agent == Agent::Claude { cfg.approval_exe.clone() } else { None },
     };
 
     let (event_tx, mut event_rx) = mpsc::channel::<NewEvent>(256);
@@ -1059,13 +1061,15 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
             loop {
                 tokio::select! {
                     ev = event_rx.recv() => {
-                        let Some(ev) = ev else { break };
-                        // Batch whatever else is already waiting; an event with images goes on its own.
-                        let has_images = |e: &NewEvent| e.payload.get("images").is_some();
+                        let Some(mut ev) = ev else { break };
+                        // Batch whatever else is already waiting; an event with images or a page goes on its own.
+                        let heavy = |e: &NewEvent| e.payload.get("images").is_some() || e.payload.get("page").is_some();
                         let mut batch = Vec::new();
+                        pages.observe(&mut ev);
                         live.route(ev, &mut batch, tokio::time::Instant::now());
-                        while batch.last().is_none_or(|e| !has_images(e)) && batch.len() < 100 {
-                            let Ok(more) = event_rx.try_recv() else { break };
+                        while batch.last().is_none_or(|e| !heavy(e)) && batch.len() < 100 {
+                            let Ok(mut more) = event_rx.try_recv() else { break };
+                            pages.observe(&mut more);
                             live.route(more, &mut batch, tokio::time::Instant::now());
                         }
                         if batch.is_empty() {

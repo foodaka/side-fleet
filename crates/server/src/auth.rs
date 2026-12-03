@@ -144,7 +144,7 @@ pub fn scope_allows(scope: Scope, method: &Method, path: &str) -> bool {
     let seg: Vec<&str> = path.trim_matches('/').split('/').collect();
     let need = match (method, seg.as_slice()) {
         (&Method::GET, ["v1", "runs"] | ["v1", "runs", _] | ["v1", "runs", _, "thread" | "events" | "approvals" | "summary"]) => Scope::Read,
-        (&Method::GET, ["v1", "images" | "files", _] | ["v1", "workers"] | ["v1", "repos"] | ["v1", "project-icons"] | ["v1", "pull-requests"]) => Scope::Read,
+        (&Method::GET, ["v1", "images" | "files" | "pages", _] | ["v1", "workers"] | ["v1", "repos"] | ["v1", "project-icons"] | ["v1", "pull-requests"]) => Scope::Read,
         (&Method::POST, ["v1", "pull-requests", "refresh"]) => Scope::Read,
         (&Method::PUT, ["v1", "project-icons"]) => Scope::Tasks,
         (&Method::POST, ["v1", "runs"] | ["v1", "runs", _, "messages" | "stop" | "start-now" | "restore" | "fork" | "pr" | "archive" | "snooze" | "pin"]) => Scope::Tasks,

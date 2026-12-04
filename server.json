@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.foodaka/sidefleet",
+  "title": "Sidefleet",
+  "description": "Start, follow and reply to coding agent tasks running on your own machines.",
+  "version": "0.2.0",
+  "websiteUrl": "https://www.sidefleet.xyz",
+  "repository": {
+    "url": "https://github.com/foodaka/side-fleet",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://app.sidefleet.xyz/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer sfa_... API token from the Chat apps page in Sidefleet",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

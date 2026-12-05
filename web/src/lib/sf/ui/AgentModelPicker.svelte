@@ -1,6 +1,6 @@
 <script lang="ts">
 	// The agent menu and, next to it, the model control that suits that agent:
-	// Claude's model aliases, the machine's Codex models, or a searchable list for opencode;
+	// Claude's model aliases, the machines' Codex or Antigravity models, or a searchable list for opencode;
 	// then the reasoning effort, for the agents that take one.
 	import * as Select from '#lib/components/ui/select';
 	import GaugeIcon from '@lucide/svelte/icons/gauge';
@@ -79,11 +79,11 @@
 			{#each MODELS as m (m.id)}<Select.Item value={m.id} label={pickerModelName(m.id, models)}><span class="flex flex-col"><span>{pickerModelName(m.id, models)}</span><span class="text-xs text-muted-foreground">{m.hint}</span></span></Select.Item>{/each}
 		</Select.Content>
 	</Select.Root>
-{:else if agent === 'codex' && (models.length || !model)}
+{:else if (agent === 'codex' || agent === 'antigravity') && (models.length || !model)}
 	<Select.Root type="single" value={model} onValueChange={pickModel}>
 		<Select.Trigger size="sm" class="{pill} font-mono {mono}" aria-label="Model">{model || 'Default model'}</Select.Trigger>
 		<Select.Content>
-			<Select.Item value="" label="Default model"><span class="flex flex-col"><span>Default model</span><span class="text-xs text-muted-foreground">Whatever Codex uses on that machine</span></span></Select.Item>
+			<Select.Item value="" label="Default model"><span class="flex flex-col"><span>Default model</span><span class="text-xs text-muted-foreground">Whatever {agentName(agent)} uses on that machine</span></span></Select.Item>
 			{#if models.length}<Select.Separator />{/if}
 			{#each models as m (m)}<Select.Item value={m} label={m}><span class="font-mono text-[12.5px]">{m}</span></Select.Item>{/each}
 			{#if model && !models.includes(model)}<Select.Item value={model} label={model}><span class="font-mono text-[12.5px]">{model}</span></Select.Item>{/if}

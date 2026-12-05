@@ -294,7 +294,8 @@ fn map_value(v: &Value) -> MappedLine {
 /// Whether an agent's error text says the account hit its usage or rate limit:
 /// Claude Code's `You've hit your limit · resets 3pm`, `5-hour limit reached`
 /// and the older `Claude AI usage limit reached|<unix reset time>`, Codex's
-/// `You've hit your usage limit`, a provider's `Rate limit exceeded` (opencode).
+/// `You've hit your usage limit`, a provider's `Rate limit exceeded` (opencode), and
+/// Google's `RESOURCE_EXHAUSTED` (Antigravity).
 /// Only meaningful for a failed result: a successful answer may talk about limits.
 pub fn usage_limit_in(text: &str) -> Option<UsageLimit> {
     const SIGNS: &[&str] = &[
@@ -310,6 +311,8 @@ pub fn usage_limit_in(text: &str) -> Option<UsageLimit> {
         "rate_limit_exceeded",
         "insufficient_quota",
         "quota exceeded",
+        "quota exhausted",
+        "resource_exhausted",
     ];
     let lower = text.to_lowercase();
     if !SIGNS.iter().any(|s| lower.contains(s)) {

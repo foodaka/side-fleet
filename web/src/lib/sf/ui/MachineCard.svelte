@@ -30,7 +30,7 @@
 	const repos = $derived(keys.size);
 	const chosen = $derived(fleet.added ? [...keys].filter((k) => fleet.added!.has(k)).length : 0);
 	let requesting = $state(false);
-	const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', opencode: 'opencode' } as const;
+	const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', opencode: 'opencode', antigravity: 'Antigravity' } as const;
 	// Agents this machine takes no tasks for until their usage limit resets.
 	const limits = $derived(
 		Object.entries(w.limited_until ?? {})
@@ -38,7 +38,7 @@
 			.map(([agent, until]) => ({ name: AGENT_NAMES[agent as keyof typeof AGENT_NAMES] ?? agent, until: clock(until!) }))
 	);
 	// Name the agent unless it is the only one here.
-	const several = $derived([c.agents.claude, c.agents.codex, c.agents.opencode].filter(Boolean).length > 1);
+	const several = $derived([c.agents.claude, c.agents.codex, c.agents.opencode, c.agents.antigravity].filter(Boolean).length > 1);
 	function clock(iso: string) {
 		const d = new Date(iso);
 		const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -195,8 +195,18 @@
 				<Tooltip.Content>{none ? 'No provider set up: run `opencode auth login` on this machine (e.g. OpenRouter)' : `Version ${c.agents.opencode.version}`}</Tooltip.Content>
 			</Tooltip.Root>
 		{/if}
+		{#if c.agents.antigravity}
+			{@const out = c.agents.antigravity.signed_in === false}
+			<Tooltip.Root>
+				<Tooltip.Trigger class="inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-xs {out ? 'border-err/40 text-err-ink' : ''}">
+					{#if out}<TriangleAlert class="size-3.5" />{:else if c.agents.antigravity.signed_in}<CircleCheck class="size-3.5 text-ok" />{/if}
+					Antigravity <span class="tnum text-muted-foreground">{c.agents.antigravity.version}</span>
+				</Tooltip.Trigger>
+				<Tooltip.Content>{out ? 'Not signed in: run `agy` on this machine once to sign in with Google' : c.agents.antigravity.signed_in ? `Signed in; ${plural(c.agents.antigravity.models.length, 'model')}` : `Version ${c.agents.antigravity.version}`}</Tooltip.Content>
+			</Tooltip.Root>
+		{/if}
 		{#if c.agents.ollama}<span class="inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-xs">Ollama <span class="tnum text-muted-foreground">{plural(c.agents.ollama.models.length, 'model')}</span></span>{/if}
-		{#if !c.agents.claude && !c.agents.codex && !c.agents.opencode}<span class="inline-flex h-6 items-center rounded-md border border-dashed px-2 text-xs text-muted-foreground">No coding agent found</span>{/if}
+		{#if !c.agents.claude && !c.agents.codex && !c.agents.opencode && !c.agents.antigravity}<span class="inline-flex h-6 items-center rounded-md border border-dashed px-2 text-xs text-muted-foreground">No coding agent found</span>{/if}
 		{#each limits as l (l.name)}
 			<Tooltip.Root>
 				<Tooltip.Trigger class="inline-flex h-6 items-center gap-1.5 rounded-md border border-queue/50 px-2 text-xs text-queue-ink">

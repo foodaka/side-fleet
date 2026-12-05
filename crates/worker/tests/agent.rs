@@ -1,5 +1,5 @@
 //! Executor tests against fake agent scripts (tests/fixtures) that print each
-//! agent's output format: Claude Code stream-json, Codex and opencode JSON lines.
+//! agent's output format: Claude Code stream-json, Codex, opencode and Antigravity JSON lines.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -195,9 +195,17 @@ fn attached_images_reach_each_agent() {
     assert_eq!(a.last().unwrap(), "what is wrong here?");
 
     let mut s = agent_spec(Agent::Opencode, "what is wrong here?");
-    s.images = vec![img];
+    s.images = vec![img.clone()];
     assert!(s.args().contains(&"--file=/tmp/sidefleet-images/r1/image-1.png".to_string()));
     assert_eq!(s.stdin(), Some("what is wrong here?"));
+
+    // Antigravity: told where the image is, and the folder added to its workspace.
+    let mut s = agent_spec(Agent::Antigravity, "what is wrong here?");
+    s.images = vec![img];
+    let a = s.args();
+    assert!(a[1].starts_with("what is wrong here?") && a[1].contains("attached an image") && a[1].contains("/tmp/sidefleet-images/r1/image-1.png"), "{}", a[1]);
+    assert!(a.contains(&"--add-dir=/tmp/sidefleet-images/r1".to_string()));
+    assert_eq!(s.stdin(), None);
 }
 
 #[test]
@@ -219,9 +227,15 @@ fn attached_files_reach_each_agent() {
     assert!(task.starts_with("follow these notes") && task.contains("/tmp/sidefleet-images/r1/files/notes.md") && !task.contains("Read tool"), "{task}");
 
     let mut s = agent_spec(Agent::Opencode, "follow these notes");
-    s.files = vec![f];
+    s.files = vec![f.clone()];
     assert!(s.args().contains(&"--file=/tmp/sidefleet-images/r1/files/notes.md".to_string()));
     assert_eq!(s.stdin(), Some("follow these notes"));
+
+    let mut s = agent_spec(Agent::Antigravity, "follow these notes");
+    s.files = vec![f];
+    let a = s.args();
+    assert!(a[1].contains("attached a file") && a[1].contains("/tmp/sidefleet-images/r1/files/notes.md") && !a[1].contains("Read tool"), "{}", a[1]);
+    assert!(a.contains(&"--add-dir=/tmp/sidefleet-images/r1/files".to_string()));
 }
 
 #[tokio::test]
@@ -240,6 +254,7 @@ fn agent_spec(agent: Agent, task: &str) -> AgentSpec {
         Agent::Claude => fake_bin(),
         Agent::Codex => fixture("fake_codex.sh"),
         Agent::Opencode => fixture("fake_opencode.sh"),
+        Agent::Antigravity => fixture("fake_agy.sh"),
     };
     AgentSpec { agent, bin, model: String::new(), ..spec(task) }
 }
@@ -346,6 +361,72 @@ async fn opencode_session_error_is_failed() {
     let r = events.iter().find(|e| e.kind == "result").expect("synthesised result");
     assert_eq!(r.payload["is_error"], true);
     assert_eq!(r.payload["result"], "simulated provider error");
+}
+
+#[tokio::test]
+async fn antigravity_runs_map_to_the_same_events() {
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let mut s = agent_spec(Agent::Antigravity, "--help me fix \"it\"");
+    s.model = "gemini-4-neon-high".into();
+    let (outcome, events) = tokio::join!(execute(s, tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Succeeded, "{outcome:?}");
+    let kinds: Vec<&str> = kinds(&events).into_iter().filter(|k| *k != "assistant_live").collect();
+    assert_eq!(kinds, vec!["started", "agent_init", "tool_use", "tool_result", "assistant_text", "result"]);
+    // A task that looks like a flag still reaches the agent as the prompt.
+    assert_eq!(outcome.result["result"], r#"task=--help me fix "it" model=gemini-4-neon-high mode=accept-edits"#);
+    assert_eq!(outcome.result["session_id"], "11111111-2222-3333-4444-555555555555");
+    assert_eq!(outcome.result["context"]["used"], 9940);
+    assert_eq!(events[2].payload["name"], "Bash");
+    assert_eq!(events[2].payload["summary"], "git status --short");
+    assert_eq!(events[3].payload["content"], "?? notes.txt\n");
+    let cmd = events[0].payload["command"].as_str().unwrap();
+    assert!(cmd.ends_with("fake_agy.sh -p <task> --output-format stream-json --model gemini-4-neon-high --mode accept-edits"), "{cmd}");
+}
+
+#[test]
+fn antigravity_args_map_permissions_onto_its_modes() {
+    let mut s = agent_spec(Agent::Antigravity, "do it");
+    assert_eq!(s.args(), vec!["-p", "do it", "--output-format", "stream-json", "--mode", "accept-edits"]);
+    s.permission_mode = "ask".into();
+    assert!(s.args().windows(2).any(|w| w == ["--mode", "accept-edits"]), "nothing relays its questions yet");
+    s.permission_mode = "plan".into();
+    assert!(s.args().windows(2).any(|w| w == ["--mode", "plan"]));
+    s.permission_mode = "bypassPermissions".into();
+    assert!(s.args().contains(&"--dangerously-skip-permissions".to_string()));
+    s.permission_mode = "default".into();
+    assert!(!s.args().iter().any(|a| a == "--mode" || a.starts_with("--dangerously")), "its own default");
+    s.resume_session_id = Some("conv-1".into());
+    assert!(s.args().windows(2).any(|w| w == ["--conversation", "conv-1"]));
+    assert!(!s.display_command().contains("do it"), "task must not be echoed");
+    assert!(s.env().is_empty());
+}
+
+#[tokio::test]
+async fn antigravity_resume_and_failures() {
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let mut s = agent_spec(Agent::Antigravity, "and now the tests");
+    s.resume_session_id = Some("conv-42".into());
+    let (outcome, _) = tokio::join!(execute(s, tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Succeeded);
+    assert_eq!(outcome.result["session_id"], "conv-42");
+
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (outcome, events) = tokio::join!(execute(agent_spec(Agent::Antigravity, "please fail"), tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Failed);
+    assert_eq!(outcome.signed_out, None, "it got to work, so the failure is the task's");
+    let r = events.iter().find(|e| e.kind == "result").expect("result event");
+    assert_eq!(r.payload["is_error"], true);
+    assert_eq!(r.payload["result"], "simulated model error");
+
+    // Signed out: the machine stops taking Antigravity tasks until it is signed in again.
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (outcome, _) = tokio::join!(execute(agent_spec(Agent::Antigravity, "signed out"), tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Failed);
+    assert_eq!(outcome.signed_out.as_deref(), Some("authentication required"));
 }
 
 #[test]

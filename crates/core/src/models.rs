@@ -56,7 +56,7 @@ pub struct Run {
     /// Which coding agent runs the task. A follow-up keeps the thread's latest agent unless it switches.
     #[serde(default = "default_agent")]
     pub agent: Agent,
-    /// Model id for that agent; empty means the machine's default (Codex, opencode).
+    /// Model id for that agent; empty means the machine's default (Codex, opencode, Antigravity).
     pub model: String,
     /// Reasoning effort (see [`Agent::check_effort`]); None means the agent's default.
     #[serde(default)]
@@ -75,7 +75,7 @@ pub struct Run {
     /// Session id reported by the agent for this run.
     #[serde(default)]
     pub session_id: Option<String>,
-    /// Session to resume (`claude --resume`, `codex exec resume`, `opencode run --session`), set on follow-ups.
+    /// Session to resume (`claude --resume`, `codex exec resume`, `opencode run --session`, `agy --conversation`), set on follow-ups.
     #[serde(default)]
     pub resume_session_id: Option<String>,
     /// Only this worker may claim the run (follow-ups must run where the session lives).
@@ -694,6 +694,8 @@ pub struct Agents {
     pub codex: Option<CodexAgent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode: Option<OpencodeAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity: Option<AntigravityAgent>,
     /// A local model server, not an agent: opencode can use its models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ollama: Option<OllamaAgent>,
@@ -711,6 +713,9 @@ impl Agents {
         }
         if self.opencode.is_some() {
             v.push(Agent::Opencode);
+        }
+        if self.antigravity.is_some() {
+            v.push(Agent::Antigravity);
         }
         v
     }
@@ -766,6 +771,19 @@ pub struct OpencodeAgent {
     /// Number of models before the cap.
     #[serde(default)]
     pub models_total: usize,
+}
+
+/// Google's Antigravity CLI (`agy`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AntigravityAgent {
+    pub version: String,
+    /// Whether `agy models` worked, i.e. the CLI is signed in; None when it couldn't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in: Option<bool>,
+    /// Model ids the machine's Google sign-in offers (`agy models`), each with its
+    /// reasoning effort: `gemini-4-neon-high`.
+    #[serde(default)]
+    pub models: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -895,10 +913,10 @@ mod identity_tests {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateRunRequest {
     pub task: String,
-    /// claude (default), codex or opencode.
+    /// claude (default), codex, opencode or antigravity.
     #[serde(default)]
     pub agent: Option<String>,
-    /// A model for that agent; may be empty for codex and opencode (the machine's default).
+    /// A model for that agent; may be empty for codex, opencode and antigravity (the machine's default).
     #[serde(default)]
     pub model: String,
     /// Reasoning effort for that agent (see `Agent::efforts`); the agent's default when absent.
@@ -937,7 +955,7 @@ pub const MAX_START_DELAY_DAYS: i64 = 30;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FollowUpRequest {
     pub task: String,
-    /// Switch the thread to another agent (claude, codex or opencode) from this message on.
+    /// Switch the thread to another agent (claude, codex, opencode or antigravity) from this message on.
     /// It starts its own session in the same worktree with a transcript of the thread so far.
     #[serde(default)]
     pub agent: Option<String>,
@@ -960,7 +978,7 @@ pub struct FollowUpRequest {
 pub struct ForkRequest {
     /// The first message of the new thread.
     pub task: String,
-    /// claude (default), codex or opencode.
+    /// claude (default), codex, opencode or antigravity.
     #[serde(default)]
     pub agent: Option<String>,
     #[serde(default)]
@@ -1185,7 +1203,7 @@ pub struct ClaimRequest {
     /// Repos where an in-place (`checkout`) run is active; runs for these are skipped.
     #[serde(default)]
     pub busy_repos: Vec<String>,
-    /// Agents installed on this machine (claude, codex, opencode). Empty from
+    /// Agents installed on this machine (claude, codex, opencode, antigravity). Empty from
     /// older workers, which only run Claude Code.
     #[serde(default)]
     pub agents: Vec<String>,

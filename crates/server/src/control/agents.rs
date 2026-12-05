@@ -222,6 +222,7 @@ pub fn provider(kind: Agent) -> &'static str {
         Agent::Claude => "Anthropic",
         Agent::Codex => "OpenAI",
         Agent::Opencode => "Varies by model",
+        Agent::Antigravity => "Google",
     }
 }
 
@@ -308,6 +309,9 @@ pub async fn discover_machine(pool: &PgPool, orgs: &[Uuid], worker_id: &str, cap
     if caps.agents.opencode.is_some() {
         kinds.push(Agent::Opencode);
     }
+    if caps.agents.antigravity.is_some() {
+        kinds.push(Agent::Antigravity);
+    }
     for org in orgs {
         for k in &kinds {
             ensure_discovered(pool, *org, worker_id, *k, "").await?;
@@ -372,8 +376,8 @@ pub async fn register(pool: &PgPool, org: Uuid, input: &AgentInput, owner: Optio
         return Err(RegisterError::Bad("an agent needs a name".into()));
     }
     let kind = cut(&input.kind, 20).unwrap_or_else(|| "custom".into());
-    if !matches!(kind.as_str(), "claude" | "codex" | "opencode" | "custom") {
-        return Err(RegisterError::Bad("kind must be claude, codex, opencode or custom".into()));
+    if !matches!(kind.as_str(), "claude" | "codex" | "opencode" | "antigravity" | "custom") {
+        return Err(RegisterError::Bad("kind must be claude, codex, opencode, antigravity or custom".into()));
     }
     let risk = cut(&input.risk, 20).unwrap_or_else(|| "unknown".into());
     check_risk(&risk).map_err(RegisterError::Bad)?;

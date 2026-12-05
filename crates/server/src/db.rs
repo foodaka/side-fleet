@@ -524,7 +524,7 @@ pub async fn create_follow_up(
 fn default_model(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "sonnet",
-        Agent::Codex | Agent::Opencode => "",
+        Agent::Codex | Agent::Opencode | Agent::Antigravity => "",
     }
 }
 

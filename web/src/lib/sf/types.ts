@@ -2,13 +2,13 @@
 
 export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped';
 
-export type AgentId = 'claude' | 'codex' | 'opencode';
+export type AgentId = 'claude' | 'codex' | 'opencode' | 'antigravity';
 
 export interface Run {
 	id: string;
 	task: string;
 	agent: AgentId;
-	/** Empty means the machine's default model (Codex, opencode). */
+	/** Empty means the machine's default model (Codex, opencode, Antigravity). */
 	model: string;
 	/** Reasoning effort; null means the agent's default. */
 	effort?: string | null;
@@ -198,6 +198,8 @@ export interface Capabilities {
 		codex?: { version: string; signed_in?: boolean; models?: string[] };
 		/** `models` is capped; `models_total` is how many opencode reported. */
 		opencode?: { version: string; models: string[]; models_total: number };
+		/** Google's Antigravity CLI (`agy`); its model ids carry the effort (`gemini-4-neon-high`). */
+		antigravity?: { version: string; signed_in?: boolean; models: string[] };
 		ollama?: { version: string; models: string[] };
 	};
 	/** `id` is the project's identity across machines (normalised git remote, or the folder name). */
@@ -295,7 +297,7 @@ export interface Worker {
 	/** What the last cleanup did. */
 	worktree_cleanup?: WorktreeCleanupTotals | null;
 	/** Agents whose usage limit this machine's account hit, with when it resets; it takes none of their tasks until then. */
-	limited_until?: Partial<Record<'claude' | 'codex' | 'opencode', string>>;
+	limited_until?: Partial<Record<AgentId, string>>;
 	/** Whose machine it is; null for machines connected with a static token. */
 	owner?: { id: string; login: string } | null;
 	/** It runs your tasks: machines only run their owner's tasks. Absent on older control planes (treat as yours). */

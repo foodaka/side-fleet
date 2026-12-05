@@ -43,12 +43,24 @@ pub fn clear(caps: &mut Capabilities, agent: Agent) -> bool {
     caps.signed_out.len() != before
 }
 
-/// The executable for `agent`, from the worker's settings.
-pub fn bin_for<'a>(agent: Agent, claude: &'a str, codex: &'a str, opencode: &'a str) -> &'a str {
-    match agent {
-        Agent::Claude => claude,
-        Agent::Codex => codex,
-        Agent::Opencode => opencode,
+/// Each agent's executable, from the worker's settings.
+#[derive(Debug, Clone, Copy)]
+pub struct Bins<'a> {
+    pub claude: &'a str,
+    pub codex: &'a str,
+    pub opencode: &'a str,
+    pub antigravity: &'a str,
+}
+
+impl<'a> Bins<'a> {
+    /// The executable for `agent`.
+    pub fn of(&self, agent: Agent) -> &'a str {
+        match agent {
+            Agent::Claude => self.claude,
+            Agent::Codex => self.codex,
+            Agent::Opencode => self.opencode,
+            Agent::Antigravity => self.antigravity,
+        }
     }
 }
 
@@ -59,6 +71,8 @@ pub async fn signed_in(agent: Agent, bin: &str) -> bool {
         Agent::Claude => cmd.args(["auth", "status", "--json"]),
         Agent::Codex => cmd.args(["login", "status"]),
         Agent::Opencode => cmd.args(["auth", "list"]),
+        // Lists the models the Google sign-in offers; fails with "authentication required".
+        Agent::Antigravity => cmd.arg("models"),
     };
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(20), cmd.output()).await else { return false };
@@ -70,6 +84,7 @@ pub async fn signed_in(agent: Agent, bin: &str) -> bool {
         Agent::Claude => claude_status_ok(&text, Utc::now()),
         Agent::Codex => format!("{text}{}", String::from_utf8_lossy(&out.stderr)).contains("Logged in"),
         Agent::Opencode => true,
+        Agent::Antigravity => !crate::detect::antigravity_models(&text).is_empty(),
     }
 }
 
@@ -88,11 +103,11 @@ pub fn claude_status_ok(json: &str, now: chrono::DateTime<Utc>) -> bool {
 }
 
 /// Clear the mark of every signed-out agent that is signed in again. True when one cleared.
-pub async fn recheck(caps: &Mutex<Capabilities>, bins: (&str, &str, &str)) -> bool {
+pub async fn recheck(caps: &Mutex<Capabilities>, bins: Bins<'_>) -> bool {
     let agents: Vec<Agent> = caps.lock().await.signed_out.iter().map(|s| s.agent).collect();
     let mut cleared = false;
     for a in agents {
-        if signed_in(a, bin_for(a, bins.0, bins.1, bins.2)).await {
+        if signed_in(a, bins.of(a)).await {
             tracing::info!(agent = %a, "signed in again");
             cleared |= clear(&mut *caps.lock().await, a);
         }
@@ -103,11 +118,13 @@ pub async fn recheck(caps: &Mutex<Capabilities>, bins: (&str, &str, &str)) -> bo
 // ---- signing in from the page ----
 
 /// The arguments of `agent`'s own sign-in. Codex uses device sign-in, which works on a
-/// machine without a browser.
+/// machine without a browser; Antigravity's terminal sign-in prints a Google link and
+/// asks for the code the page shows after it, then exits.
 fn sign_in_args(agent: Agent) -> Option<&'static [&'static str]> {
     match agent {
         Agent::Claude => Some(&["auth", "login"]),
         Agent::Codex => Some(&["login", "--device-auth"]),
+        Agent::Antigravity => Some(&["acp", "--login"]),
         // Its sign-in asks which provider first, interactively.
         Agent::Opencode => None,
     }

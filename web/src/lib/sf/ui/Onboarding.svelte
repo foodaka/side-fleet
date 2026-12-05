@@ -61,7 +61,7 @@
 			: []),
 		{
 			title: 'Connect a machine',
-			detail: 'A laptop, a Mac mini or a VPS with Claude Code, Codex or opencode set up. It connects out to this page; nothing connects in.',
+			detail: 'A laptop, a Mac mini or a VPS with Claude Code, Codex, opencode or Antigravity set up. It connects out to this page; nothing connects in.',
 			state: asked ? 'done' : 'current'
 		},
 		...(approval

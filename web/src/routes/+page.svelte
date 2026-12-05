@@ -133,6 +133,7 @@
 		if (agent === 'claude' && a.claude && !a.claude.signed_in) return 'where Claude Code is not signed in';
 		if (agent === 'codex' && a.codex?.signed_in === false) return 'where Codex is not signed in (run `codex login` there)';
 		if (agent === 'opencode' && a.opencode && !a.opencode.models_total) return 'where opencode has no provider set up (run `opencode auth login` there)';
+		if (agent === 'antigravity' && a.antigravity?.signed_in === false) return 'where Antigravity is not signed in (run `agy` there once)';
 		return '';
 	});
 

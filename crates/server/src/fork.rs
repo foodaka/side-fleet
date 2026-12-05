@@ -21,6 +21,7 @@ fn agent_name(a: Agent) -> &'static str {
         Agent::Claude => "Claude Code",
         Agent::Codex => "Codex",
         Agent::Opencode => "opencode",
+        Agent::Antigravity => "Antigravity",
     }
 }
 

@@ -9,6 +9,7 @@ pub mod page;
 pub mod policy;
 pub mod redact;
 pub mod stream;
+pub mod stream_antigravity;
 pub mod stream_codex;
 pub mod stream_opencode;
 

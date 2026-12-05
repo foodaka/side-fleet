@@ -40,9 +40,10 @@ enum Tour {
                 ("thread-pr", .thread("demo-coupons")),
                 // The sheet that picks the files and the title before a pull request opens.
                 ("pr-sheet", .thread("demo-checkout")),
-                // The review at an edited markdown file, shown as the document with its edits marked.
-                ("review-markdown", .thread("demo-checkout")),
                 ("pull-requests", .pullRequests),
+                // The review at an edited markdown file, shown as the document with its edits marked. After
+                // another screen, so the thread opens fresh rather than under the pull request sheet's dimming.
+                ("review-markdown", .thread("demo-checkout")),
                 // The sidebar By project, then the icon picker over it.
                 ("sidebar-projects", .overview),
                 ("machines", .machines),

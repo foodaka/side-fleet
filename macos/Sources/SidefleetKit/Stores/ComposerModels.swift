@@ -105,6 +105,7 @@ public final class NewTaskModel {
         if agent == .claude, let c = a.claude, c.signedIn != true { return "where Claude Code is not signed in" }
         if agent == .codex, a.codex?.signedIn == false { return "where Codex is not signed in (run `codex login` there)" }
         if agent == .opencode, let o = a.opencode, (o.modelsTotal ?? 0) == 0 { return "where opencode has no provider set up (run `opencode auth login` there)" }
+        if agent == .antigravity, a.antigravity?.signedIn == false { return "where Antigravity is not signed in (run `agy` there once)" }
         return nil
     }
 

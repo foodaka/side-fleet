@@ -62,6 +62,8 @@ final class SignInTests: XCTestCase {
         XCTAssertTrue(SignInRules.canStart(nobodys, agent: .claude, isOrgOwner: true))
         XCTAssertFalse(SignInRules.canStart(nobodys, agent: .claude, isOrgOwner: false))
         XCTAssertFalse(SignInRules.canStart(mine, agent: .opencode, isOrgOwner: true), "opencode asks for a provider first")
+        XCTAssertTrue(SignInRules.canStart(mine, agent: .antigravity, isOrgOwner: false), "agy prints a Google link and asks for the code")
+        XCTAssertEqual(SignInRules.command(.antigravity), "agy acp --login")
         XCTAssertFalse(SignInRules.canStart(old, agent: .claude, isOrgOwner: true), "too old to")
         XCTAssertFalse(SignInRules.canStart(nil, agent: .claude, isOrgOwner: true))
     }

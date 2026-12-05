@@ -2,7 +2,7 @@ import SidefleetKit
 import SwiftUI
 
 /// The agent menu and, next to it, the model control that suits that agent: Claude's aliases, the
-/// machine's Codex models, or a searchable list for opencode; then the reasoning effort.
+/// machines' Codex or Antigravity models, or a searchable list for opencode; then the reasoning effort.
 struct AgentModelPicker: View {
     var agent: AgentID
     var model: String
@@ -59,9 +59,9 @@ struct AgentModelPicker: View {
             ) {
                 Text(Format.pickerModelName(model, models: models)).font(text)
             }
-        } else if agent == .codex, !models.isEmpty || model.isEmpty {
+        } else if agent == .codex || agent == .antigravity, !models.isEmpty || model.isEmpty {
             PickerPill(
-                options: [PickerOption(id: "", title: "Default model", hint: "Whatever Codex uses on that machine")]
+                options: [PickerOption(id: "", title: "Default model", hint: "Whatever \(Format.agentName(agent)) uses on that machine")]
                     + (models + (model.isEmpty || models.contains(model) ? [] : [model])).map { PickerOption(id: $0, title: $0, mono: true) },
                 selected: model, height: height, width: 280, accessibility: "Model: \(model.isEmpty ? "default" : model)", onPick: pick
             ) {

@@ -897,6 +897,7 @@ public enum ControlLabels {
         case "claude": "Claude Code"
         case "codex": "Codex"
         case "opencode": "opencode"
+        case "antigravity": "Antigravity"
         case "custom": "Custom (API)"
         default: k
         }

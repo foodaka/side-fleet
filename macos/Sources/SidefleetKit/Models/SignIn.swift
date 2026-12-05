@@ -69,6 +69,7 @@ public enum SignInRules {
         case .claude: "claude auth login"
         case .codex: "codex login"
         case .opencode: "opencode auth login"
+        case .antigravity: "agy acp --login"
         }
     }
 

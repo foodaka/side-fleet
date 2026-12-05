@@ -26,6 +26,8 @@ enum Tour {
                 ("new-task", .newTask),
                 // opencode's models, searched.
                 ("model-search", .newTask),
+                // Antigravity on the VPS, with a Gemini model from its Google sign-in.
+                ("new-task-antigravity", .newTask),
                 ("thread-finished", .thread("demo-checkout")),
                 ("thread-approval", .thread("demo-rate")),
                 // A push to main blocked by a policy, then a query on production held for an OK.
@@ -87,6 +89,12 @@ enum Tour {
                     stores.newTask.pick(repo: "github.com/acme/storefront")
                     stores.newTask.pick(agent: .opencode)
                 }
+                if name == "new-task-antigravity" {
+                    stores.newTask.pick(repo: "github.com/acme/storefront")
+                    stores.newTask.pick(agent: .antigravity)
+                    stores.newTask.pick(model: "gemini-4-neon-high")
+                    stores.newTask.task = "Find why the checkout total is off by a cent and fix it"
+                }
                 if name == "onboarding-safety" { stores.onboardingPreview = .safety }
                 if name == "first-task" { stores.onboardingPreview = .firstTask }
                 if name == "overview-insight" {
@@ -129,6 +137,11 @@ enum Tour {
                 }
                 capture(folder.appendingPathComponent("\(name)-\(suffix).png"))
                 if name == "onboarding-safety" || name == "first-task" { stores.onboardingPreview = nil }
+                if name == "new-task-antigravity" {
+                    // Back as it was: the composer on Claude Code, empty.
+                    stores.newTask.task = ""
+                    stores.newTask.pick(agent: .claude)
+                }
                 // Back to the demo's own level, which the rest of the tour (and the next run) expects.
                 if name == "overview-insight" { await stores.fleet.setEnforcement(.balanced, quiet: true) }
                 if name == "new-task-suspended" {

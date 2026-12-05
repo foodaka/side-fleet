@@ -596,10 +596,12 @@ public struct Turn: Sendable, Hashable, Identifiable {
         }
     }
 
-    /// Input plus output tokens from Codex or opencode usage.
+    /// Input plus output tokens from Codex, opencode or Antigravity (`input_tokens`) usage.
     private static func tokenCount(_ usage: JSONValue?) -> Int? {
         guard let usage else { return nil }
-        let n = (usage["input"]?.double ?? 0) + (usage["output"]?.double ?? 0)
+        let input: Double = usage["input"]?.double ?? usage["input_tokens"]?.double ?? 0
+        let output: Double = usage["output"]?.double ?? usage["output_tokens"]?.double ?? 0
+        let n = input + output
         return n > 0 ? Int(n) : nil
     }
 

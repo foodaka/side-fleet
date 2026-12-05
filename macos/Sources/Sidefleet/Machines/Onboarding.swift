@@ -55,7 +55,7 @@ struct OnboardingSteps: View {
         }
         out.append(Step(
             kind: .connect, title: "Connect a machine",
-            detail: "A laptop, a Mac mini or a VPS with Claude Code, Codex or opencode set up. It connects out to the control plane; nothing connects in.",
+            detail: "A laptop, a Mac mini or a VPS with Claude Code, Codex, opencode or Antigravity set up. It connects out to the control plane; nothing connects in.",
             state: asked ? .done : .current
         ))
         if approval {

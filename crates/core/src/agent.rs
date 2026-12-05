@@ -67,6 +67,8 @@ const AUTH_FAILURES: &[(Agent, &str)] = &[
     (Agent::Opencode, "401 unauthorized"),
     (Agent::Opencode, "no credentials"),
     (Agent::Antigravity, "authentication required"),
+    // `agy models` signed out (1.5.25): "Please sign in to view available models."
+    (Agent::Antigravity, "please sign in to"),
     (Agent::Antigravity, "gemini_api_key is not set"),
 ];
 
@@ -389,6 +391,7 @@ mod auth_tests {
         assert!(auth_failure(Agent::Codex, "Error: Not logged in. Run codex login.").is_some());
         assert!(auth_failure(Agent::Codex, "Your access token could not be refreshed").is_some());
         assert!(auth_failure(Agent::Antigravity, "Error: Authentication required (code -32000)").is_some());
+        assert!(auth_failure(Agent::Antigravity, "Error: Please sign in to view available models. Launch the CLI without arguments to sign in.").is_some());
         // Other failures are just failures.
         assert!(auth_failure(Agent::Claude, "error: tests failed").is_none());
         assert!(auth_failure(Agent::Claude, "Error: Not logged in to GitHub").is_some(), "kept simple: says not logged in");

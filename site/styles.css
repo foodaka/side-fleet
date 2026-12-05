@@ -682,3 +682,79 @@ h2 { font-size: clamp(32px, 3.6vw, 44px); line-height: 1.08; }
 .fm-t { justify-self: end; }
 .split-copy .tabs { align-self: flex-start; }
 #security .split-copy { justify-content: flex-start; }
+
+/* ───────── Security and changelog pages ───────── */
+.doc-link { align-self: flex-start; font-size: 15px; font-weight: 500; color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 4px; }
+.doc-link:hover { text-decoration-color: currentColor; }
+.doc-hero { padding: 72px 64px; margin-top: 24px; }
+.doc-hero .eyebrow { display: block; margin-bottom: 14px; }
+.doc-hero h1 { font-size: clamp(36px, 4.4vw, 56px); line-height: 1.04; letter-spacing: -0.045em; max-width: 760px; }
+.doc-hero p { margin-top: 20px; max-width: 640px; color: var(--ink-2); font-size: 17px; }
+.doc { padding: 24px 64px; }
+.doc-sec { display: grid; grid-template-columns: 4fr 8fr; gap: 48px; padding: 40px 0; scroll-margin-top: 76px; }
+.doc-sec + .doc-sec { border-top: 1px solid var(--line); }
+.doc-sec h2 { font-size: 22px; line-height: 1.25; letter-spacing: -0.02em; }
+.doc-body { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.doc-body p, .doc-body li { color: var(--ink-2); font-size: 15.5px; }
+.doc-body a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.doc-body a:hover { text-decoration-color: currentColor; }
+.doc-hero p a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.doc-hero p a:hover { text-decoration-color: currentColor; }
+.cl-head { display: flex; flex-direction: column; gap: 6px; }
+.cl-head h2 a:hover { text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--line-2); }
+.cl-head time { font-size: 14px; color: var(--muted); }
+.cl-list { list-style: none; margin: 0; padding: 0; gap: 10px; }
+.cl-list li { position: relative; padding-left: 20px; }
+.cl-list li::before { content: ''; position: absolute; left: 2px; top: 0.6em; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+.cl-list li > a { color: var(--muted); font-size: 14px; white-space: nowrap; }
+.doc-table-wrap { margin-top: 6px; }
+.doc-table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+.doc-table th, .doc-table td { padding: 12px 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
+.doc-table tr:last-child > * { border-bottom: 1px solid var(--line); }
+.doc-table th { width: 30%; padding-right: 20px; font-weight: 500; color: var(--ink); }
+.doc-table td { color: var(--ink-2); }
+.doc-table code { background: var(--code-bg); padding: 0.1em 0.38em; border-radius: 6px; overflow-wrap: anywhere; }
+@media (max-width: 1000px) {
+	.doc-hero { padding: 40px 24px; margin-top: 12px; }
+	.doc { padding: 8px 24px; }
+	.doc-sec { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 32px 0; }
+	.doc-table th, .doc-table td { display: block; width: auto; padding: 0; border: 0; }
+	.doc-table th { padding-top: 14px; border-top: 1px solid var(--line); }
+	.doc-table td { padding: 4px 0 14px; }
+	.doc-table tr:last-child > * { border-bottom: 0; }
+	.doc-table tr:last-child td { border-bottom: 1px solid var(--line); }
+}
+
+/* ───────── Pricing ───────── */
+/* The nav gained a Pricing link: keep every item on one line, drop the GitHub label first and the section links below 1120px. */
+.nav-links a, .nav-end > a { white-space: nowrap; }
+.nav-links { gap: 2px; }
+.nav-links a { padding-inline: 9px; }
+.pricing { padding: 72px 64px; }
+.pricing-head .eyebrow { display: block; margin-bottom: 14px; }
+.pricing-head h2 { max-width: 640px; }
+.plans { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 40px; }
+.plan { display: flex; flex-direction: column; padding: 26px 22px 22px; border: 1px solid var(--line); border-radius: 16px; background: var(--tint); }
+.plan h3 { font-size: 17px; letter-spacing: -0.02em; }
+.plan-price { margin-top: 14px; display: flex; flex-direction: column; gap: 4px; min-height: 84px; }
+.plan-price b { font-size: 36px; font-weight: 500; letter-spacing: -0.04em; line-height: 1.05; }
+.plan-price span { font-size: 13.5px; color: var(--muted); }
+.plan-lines { list-style: none; margin: 18px 0 24px; padding: 18px 0 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 10px; }
+.plan-lines li { position: relative; padding-left: 20px; font-size: 14.5px; color: var(--ink-2); }
+.plan-lines li::before { content: ''; position: absolute; left: 1px; top: 0.5em; width: 9px; height: 5px; border-left: 1.6px solid var(--ok); border-bottom: 1.6px solid var(--ok); transform: rotate(-45deg); }
+.plan .btn { margin-top: auto; justify-content: center; }
+.plans-note { margin-top: 20px; font-size: 14px; color: var(--muted); }
+@media (max-width: 1240px) {
+	.nav-gh span { display: none; }
+}
+@media (max-width: 1120px) {
+	.nav-links { display: none; }
+}
+@media (max-width: 1000px) {
+	.pricing { padding: 48px 24px; }
+	.plans { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 28px; }
+	.plan-price { min-height: 0; }
+}
+@media (max-width: 620px) {
+	.plans { grid-template-columns: minmax(0, 1fr); }
+}

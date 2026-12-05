@@ -596,7 +596,7 @@ public struct Turn: Sendable, Hashable, Identifiable {
         }
     }
 
-    /// Input plus output tokens from Codex or opencode usage.
+    /// Input plus output tokens from Codex, opencode or Antigravity usage.
     private static func tokenCount(_ usage: JSONValue?) -> Int? {
         guard let usage else { return nil }
         let n = (usage["input"]?.double ?? 0) + (usage["output"]?.double ?? 0)

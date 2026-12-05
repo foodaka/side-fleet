@@ -40,7 +40,7 @@ struct MachinesScreen: View {
                 if sorted.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("No machines yet").font(SF.font(15, .medium))
-                        Text("Connect one with a coding agent set up: Claude Code, Codex or opencode. It needs no open ports, only a way to reach this control plane.")
+                        Text("Connect one with a coding agent set up: Claude Code, Codex, opencode or Antigravity. It needs no open ports, only a way to reach this control plane.")
                             .font(SF.font(13))
                             .foregroundStyle(SF.muted)
                             .padding(.bottom, 16)
@@ -267,10 +267,14 @@ private struct MachineCard: View {
                 AgentChip(name: "opencode", detail: none ? a.version : Format.plural(a.modelsTotal ?? 0, "model"), ok: !none, bad: none,
                           help: none ? "No provider set up: run `opencode auth login` on this machine (e.g. OpenRouter)" : "Version \(a.version)")
             }
+            if let a = c.agents?.antigravity {
+                AgentChip(name: "Antigravity", detail: a.version, ok: a.signedIn == true, bad: a.signedIn == false,
+                          help: a.signedIn == false ? "Not signed in: run `agy` on this machine once to sign in with Google" : a.signedIn == true ? "Signed in; \(Format.plural(a.models.count, "model"))" : "Version \(a.version)")
+            }
             if let a = c.agents?.ollama {
                 AgentChip(name: "Ollama", detail: Format.plural(a.models.count, "model"), ok: false, bad: false, help: "Version \(a.version)")
             }
-            if c.agents?.claude == nil, c.agents?.codex == nil, c.agents?.opencode == nil {
+            if c.agents?.claude == nil, c.agents?.codex == nil, c.agents?.opencode == nil, c.agents?.antigravity == nil {
                 Text("No coding agent found")
                     .font(SF.font(12))
                     .foregroundStyle(SF.muted)
@@ -310,7 +314,7 @@ private struct MachineCard: View {
         }
     }
 
-    private var severalAgents: Bool { [c.agents?.claude, c.agents?.codex, c.agents?.opencode].compactMap { $0 }.count > 1 }
+    private var severalAgents: Bool { [c.agents?.claude, c.agents?.codex, c.agents?.opencode, c.agents?.antigravity].compactMap { $0 }.count > 1 }
 
     @ViewBuilder private var footer: some View {
         HStack(spacing: 12) {
@@ -760,7 +764,7 @@ struct AddMachineSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Add a machine").font(SF.font(15, .semibold))
-            Text("Any Mac or Linux box with Claude Code, Codex or opencode set up. It connects out to this control plane; nothing connects in.")
+            Text("Any Mac or Linux box with Claude Code, Codex, opencode or Antigravity set up. It connects out to this control plane; nothing connects in.")
                 .font(SF.font(13))
                 .foregroundStyle(SF.muted)
                 .fixedSize(horizontal: false, vertical: true)

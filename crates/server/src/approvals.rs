@@ -562,6 +562,7 @@ fn kind_label(kind: &str) -> &'static str {
         "claude" => "Claude Code",
         "codex" => "Codex",
         "opencode" => "opencode",
+        "antigravity" => "Antigravity",
         _ => "Custom agent",
     }
 }

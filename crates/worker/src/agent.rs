@@ -99,17 +99,28 @@ impl AgentSpec {
             Agent::Claude => self.claude_args(),
             Agent::Codex => self.codex_args(),
             Agent::Opencode => self.opencode_args(),
+            Agent::Antigravity => self.antigravity_args(),
         }
     }
 
     /// The task as the agent gets it. Claude Code has no image or file flag: it
     /// is told where they are and opens them with its Read tool. Codex gets
-    /// images as flags and is told where the files are. Claude Code's `ultrathink`
-    /// and `ultracode` are keywords in the message, not flags.
+    /// images as flags and is told where the files are; Antigravity is told where
+    /// both are. Claude Code's `ultrathink` and `ultracode` are keywords in the
+    /// message, not flags.
     fn prompt(&self) -> String {
         let mut p = self.task.clone();
         match self.agent {
             Agent::Opencode => return p,
+            Agent::Antigravity => {
+                if !self.images.is_empty() {
+                    p.push_str(&Self::attached_note("an image", "images", "look at", "", &self.images));
+                }
+                if !self.files.is_empty() {
+                    p.push_str(&Self::attached_note("a file", "files", "read", "", &self.files));
+                }
+                return p;
+            }
             Agent::Codex => {
                 if !self.files.is_empty() {
                     p.push_str(&Self::attached_note("a file", "files", "read", "", &self.files));
@@ -257,6 +268,36 @@ impl AgentSpec {
         a
     }
 
+    /// `agy -p <task> --output-format stream-json ...`, Antigravity's headless mode: Google's
+    /// own CLI under the machine's Google sign-in. Permissions map onto its execution modes.
+    /// Its model ids carry the reasoning effort (`gemini-4-neon-high`), so there is no `--effort`.
+    fn antigravity_args(&self) -> Vec<String> {
+        let mut a: Vec<String> = vec!["-p".into(), self.prompt(), "--output-format".into(), "stream-json".into()];
+        if !self.model.is_empty() {
+            a.extend(["--model".into(), self.model.clone()]);
+        }
+        if let Some(sid) = &self.resume_session_id {
+            a.extend(["--conversation".into(), sid.clone()]);
+        }
+        match self.permission_mode.as_str() {
+            "bypassPermissions" => a.push("--dangerously-skip-permissions".into()),
+            "plan" => a.extend(["--mode".into(), "plan".into()]),
+            // Nothing relays Antigravity's questions yet, so "Ask me" works like "Read & edit
+            // files": edits go ahead, and what would need asking is declined.
+            "acceptEdits" | ASK_MODE => a.extend(["--mode".into(), "accept-edits".into()]),
+            // Antigravity's own default: `auto` where the machine has its sandbox.
+            _ => {}
+        }
+        // The images and files live outside the workspace; let Antigravity read them.
+        let mut dirs: Vec<&std::path::Path> = self.images.iter().chain(&self.files).filter_map(|p| p.parent()).collect();
+        dirs.sort();
+        dirs.dedup();
+        for d in dirs {
+            a.push(format!("--add-dir={}", d.to_string_lossy()));
+        }
+        a
+    }
+
     /// Environment for the agent process, on top of the worker's own.
     pub fn env(&self) -> Vec<(&'static str, String)> {
         match self.agent {
@@ -284,7 +325,7 @@ impl AgentSpec {
                 }
                 _ => vec![],
             },
-            Agent::Codex => vec![],
+            Agent::Codex | Agent::Antigravity => vec![],
         }
     }
 

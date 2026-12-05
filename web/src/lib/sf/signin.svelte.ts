@@ -10,7 +10,8 @@ import type { AgentId, SignedOut, SignInTarget, Worker } from './types';
 export const SIGN_IN_COMMAND: Record<AgentId, string> = {
 	claude: 'claude auth login',
 	codex: 'codex login',
-	opencode: 'opencode auth login'
+	opencode: 'opencode auth login',
+	antigravity: 'agy acp --login'
 };
 
 export const signedOutOf = (w: Worker): SignedOut[] => w.capabilities.signed_out ?? [];

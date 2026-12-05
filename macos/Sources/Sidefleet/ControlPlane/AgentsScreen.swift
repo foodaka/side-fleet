@@ -38,7 +38,7 @@ struct AgentsScreen: View {
                 }
                 if control.agents != nil && rows.isEmpty {
                     Divider()
-                    Text(all.isEmpty ? "No agents yet. Connect a machine with Claude Code, Codex or opencode, or register one."
+                    Text(all.isEmpty ? "No agents yet. Connect a machine with Claude Code, Codex, opencode or Antigravity, or register one."
                                      : "No agents match that filter.")
                         .font(SF.font(13)).foregroundStyle(SF.muted).frame(maxWidth: .infinity).padding(32)
                 }

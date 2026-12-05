@@ -166,6 +166,9 @@ enum Cmd {
         /// opencode executable.
         #[arg(long, env = "SIDEFLEET_OPENCODE_BIN", default_value = "opencode")]
         opencode_bin: String,
+        /// Antigravity CLI executable.
+        #[arg(long, env = "SIDEFLEET_ANTIGRAVITY_BIN", default_value = "agy")]
+        antigravity_bin: String,
         #[arg(long, env = "SIDEFLEET_PERMISSION_MODE")]
         permission_mode: Option<String>,
         /// Cap on agent turns per run (Claude Code only).
@@ -224,6 +227,8 @@ enum Cmd {
         codex_bin: String,
         #[arg(long, env = "SIDEFLEET_OPENCODE_BIN", default_value = "opencode")]
         opencode_bin: String,
+        #[arg(long, env = "SIDEFLEET_ANTIGRAVITY_BIN", default_value = "agy")]
+        antigravity_bin: String,
         #[arg(long)]
         skip_sign_in_check: bool,
         #[arg(long, default_value_t = 3)]
@@ -426,7 +431,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Connect { control, token, repos, name, permission_mode, no_service, parallel } => connect(control, token, repos, name, permission_mode, no_service, parallel).await,
-        Cmd::Run { control, token, repos, id, name, claude_bin, codex_bin, opencode_bin, permission_mode, max_turns, claude_args, poll_interval, skip_sign_in_check, scan_depth, parallel, approval_timeout } => {
+        Cmd::Run { control, token, repos, id, name, claude_bin, codex_bin, opencode_bin, antigravity_bin, permission_mode, max_turns, claude_args, poll_interval, skip_sign_in_check, scan_depth, parallel, approval_timeout } => {
             let control = control.context("no control plane address: run `sidefleet connect --control <url> --token <token>` first, or pass --control")?;
             let token = token.context("no worker token: run `sidefleet connect` first, or pass --token / SIDEFLEET_TOKEN")?;
             let id = id.unwrap_or_else(default_worker_id);
@@ -439,6 +444,7 @@ async fn main() -> Result<()> {
                 claude_bin,
                 codex_bin,
                 opencode_bin,
+                antigravity_bin,
                 permission_mode: permission_mode.unwrap_or_else(|| "acceptEdits".into()),
                 max_turns,
                 extra_args: claude_args,
@@ -466,11 +472,12 @@ async fn main() -> Result<()> {
         Cmd::ApprovalMcp { .. } | Cmd::PolicyHook { .. } => unreachable!("handled before logging starts"),
         Cmd::Status => status(),
         Cmd::Disconnect => disconnect(),
-        Cmd::Detect { repos, claude_bin, codex_bin, opencode_bin, skip_sign_in_check, scan_depth } => {
+        Cmd::Detect { repos, claude_bin, codex_bin, opencode_bin, antigravity_bin, skip_sign_in_check, scan_depth } => {
             let caps = sidefleet_worker::detect::detect_all(&sidefleet_worker::detect::DetectOptions {
                 claude_bin,
                 codex_bin,
                 opencode_bin,
+                antigravity_bin,
                 repos_root: expand_home(&repos),
                 check_sign_in: !skip_sign_in_check,
                 scan_depth,
@@ -535,7 +542,7 @@ async fn serve(opts: ServeOpts) -> Result<()> {
     std::env::set_var("SIDEFLEET_BUILD", version_string());
     // Tell the page which machine hosts the control plane (when it runs a worker too).
     // The built-in worker uses a static token, so a hosted control plane without one has none.
-    let builtin_worker = !no_worker && !worker_tokens.is_empty() && ["claude", "codex", "opencode"].iter().any(|b| which(b)) && repos.is_dir();
+    let builtin_worker = !no_worker && !worker_tokens.is_empty() && ["claude", "codex", "opencode", "agy"].iter().any(|b| which(b)) && repos.is_dir();
     if builtin_worker {
         std::env::set_var("SIDEFLEET_HOST_WORKER", default_worker_id());
     }
@@ -632,7 +639,7 @@ async fn serve(opts: ServeOpts) -> Result<()> {
     }
 
     // This machine is a worker too when it has any coding agent, so one box is one command.
-    let agents: Vec<&str> = [("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "opencode")]
+    let agents: Vec<&str> = [("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "opencode"), ("agy", "Antigravity")]
         .iter()
         .filter(|(bin, _)| which(bin))
         .map(|(_, name)| *name)
@@ -643,7 +650,7 @@ async fn serve(opts: ServeOpts) -> Result<()> {
     } else if worker_tokens.is_empty() {
         if !quiet { println!("  Built-in worker: off (no static worker token in hosted mode)."); }
     } else if agents.is_empty() {
-        if !quiet { println!("  Built-in worker: off, no coding agent found here (claude, codex or opencode). Connect machines that have one."); }
+        if !quiet { println!("  Built-in worker: off, no coding agent found here (claude, codex, opencode or agy). Connect machines that have one."); }
     } else if !repos.is_dir() {
         if !quiet { println!("  Built-in worker: off, {} does not exist. Pass --repos <folder with your git checkouts>.", repos.display()); }
     } else {
@@ -658,6 +665,7 @@ async fn serve(opts: ServeOpts) -> Result<()> {
             claude_bin: "claude".into(),
             codex_bin: "codex".into(),
             opencode_bin: "opencode".into(),
+            antigravity_bin: "agy".into(),
             permission_mode,
             max_turns: None,
             extra_args: vec![],
@@ -706,7 +714,7 @@ fn print_up_banner(state: &AppState, u: &UpOpts, bound: std::net::SocketAddr, re
     println!();
     println!("✓ Database ready ({})", u.db_note);
     println!("✓ Control plane on http://localhost:{port}");
-    let agents: Vec<&str> = [("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "opencode")].iter().filter(|(b, _)| which(b)).map(|(_, n)| *n).collect();
+    let agents: Vec<&str> = [("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "opencode"), ("agy", "Antigravity")].iter().filter(|(b, _)| which(b)).map(|(_, n)| *n).collect();
     if !no_worker && !worker_tokens.is_empty() && !agents.is_empty() && repos.is_dir() {
         println!("✓ This machine connected · {}", agents.join(", "));
         let found = sidefleet_worker::detect::scan_repos(repos, 3);
@@ -714,7 +722,7 @@ fn print_up_banner(state: &AppState, u: &UpOpts, bound: std::net::SocketAddr, re
         let recent = found.iter().filter(|r| r.last_commit_at.is_some_and(|t| t.timestamp() >= month)).count();
         println!("✓ Found {} git checkouts · {recent} with commits this month", found.len());
     } else if agents.is_empty() {
-        println!("  No coding agent here (claude, codex or opencode): connect a machine that has one.");
+        println!("  No coding agent here (claude, codex, opencode or agy): connect a machine that has one.");
     } else if !repos.is_dir() {
         println!("  {} doesn't exist: pass --repos <folder with your git checkouts>.", repos.display());
     }
@@ -813,6 +821,7 @@ async fn connect(control: String, token: Option<String>, repos: String, name: Op
         claude_bin: "claude".into(),
         codex_bin: "codex".into(),
         opencode_bin: "opencode".into(),
+        antigravity_bin: "agy".into(),
         repos_root: repos_root.clone(),
         check_sign_in: true,
         scan_depth: 3,
@@ -833,11 +842,16 @@ async fn connect(control: String, token: Option<String>, repos: String, name: Op
         Some(o) => println!("  opencode {}: {}", o.version, sidefleet_core::plural(o.models_total as u64, "model")),
         None => println!("  opencode: not found"),
     }
+    match &caps.agents.antigravity {
+        Some(a) if a.signed_in == Some(false) => println!("  Antigravity {}: NOT signed in. Run `agy` once to sign in with Google; Antigravity tasks will fail until then.", a.version),
+        Some(a) => println!("  Antigravity {}: {}", a.version, sidefleet_core::plural(a.models.len() as u64, "model")),
+        None => println!("  Antigravity (agy): not found"),
+    }
     if let Some(o) = &caps.agents.ollama {
         println!("  Ollama {} ({}; add it as an opencode provider to run tasks with them)", o.version, sidefleet_core::plural(o.models.len() as u64, "model"));
     }
     if caps.agents.runnable().is_empty() {
-        println!("  No coding agent found. Install Claude Code, Codex or opencode and sign in, then run connect again; until then this machine takes no tasks.");
+        println!("  No coding agent found. Install Claude Code, Codex, opencode or Antigravity (agy) and sign in, then run connect again; until then this machine takes no tasks.");
     }
     println!("  {} git checkouts under {}", caps.repos.len(), repos_root.display());
     if caps.repos.is_empty() {
@@ -1082,7 +1096,7 @@ fn nix_uid() -> u32 {
         .unwrap_or(501)
 }
 
-/// PATH for the service: the user's PATH at connect time, so `claude`, `codex` and `opencode` are found.
+/// PATH for the service: the user's PATH at connect time, so `claude`, `codex`, `opencode` and `agy` are found.
 fn service_path() -> String {
     let mut p = std::env::var("PATH").unwrap_or_default();
     for extra in ["/usr/local/bin", "/opt/homebrew/bin", &format!("{}/.local/bin", home().display()), &format!("{}/.cargo/bin", home().display())] {

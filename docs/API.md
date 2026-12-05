@@ -11,6 +11,7 @@
      see [Tool approvals](#tool-approvals-ask-me))
    - `codex`: `codex exec [resume] --json --skip-git-repo-check -c sandbox_mode=… [-m <m>] -- [<session>] <task>`
    - `opencode`: `opencode run --format json [--model <provider/model>] [--session <id>]`, task on stdin
+   - `antigravity`: `agy -p <task> --output-format stream-json [--model <m>] [--conversation <id>] [--mode accept-edits|plan | --dangerously-skip-permissions]`
 
    Each agent's output is mapped to the same events: `agent_init` (session id), `assistant_text`,
    `assistant_thinking`, `tool_use` (a Claude Code tool name such as `Bash` or `Edit`, plus a
@@ -66,7 +67,7 @@ and has a free slot (`--parallel`). On top of that:
   (which run where their session lives) are not balanced.
 - **Usage limits.** When an agent ends a run on the account's usage or rate limit (Claude Code's
   `You've hit your limit · resets 3pm` with its `rate_limit_event`, Codex's `usage limit`, a
-  provider's `Rate limit exceeded` in opencode), the worker reports `usage_limit` with the finish.
+  provider's `Rate limit exceeded` in opencode, Google's `RESOURCE_EXHAUSTED` in Antigravity), the worker reports `usage_limit` with the finish.
   The control plane leaves that machine alone for that agent until the reset time the agent
   reported, or for an hour when it gave none, and the Machines page shows "usage limit until
   HH:MM". An unpinned run is put back in the queue once (`queued`, with a `usage_limit` event and
@@ -159,7 +160,7 @@ go into a path.
 
 | Method | Path | |
 |---|---|---|
-| `POST` | `/v1/runs` `{task, agent?, model, effort?, repo, permission_mode?, isolation?, worker_id?, failover?, images?, files?, start_at?}` | `202 {id, status}`; agent is `claude` (default), `codex` or `opencode`; for `claude` the model is one of `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, for the others any model id the machine offers, or empty for its default; `effort` (reasoning) is for `claude` one of `low`, `medium`, `high`, `xhigh`, `max` (its `--effort`), `ultrathink` or `ultracode` (keywords added to the message; ultracode also runs at `xhigh`), for `codex` one of `minimal`, `low`, `medium`, `high`, `xhigh` (its `model_reasoning_effort`), absent for the agent's default, and not accepted for `opencode`; mode one of `acceptEdits`, `bypassPermissions`, `plan`, `ask` (Claude Code only; `400` with another agent), `default`, `dontAsk`; isolation `worktree` (default) or `checkout`; `worker_id` pins the run to that machine (any machine with the repo when omitted); `failover: true` moves the run to another machine if its machine drops, pushing checkpoints of its branch to `origin` (see step 4; default false; follow-ups inherit it); `images` is up to 8 `{media_type, data}` (base64 PNG, JPEG, GIF or WebP, 10 MB each) for the agent to look at; the run lists them as `images: [{id, media_type, bytes}]`; `files` is up to 8 `{name, media_type?, data}` (base64, any type such as markdown, text, code or PDF, 10 MB each) for the agent to read; the name keeps only its last path part, and the run lists them as `files: [{id, name, media_type, bytes}]`; `start_at` (RFC 3339) starts the task later: it stays `queued` and no machine claims it before then (at most 30 days ahead, `400` past that or in a room; a time already past means now), and the run lists it as `start_at` |
+| `POST` | `/v1/runs` `{task, agent?, model, effort?, repo, permission_mode?, isolation?, worker_id?, failover?, images?, files?, start_at?}` | `202 {id, status}`; agent is `claude` (default), `codex`, `opencode` or `antigravity`; for `claude` the model is one of `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, for the others any model id the machine offers, or empty for its default; `effort` (reasoning) is for `claude` one of `low`, `medium`, `high`, `xhigh`, `max` (its `--effort`), `ultrathink` or `ultracode` (keywords added to the message; ultracode also runs at `xhigh`), for `codex` one of `minimal`, `low`, `medium`, `high`, `xhigh` (its `model_reasoning_effort`), absent for the agent's default, and not accepted for `opencode`; mode one of `acceptEdits`, `bypassPermissions`, `plan`, `ask` (Claude Code only; `400` with another agent), `default`, `dontAsk`; isolation `worktree` (default) or `checkout`; `worker_id` pins the run to that machine (any machine with the repo when omitted); `failover: true` moves the run to another machine if its machine drops, pushing checkpoints of its branch to `origin` (see step 4; default false; follow-ups inherit it); `images` is up to 8 `{media_type, data}` (base64 PNG, JPEG, GIF or WebP, 10 MB each) for the agent to look at; the run lists them as `images: [{id, media_type, bytes}]`; `files` is up to 8 `{name, media_type?, data}` (base64, any type such as markdown, text, code or PDF, 10 MB each) for the agent to read; the name keeps only its last path part, and the run lists them as `files: [{id, name, media_type, bytes}]`; `start_at` (RFC 3339) starts the task later: it stays `queued` and no machine claims it before then (at most 30 days ahead, `400` past that or in a room; a time already past means now), and the run lists it as `start_at` |
 | `GET` | `/v1/runs?limit=50` | threads (root runs) with `thread_status`, `follow_ups`, `last_activity_at`; pinned threads first, then by `last_activity_at`. A queued thread that can't start now has `blocked`: every online machine that could run it has the agent suspended (`{reason: "agent_suspended", agent_id, agent, agent_name, machine, worker_id, by, why, at}`), or has all its task slots taken (`{reason: "busy", machine, worker_id, busy, slots, machines, holders: [{task_id, title, waiting_on_you}]}`, the tasks waiting for your approval first) |
 | `GET` | `/v1/runs/:id` | the run |
 | `GET` | `/v1/runs/:id/thread` | all runs in the thread, root first |
@@ -290,7 +291,7 @@ every mode except `off`, where nothing is checked.
 
 ### Agents
 
-An agent is something that runs work: a Claude Code, Codex or opencode install on a Sidefleet
+An agent is something that runs work: a Claude Code, Codex, opencode or Antigravity install on a Sidefleet
 machine, or a custom agent that registered itself. Sidefleet-run agents are **discovered**: one per
 org, machine and agent kind (`claude on build-02`), created when the machine registers or claims a
 run, with no owner until someone claims it. Others are **registered** with `POST /v1/agents` and
@@ -496,7 +497,7 @@ tool_name, tool_use_id, command, policy, guidance}` instead.
 
 If the control plane cannot be reached, or the answer is unreadable, an enforcing mode lets only
 reads (`fs.read`) and agent housekeeping (`agent.*`) go ahead: everything else is denied. In
-`watch` the call goes ahead. Codex and opencode have no
+`watch` the call goes ahead. Codex, opencode and Antigravity have no
 hook Sidefleet can use yet, so their tool calls are not checked; a suspension still stops their
 new tasks and running ones.
 
@@ -537,7 +538,7 @@ task failure:
 
 The machine's owner can sign it in from the page (on a machine nobody owns, an org owner). The
 worker runs the agent's own sign-in (`claude auth login`; `codex login --device-auth`) in a
-pseudo-terminal and relays it: the link it prints, a code to type on the sign-in page (Codex), and,
+pseudo-terminal (Antigravity's is `agy acp --login`) and relays it: the link it prints, a code to type on the sign-in page (Codex), and,
 when the CLI asks for one, the code the sign-in page shows, pasted on the page and typed in by the
 worker. Sidefleet never reads or writes the agent's credential files. The link and the code are
 kept in memory only, shown only to the person who started the sign-in, never logged, and dropped as

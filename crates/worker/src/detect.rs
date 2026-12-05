@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use sidefleet_core::{repo_identity, Agents, Capabilities, ClaudeAgent, CLAUDE_MODELS, CodexAgent, OllamaAgent, OpencodeAgent, RepoInfo, SystemStats};
+use sidefleet_core::{repo_identity, Agents, AntigravityAgent, Capabilities, ClaudeAgent, CLAUDE_MODELS, CodexAgent, OllamaAgent, OpencodeAgent, RepoInfo, SystemStats};
 use std::sync::Mutex;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -275,6 +275,49 @@ pub async fn detect_opencode(bin: &str) -> Option<OpencodeAgent> {
     Some(OpencodeAgent { version, models: all.into_iter().take(OPENCODE_MODELS_MAX).collect(), models_total })
 }
 
+/// Antigravity (`agy`): version, and the models the machine's Google sign-in offers
+/// (`agy models`), which also says whether it is signed in.
+pub async fn detect_antigravity(bin: &str) -> Option<AntigravityAgent> {
+    let mut cmd = agent_command(bin);
+    cmd.arg("--version");
+    let (ok, out, _) = run_with_timeout(cmd, Duration::from_secs(15)).await?;
+    if !ok {
+        return None;
+    }
+    let version = version_from(&out);
+    let mut cmd = agent_command(bin);
+    cmd.arg("models");
+    let (models, signed_in) = match run_with_timeout(cmd, Duration::from_secs(30)).await {
+        Some((ok, out, err)) => {
+            let models = if ok { antigravity_models(&out) } else { vec![] };
+            let signed_out = sidefleet_core::auth_failure(sidefleet_core::Agent::Antigravity, &format!("{out}\n{err}")).is_some();
+            let signed_in = if !models.is_empty() { Some(true) } else if signed_out { Some(false) } else { None };
+            (models, signed_in)
+        }
+        None => (vec![], None),
+    };
+    Some(AntigravityAgent { version, signed_in, models })
+}
+
+/// The model ids in `agy models`, one per line before its name:
+/// `gemini-4-neon-high   Gemini 4 Neon (High)`.
+pub fn antigravity_models(out: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let id = words.next()?;
+            let named = words.next().is_some();
+            // Ids are lower case and hyphenated (`gemini-pro-orchestrator`); prose isn't.
+            let ok = named
+                && id.len() <= 100
+                && id.contains('-')
+                && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || ".-_".contains(c));
+            ok.then(|| id.to_string())
+        })
+        .collect()
+}
+
 pub async fn detect_ollama() -> Option<OllamaAgent> {
     let mut cmd = Command::new("ollama");
     cmd.arg("--version");
@@ -477,16 +520,18 @@ pub struct DetectOptions {
     pub claude_bin: String,
     pub codex_bin: String,
     pub opencode_bin: String,
+    pub antigravity_bin: String,
     pub repos_root: PathBuf,
     pub check_sign_in: bool,
     pub scan_depth: usize,
 }
 
 pub async fn detect_all(opts: &DetectOptions) -> Capabilities {
-    let (claude, codex, opencode, ollama) = tokio::join!(
+    let (claude, codex, opencode, antigravity, ollama) = tokio::join!(
         detect_claude(&opts.claude_bin, opts.check_sign_in),
         detect_codex(&opts.codex_bin, opts.check_sign_in),
         detect_opencode(&opts.opencode_bin),
+        detect_antigravity(&opts.antigravity_bin),
         detect_ollama()
     );
     Capabilities {
@@ -496,7 +541,7 @@ pub async fn detect_all(opts: &DetectOptions) -> Capabilities {
         new_repos_root: Some(opts.repos_root.to_string_lossy().to_string()),
         signed_out: vec![],
         can_sign_in: true,
-        agents: Agents { claude, codex, opencode, ollama },
+        agents: Agents { claude, codex, opencode, antigravity, ollama },
         repos: scan_repos(&opts.repos_root, opts.scan_depth),
         hostname: gethostname::gethostname().to_string_lossy().to_string(),
         os: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
@@ -508,19 +553,21 @@ pub async fn detect_all(opts: &DetectOptions) -> Capabilities {
 
 /// Looks for the agents missing from `current`; the updated set when any turned up.
 pub async fn detect_missing(current: &Agents, opts: &DetectOptions) -> Option<Agents> {
-    let (claude, codex, opencode, ollama) = tokio::join!(
+    let (claude, codex, opencode, antigravity, ollama) = tokio::join!(
         async { if current.claude.is_none() { detect_claude(&opts.claude_bin, opts.check_sign_in).await } else { None } },
         async { if current.codex.is_none() { detect_codex(&opts.codex_bin, opts.check_sign_in).await } else { None } },
         async { if current.opencode.is_none() { detect_opencode(&opts.opencode_bin).await } else { None } },
+        async { if current.antigravity.is_none() { detect_antigravity(&opts.antigravity_bin).await } else { None } },
         async { if current.ollama.is_none() { detect_ollama().await } else { None } },
     );
-    if claude.is_none() && codex.is_none() && opencode.is_none() && ollama.is_none() {
+    if claude.is_none() && codex.is_none() && opencode.is_none() && antigravity.is_none() && ollama.is_none() {
         return None;
     }
     let mut agents = current.clone();
     agents.claude = agents.claude.or(claude);
     agents.codex = agents.codex.or(codex);
     agents.opencode = agents.opencode.or(opencode);
+    agents.antigravity = agents.antigravity.or(antigravity);
     agents.ollama = agents.ollama.or(ollama);
     Some(agents)
 }
@@ -596,11 +643,19 @@ mod tests {
     }
 
     #[test]
+    fn lists_antigravity_models() {
+        let out = "gemini-4-neon-xhigh       Gemini 4 Neon (XHigh)\ngemini-3.8-flash-high     Gemini 3.8 Flash (High)\n...\n\nAvailable models:\ngemini-pro-orchestrator-neon Orchestrator (Neon)\n";
+        assert_eq!(antigravity_models(out), vec!["gemini-4-neon-xhigh", "gemini-3.8-flash-high", "gemini-pro-orchestrator-neon"]);
+        assert!(antigravity_models("authentication required").is_empty());
+    }
+
+    #[test]
     fn parses_versions() {
         assert_eq!(version_from("2.1.302 (Claude Code)"), "2.1.302");
         assert_eq!(version_from("codex-cli 0.42.0"), "0.42.0");
         assert_eq!(version_from("ollama version is 0.5.7"), "0.5.7");
         assert_eq!(version_from("1.19.3"), "1.19.3");
+        assert_eq!(version_from("agy 1.5.20"), "1.5.20");
     }
 
     #[test]

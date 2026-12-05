@@ -28,7 +28,7 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// well inside the usual 60-120 s tool-call timeouts.
 const WAIT_SECS: u64 = 45;
 
-const INSTRUCTIONS: &str = "Sidefleet runs coding agents (Claude Code, Codex, opencode) on the user's own machines. \
+const INSTRUCTIONS: &str = "Sidefleet runs coding agents (Claude Code, Codex, opencode, Antigravity) on the user's own machines. \
 Use fleet_overview to see machines, repos and recent tasks. start_task gives an agent a task in a repo; tasks take minutes, \
 so tell the user it started and follow it with task_status (wait: true waits up to 45 s for it to finish). \
 reply continues a task's conversation. When a task waits for approval to run a command, ask the user, then approve or deny. \
@@ -83,7 +83,7 @@ fn tools() -> Vec<(Scope, Value)> {
                     "task": { "type": "string", "description": "What to do, in plain words, as you would tell a developer." },
                     "repo": { "type": "string", "description": "Which repo, e.g. side-fleet or foodaka/side-fleet. Optional when the fleet has only one." },
                     "machine": { "type": "string", "description": "Run on this machine (its name). Optional: the least busy machine with the repo." },
-                    "agent": { "type": "string", "enum": ["claude", "codex", "opencode"], "description": "Which coding agent (default claude)." },
+                    "agent": { "type": "string", "enum": ["claude", "codex", "opencode", "antigravity"], "description": "Which coding agent (default claude)." },
                     "model": { "type": "string", "description": "Model for that agent: for claude one of sonnet (default), opus, fable, haiku." },
                     "access": { "type": "string", "enum": ["edit", "ask", "read_only", "full"],
                         "description": "edit (default): reads and edits files, refuses shell commands. ask: edits files and asks for approval before commands (claude only). read_only: looks and answers, changes nothing. full: also runs commands without asking." },
@@ -394,6 +394,7 @@ fn agent_name(a: &str) -> &str {
         "claude" => "Claude Code",
         "codex" => "Codex",
         "opencode" => "opencode",
+        "antigravity" => "Antigravity",
         other => other,
     }
 }
@@ -466,7 +467,7 @@ fn machines_text(workers: &Value) -> String {
         } else {
             "offline".into()
         };
-        let agents: Vec<&str> = ["claude", "codex", "opencode"].into_iter().filter(|a| !c["agents"][*a].is_null()).map(agent_name).collect();
+        let agents: Vec<&str> = ["claude", "codex", "opencode", "antigravity"].into_iter().filter(|a| !c["agents"][*a].is_null()).map(agent_name).collect();
         let repos: Vec<String> = c["repos"]
             .as_array()
             .into_iter()

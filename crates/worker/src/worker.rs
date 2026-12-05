@@ -104,6 +104,8 @@ pub struct WorkerConfig {
     pub claude_bin: String,
     pub codex_bin: String,
     pub opencode_bin: String,
+    /// Antigravity's CLI, `agy`.
+    pub antigravity_bin: String,
     pub permission_mode: String,
     pub max_turns: Option<u32>,
     pub extra_args: Vec<String>,
@@ -128,12 +130,19 @@ pub struct WorkerConfig {
     pub approval_timeout: Duration,
 }
 
+impl WorkerConfig {
+    pub fn bins(&self) -> signin::Bins<'_> {
+        signin::Bins { claude: &self.claude_bin, codex: &self.codex_bin, opencode: &self.opencode_bin, antigravity: &self.antigravity_bin }
+    }
+}
+
 pub async fn run(cfg: WorkerConfig) -> Result<()> {
     let client = ControlClient::new(&cfg.control_url, &cfg.token, &cfg.worker_id)?;
     let detect_opts = DetectOptions {
         claude_bin: cfg.claude_bin.clone(),
         codex_bin: cfg.codex_bin.clone(),
         opencode_bin: cfg.opencode_bin.clone(),
+        antigravity_bin: cfg.antigravity_bin.clone(),
         repos_root: cfg.repos_root.clone(),
         check_sign_in: cfg.check_sign_in,
         scan_depth: cfg.scan_depth,
@@ -199,7 +208,12 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 // A signed-out agent: ask its CLI, cheaply, whether it is signed in again.
                 if sign_ins_checked.elapsed() >= signin::recheck_every() && !caps.lock().await.signed_out.is_empty() {
                     sign_ins_checked = Instant::now();
-                    let bins = (detect_opts.claude_bin.as_str(), detect_opts.codex_bin.as_str(), detect_opts.opencode_bin.as_str());
+                    let bins = signin::Bins {
+                        claude: &detect_opts.claude_bin,
+                        codex: &detect_opts.codex_bin,
+                        opencode: &detect_opts.opencode_bin,
+                        antigravity: &detect_opts.antigravity_bin,
+                    };
                     if signin::recheck(&caps, bins).await {
                         signed_in_again.notify_waiters();
                     }
@@ -494,8 +508,11 @@ fn log_caps(caps: &Capabilities) {
     if let Some(o) = &caps.agents.opencode {
         tracing::info!(version = %o.version, models = o.models_total, "opencode");
     }
+    if let Some(a) = &caps.agents.antigravity {
+        tracing::info!(version = %a.version, signed_in = ?a.signed_in, models = a.models.len(), "antigravity");
+    }
     if caps.agents.runnable().is_empty() {
-        tracing::warn!("no coding agent found (claude, codex or opencode); this machine will not take tasks");
+        tracing::warn!("no coding agent found (claude, codex, opencode or agy); this machine will not take tasks");
     }
     if let Some(o) = &caps.agents.ollama {
         tracing::info!(version = %o.version, models = o.models.len(), "ollama found");
@@ -948,11 +965,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         "ready to start the agent"
     );
 
-    let bin = match run.agent {
-        Agent::Claude => &cfg.claude_bin,
-        Agent::Codex => &cfg.codex_bin,
-        Agent::Opencode => &cfg.opencode_bin,
-    };
+    let bin = cfg.bins().of(run.agent);
     let permission_mode = run.permission_mode.clone().unwrap_or_else(|| cfg.permission_mode.clone());
     let stop_rx = stop_tx.subscribe();
 
@@ -1001,7 +1014,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
 
     let spec = AgentSpec {
         agent: run.agent,
-        bin: bin.clone(),
+        bin: bin.to_string(),
         // A fork's agent gets the earlier conversation ahead of the new message.
         task: match &run.context {
             Some(c) if !c.is_empty() && run.forked_from.is_some() && !fork_files_here => {
@@ -1147,7 +1160,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
 /// while every agent was signed out ends and tasks resume at once.
 fn start_sign_ins(client: &ControlClient, cfg: &WorkerConfig, caps: &Arc<Mutex<Capabilities>>, jobs: Vec<sidefleet_core::SignInJob>, signed_in: &Arc<tokio::sync::Notify>) {
     for job in jobs {
-        let bin = signin::bin_for(job.agent, &cfg.claude_bin, &cfg.codex_bin, &cfg.opencode_bin).to_string();
+        let bin = cfg.bins().of(job.agent).to_string();
         tracing::info!(agent = %job.agent, "signing in, as asked on the page");
         let (client, caps, signed_in) = (client.clone(), caps.clone(), signed_in.clone());
         tokio::spawn(async move {

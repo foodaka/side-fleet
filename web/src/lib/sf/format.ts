@@ -3,12 +3,13 @@ import type { AgentId, Worker } from './types';
 export const AGENTS: { id: AgentId; name: string; hint: string }[] = [
 	{ id: 'claude', name: 'Claude Code', hint: "Anthropic's agent, with the machine's Claude sign-in" },
 	{ id: 'codex', name: 'Codex', hint: "OpenAI's agent, with the machine's ChatGPT sign-in" },
-	{ id: 'opencode', name: 'opencode', hint: 'Open source; any model it is set up for (OpenRouter, local…)' }
+	{ id: 'opencode', name: 'opencode', hint: 'Open source; any model it is set up for (OpenRouter, local…)' },
+	{ id: 'antigravity', name: 'Antigravity', hint: "Google's agent, with the machine's Google AI plan (Gemini 4 Neon…)" }
 ];
 
 export const agentName = (id: string | null | undefined) => AGENTS.find((a) => a.id === id)?.name ?? 'Claude Code';
 
-/** Claude Code's model aliases, each the latest version the machine's Claude Code knows; Codex and opencode offer whatever each machine reports.
+/** Claude Code's model aliases, each the latest version the machine's Claude Code knows; the other agents offer whatever each machine reports.
  * Which version an alias runs comes from the machine: see {@link pickerModelName}. */
 export const MODELS = [
 	{ id: 'sonnet', name: 'Sonnet', hint: 'Balanced' },
@@ -39,7 +40,7 @@ export function modelName(id: string, agent?: string | null) {
 	return agent === 'opencode' && id.includes('/') ? id.slice(id.indexOf('/') + 1) : id;
 }
 
-/** Claude Code takes one of its aliases or a full id; Codex and opencode any id that can't pass as a flag (empty: the machine's default). */
+/** Claude Code takes one of its aliases or a full id; the other agents any id that can't pass as a flag (empty: the machine's default). */
 export const modelValid = (agent: AgentId, model: string) =>
 	agent === 'claude'
 		? MODELS.some((m) => m.id === model) || claudeId.test(model)
@@ -60,7 +61,7 @@ export const defaultModel = (agent: AgentId) => (agent === 'claude' ? 'sonnet' :
 /** `Claude Code · Sonnet 5.5`, `opencode · moonshotai/kimi-k2`. */
 export const agentModel = (agent: string | null | undefined, model: string) => `${agentName(agent)} · ${modelName(model, agent)}`;
 
-/** Reasoning efforts each agent takes ('' is the agent's own default); opencode has none. */
+/** Reasoning efforts each agent takes ('' is the agent's own default); opencode has none, and Antigravity's model ids carry it (`gemini-4-neon-high`). */
 export const EFFORTS: Record<AgentId, { id: string; name: string; hint?: string }[]> = {
 	claude: [
 		{ id: 'low', name: 'Low' },
@@ -78,7 +79,8 @@ export const EFFORTS: Record<AgentId, { id: string; name: string; hint?: string 
 		{ id: 'high', name: 'High' },
 		{ id: 'xhigh', name: 'Extra High' }
 	],
-	opencode: []
+	opencode: [],
+	antigravity: []
 };
 
 export const effortValid = (agent: AgentId, effort: string) => !effort || EFFORTS[agent].some((e) => e.id === effort);
@@ -94,7 +96,7 @@ export function machineModels(workers: Worker[], agent: AgentId): string[] {
 	const count = new Map<string, number>();
 	workers.forEach((w) => {
 		const a = w.capabilities.agents;
-		const list = agent === 'claude' ? Object.values(a.claude?.models ?? {}) : agent === 'codex' ? a.codex?.models : a.opencode?.models;
+		const list = agent === 'claude' ? Object.values(a.claude?.models ?? {}) : a[agent]?.models;
 		(list ?? []).forEach((m) => count.set(m, (count.get(m) ?? 0) + 1));
 	});
 	return [...count.keys()].sort((x, y) => count.get(y)! - count.get(x)! || 0);

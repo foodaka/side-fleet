@@ -383,6 +383,16 @@ final class StoreTests: XCTestCase {
         model.pick(agent: .opencode)
         XCTAssertEqual(model.machines.map(\.id), ["hetzner-vps"])
         XCTAssertEqual(model.unavailable(.opencode), nil)
+        // Antigravity is on the VPS too, with the models its Google sign-in offers.
+        model.pick(agent: .antigravity)
+        XCTAssertEqual(model.machines.map(\.id), ["hetzner-vps"])
+        XCTAssertEqual(model.models.first, "gemini-4-neon-high")
+        XCTAssertEqual(model.model, "", "the machine's default until one is picked")
+        XCTAssertNil(model.warning)
+        model.pick(model: "gemini-4-neon-high")
+        XCTAssertTrue(model.modelOK)
+        XCTAssertEqual(model.body["agent"]?.string, "antigravity")
+        XCTAssertEqual(model.body["model"]?.string, "gemini-4-neon-high")
         model.pick(model: "bad model")
         XCTAssertFalse(model.modelOK)
     }

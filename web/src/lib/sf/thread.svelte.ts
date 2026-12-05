@@ -638,7 +638,7 @@ function contextOf(c: Record<string, any> | null | undefined): Context | null {
 	return { used, limit: Number.isFinite(limit) && limit > 0 ? limit : null };
 }
 
-/** Input plus output tokens from Codex or opencode usage. */
+/** Input plus output tokens from Codex, opencode or Antigravity usage. */
 function tokenCount(u: Record<string, any> | null | undefined): number | null {
 	if (!u) return null;
 	const n = (Number(u.input) || 0) + (Number(u.output) || 0);

@@ -47,11 +47,12 @@ public enum Format {
         AgentInfo(id: .claude, name: "Claude Code", hint: "Anthropic's agent, with the machine's Claude sign-in"),
         AgentInfo(id: .codex, name: "Codex", hint: "OpenAI's agent, with the machine's ChatGPT sign-in"),
         AgentInfo(id: .opencode, name: "opencode", hint: "Open source; any model it is set up for (OpenRouter, local…)"),
+        AgentInfo(id: .antigravity, name: "Antigravity", hint: "Google's agent, with the machine's Google AI plan (Gemini 4 Neon…)"),
     ]
 
     public static func agentName(_ id: AgentID?) -> String { agents.first { $0.id == id }?.name ?? "Claude Code" }
 
-    /// Claude Code's model aliases; Codex and opencode offer whatever each machine reports.
+    /// Claude Code's model aliases; the other agents offer whatever each machine reports.
     /// Which version an alias runs comes from the machine: see `pickerModelName`.
     public static let models: [ModelInfo] = [
         ModelInfo(id: "sonnet", name: "Sonnet", hint: "Balanced"),
@@ -117,7 +118,7 @@ public enum Format {
         }
     }
 
-    /// Claude Code takes one of its aliases or a full id; Codex and opencode any id that can't pass as a flag.
+    /// Claude Code takes one of its aliases or a full id; the other agents any id that can't pass as a flag.
     public static func modelValid(agent: AgentID, model: String) -> Bool {
         if agent == .claude {
             if models.contains(where: { $0.id == model }) { return true }
@@ -154,7 +155,8 @@ public enum Format {
                 EffortInfo(id: "high", name: "High", hint: nil),
                 EffortInfo(id: "xhigh", name: "Extra High", hint: nil),
             ]
-        case .opencode:
+        // Antigravity's model ids carry the effort: `gemini-4-neon-high`.
+        case .opencode, .antigravity:
             []
         }
     }

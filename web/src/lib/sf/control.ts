@@ -3,7 +3,7 @@
 
 import { api, authHeaders, ApiError, Unauthorized } from './api';
 
-export type AgentKind = 'claude' | 'codex' | 'opencode' | 'custom';
+export type AgentKind = 'claude' | 'codex' | 'opencode' | 'antigravity' | 'custom';
 export type AgentStatus = 'running' | 'waiting' | 'idle' | 'suspended';
 export type Risk = 'low' | 'medium' | 'high' | 'unknown';
 export type Decision = 'allow' | 'require_approval' | 'deny';
@@ -261,7 +261,7 @@ export const APPROVAL_STATUS: Record<ControlApproval['status'], { label: string;
 	cancelled: { label: 'Cancelled', tone: 'off' }
 };
 
-export const KIND: Record<AgentKind, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'opencode', custom: 'Custom (API)' };
+export const KIND: Record<AgentKind, string> = { claude: 'Claude Code', codex: 'Codex', opencode: 'opencode', antigravity: 'Antigravity', custom: 'Custom (API)' };
 export const kindName = (k: string) => KIND[k as AgentKind] ?? k;
 
 export const SCOPE: Record<PolicyScope, string> = { org: 'Organisation', team: 'Team', agent: 'Agent', repo: 'Repo' };

@@ -3,7 +3,7 @@
 //! and maps its stdout to the same run events (see [`AgentStream`]).
 
 use crate::stream::{usage_limit_in, ClaudeStream, MappedLine};
-use crate::{stream_codex, stream_opencode, NewEvent, UsageLimit};
+use crate::{stream_antigravity, stream_codex, stream_opencode, NewEvent, UsageLimit};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,9 +19,12 @@ pub enum Agent {
     /// opencode (`opencode run`): open source, any provider it is configured for
     /// (OpenRouter, Ollama, Anthropic, OpenAI, ...).
     Opencode,
+    /// Google's Antigravity CLI (`agy -p`), using the machine's Google sign-in: a Google AI
+    /// Pro or Ultra plan (Gemini 4 Neon and the rest), a Gemini API key or Gemini Enterprise.
+    Antigravity,
 }
 
-pub const AGENTS: &[Agent] = &[Agent::Claude, Agent::Codex, Agent::Opencode];
+pub const AGENTS: &[Agent] = &[Agent::Claude, Agent::Codex, Agent::Opencode, Agent::Antigravity];
 
 /// Claude Code's model aliases: each runs the latest version of that model the
 /// machine's Claude Code knows, so a new version needs no Sidefleet change.
@@ -63,6 +66,10 @@ const AUTH_FAILURES: &[(Agent, &str)] = &[
     (Agent::Opencode, "invalid api key"),
     (Agent::Opencode, "401 unauthorized"),
     (Agent::Opencode, "no credentials"),
+    (Agent::Antigravity, "authentication required"),
+    // `agy models` signed out (1.5.25): "Please sign in to view available models."
+    (Agent::Antigravity, "please sign in to"),
+    (Agent::Antigravity, "gemini_api_key is not set"),
 ];
 
 /// The line of `text` that says `agent`'s sign-in has expired, if one does.
@@ -81,6 +88,7 @@ impl Agent {
             Agent::Claude => "claude auth login",
             Agent::Codex => "codex login",
             Agent::Opencode => "opencode auth login",
+            Agent::Antigravity => "agy acp --login",
         }
     }
 
@@ -89,6 +97,7 @@ impl Agent {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
             Agent::Opencode => "opencode",
+            Agent::Antigravity => "antigravity",
         }
     }
 
@@ -101,24 +110,28 @@ impl Agent {
             Agent::Claude => "Claude Code",
             Agent::Codex => "Codex",
             Agent::Opencode => "opencode",
+            Agent::Antigravity => "Antigravity",
         }
     }
 
     /// Executable looked up on PATH when none is configured.
     pub fn default_bin(&self) -> &'static str {
-        self.as_str()
+        match self {
+            Agent::Antigravity => "agy",
+            other => other.as_str(),
+        }
     }
 
     /// Check a model id for this agent. Claude Code takes one of [`CLAUDE_MODELS`]
     /// or a full `claude-…` id;
-    /// Codex and opencode take whatever the machine offers (`gpt-6-luna`,
-    /// `openrouter/moonshotai/kimi-k2`), or empty for the machine's default.
+    /// Codex, opencode and Antigravity take whatever the machine offers (`gpt-6-luna`,
+    /// `openrouter/moonshotai/kimi-k2`, `gemini-4-neon-high`), or empty for the machine's default.
     pub fn check_model(&self, model: &str) -> Result<(), String> {
         match self {
             Agent::Claude if CLAUDE_MODELS.contains(&model) || is_claude_model_id(model) => Ok(()),
             Agent::Claude => Err(format!("model must be one of {} or a full claude-… id", CLAUDE_MODELS.join(", "))),
-            Agent::Codex | Agent::Opencode if model.is_empty() => Ok(()),
-            Agent::Codex | Agent::Opencode => {
+            Agent::Codex | Agent::Opencode | Agent::Antigravity if model.is_empty() => Ok(()),
+            Agent::Codex | Agent::Opencode | Agent::Antigravity => {
                 let ok = model.len() <= 200
                     && !model.starts_with('-')
                     && model.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@+-".contains(c));
@@ -133,12 +146,13 @@ impl Agent {
 }
 
 impl Agent {
-    /// Reasoning efforts this agent takes; empty when it has no such setting (opencode).
+    /// Reasoning efforts this agent takes; empty when it has no such setting (opencode, and
+    /// Antigravity, whose model ids carry the effort: `gemini-4-neon-high`).
     pub fn efforts(&self) -> &'static [&'static str] {
         match self {
             Agent::Claude => CLAUDE_EFFORTS,
             Agent::Codex => CODEX_EFFORTS,
-            Agent::Opencode => &[],
+            Agent::Opencode | Agent::Antigravity => &[],
         }
     }
 
@@ -176,6 +190,7 @@ enum Inner {
     Claude(ClaudeStream),
     Codex(stream_codex::CodexStream),
     Opencode(stream_opencode::OpencodeStream),
+    Antigravity(stream_antigravity::AntigravityStream),
 }
 
 impl AgentStream {
@@ -186,6 +201,7 @@ impl AgentStream {
             Agent::Claude => Inner::Claude(ClaudeStream::default()),
             Agent::Codex => Inner::Codex(stream_codex::CodexStream::new(model, cwd)),
             Agent::Opencode => Inner::Opencode(stream_opencode::OpencodeStream::new(model, cwd)),
+            Agent::Antigravity => Inner::Antigravity(stream_antigravity::AntigravityStream::new(model, cwd)),
         };
         AgentStream { inner, rejected: None }
     }
@@ -198,6 +214,7 @@ impl AgentStream {
             Inner::Claude(s) => s.map_line(line),
             Inner::Codex(s) => s.map_line(line),
             Inner::Opencode(s) => s.map_line(line),
+            Inner::Antigravity(s) => s.map_line(line),
         };
         if let MappedLine::Events(evs) = &mut mapped {
             evs.iter_mut().for_each(|e| self.mark_usage_limit(e));
@@ -206,11 +223,12 @@ impl AgentStream {
     }
 
     /// Called when stdout closes. Agents that do not print a final result line
-    /// (opencode) get one synthesised from what they said.
+    /// (opencode, and Antigravity when it crashes) get one synthesised from what they said.
     pub fn finish(&mut self, exit_ok: bool) -> Vec<NewEvent> {
         let mut evs = match &mut self.inner {
             Inner::Claude(_) | Inner::Codex(_) => vec![],
             Inner::Opencode(s) => s.finish(exit_ok),
+            Inner::Antigravity(s) => s.finish(exit_ok),
         };
         evs.iter_mut().for_each(|e| self.mark_usage_limit(e));
         evs
@@ -272,6 +290,10 @@ mod tests {
         assert_eq!(Agent::parse("Claude"), None);
         assert_eq!(serde_json::to_string(&Agent::Opencode).unwrap(), "\"opencode\"");
         assert_eq!(Agent::Claude.display_name(), "Claude Code");
+        assert_eq!(Agent::parse("antigravity"), Some(Agent::Antigravity));
+        assert_eq!(serde_json::to_string(&Agent::Antigravity).unwrap(), "\"antigravity\"");
+        assert_eq!(Agent::Antigravity.default_bin(), "agy");
+        assert_eq!(Agent::Codex.default_bin(), "codex");
     }
 
     #[test]
@@ -291,6 +313,9 @@ mod tests {
         assert!(Agent::Opencode.check_model("--dangerously-skip").is_err(), "must not look like a flag");
         assert!(Agent::Codex.check_model("gpt 6; rm -rf").is_err());
         assert!(Agent::Codex.check_model(&"x".repeat(201)).is_err());
+        assert!(Agent::Antigravity.check_model("").is_ok());
+        assert!(Agent::Antigravity.check_model("gemini-4-neon-high").is_ok());
+        assert!(Agent::Antigravity.check_model("-p").is_err());
     }
 
     #[test]
@@ -301,6 +326,7 @@ mod tests {
         assert!(Agent::Codex.check_effort("minimal").is_ok());
         assert!(Agent::Codex.check_effort("ultracode").is_err());
         assert!(Agent::Opencode.check_effort("high").is_err());
+        assert!(Agent::Antigravity.check_effort("high").is_err(), "the model id carries it");
     }
 
     fn results(agent: Agent, lines: &str, exit_ok: bool) -> Vec<Value> {
@@ -333,6 +359,9 @@ mod tests {
         let opencode = r#"{"type":"error","timestamp":1,"sessionID":"ses_1","error":{"name":"APIError","data":{"message":"Rate limit exceeded"}}}"#;
         let r = results(Agent::Opencode, opencode, false);
         assert!(result_usage_limit(&r[0]).is_some());
+        let antigravity = r#"{"event":"result","result":{"conversation_id":"c1","status":"ERROR","error":"model request failed: RESOURCE_EXHAUSTED: quota exhausted for gemini-4-neon"}}"#;
+        let r = results(Agent::Antigravity, antigravity, false);
+        assert!(result_usage_limit(&r[0]).is_some());
         // A successful answer that talks about rate limits is not a limit.
         let ok = r#"{"type":"result","subtype":"success","is_error":false,"result":"Added a check for rate limit exceeded errors."}"#;
         assert_eq!(result_usage_limit(&results(Agent::Claude, ok, true)[0]), None);
@@ -361,6 +390,8 @@ mod auth_tests {
         assert!(auth_failure(Agent::Claude, "API Error: 401 {\"type\":\"authentication_error\"}").is_some());
         assert!(auth_failure(Agent::Codex, "Error: Not logged in. Run codex login.").is_some());
         assert!(auth_failure(Agent::Codex, "Your access token could not be refreshed").is_some());
+        assert!(auth_failure(Agent::Antigravity, "Error: Authentication required (code -32000)").is_some());
+        assert!(auth_failure(Agent::Antigravity, "Error: Please sign in to view available models. Launch the CLI without arguments to sign in.").is_some());
         // Other failures are just failures.
         assert!(auth_failure(Agent::Claude, "error: tests failed").is_none());
         assert!(auth_failure(Agent::Claude, "Error: Not logged in to GitHub").is_some(), "kept simple: says not logged in");

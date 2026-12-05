@@ -434,7 +434,7 @@ final class SVGPathTests: XCTestCase {
 
     /// The real icons parse to the end and stay on their artboards.
     func testBrandIconsAreComplete() {
-        for (name, d) in [("claude", BrandPaths.claude), ("codex", BrandPaths.codex), ("opencode", BrandPaths.opencode)] {
+        for (name, d, artboard) in [("claude", BrandPaths.claude, 24.0), ("codex", BrandPaths.codex, 24), ("opencode", BrandPaths.opencode, 24), ("antigravity", BrandPaths.antigravity, 16)] {
             let p = SVGPath.parse(d)
             XCTAssertGreaterThan(p.count, 3, name)
             var maxV = 0.0, minV = 0.0
@@ -450,7 +450,7 @@ final class SVGPathTests: XCTestCase {
                     break
                 }
             }
-            XCTAssertLessThanOrEqual(maxV, 24.5, name)
+            XCTAssertLessThanOrEqual(maxV, artboard + 0.5, name)
             XCTAssertGreaterThanOrEqual(minV, -0.5, name)
             XCTAssertEqual(p.last, .close, "\(name) reached its end")
         }

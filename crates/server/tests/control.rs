@@ -995,3 +995,27 @@ async fn a_task_waiting_for_a_full_machine_says_which_task_holds_the_slot() {
     assert!(started["blocked"].is_null(), "{started}");
     env.teardown().await;
 }
+
+#[tokio::test]
+async fn antigravity_machines_take_antigravity_tasks_and_list_their_agent() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env);
+    let caps = json!({"agents": {"antigravity": {"version": "1.5.20", "signed_in": true, "models": ["gemini-4-neon-high", "gemini-4-neon-low"]}}, "repos": [{"name": "acme/api", "path": "/tmp/acme-api"}]});
+    let (s, _) = api.worker(Method::POST, "/v1/worker/register", Some(json!({"id": "neon-01", "display_name": "neon-01", "capabilities": caps, "active_runs": []}))).await;
+    assert_eq!(s, StatusCode::OK);
+
+    let agent = api.agent_named("Antigravity on neon-01").await;
+    assert_eq!(agent["kind"], "antigravity");
+    assert_eq!(agent["provider"], "Google");
+    assert_eq!(agent["source"], "discovered");
+
+    let run = api.ok(Method::POST, "/v1/runs", Some(json!({"task": "Fix the flaky test", "agent": "antigravity", "model": "gemini-4-neon-high", "repo": "acme/api"}))).await;
+    // A claim for other agents doesn't get it; one for Antigravity does.
+    let (s, _) = api.worker(Method::POST, "/v1/worker/claim", Some(json!({"worker_id": "neon-01", "repos": ["acme/api"], "busy_repos": [], "agents": ["claude"]}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, claimed) = api.worker(Method::POST, "/v1/worker/claim", Some(json!({"worker_id": "neon-01", "repos": ["acme/api"], "busy_repos": [], "agents": ["antigravity"]}))).await;
+    assert_eq!(s, StatusCode::OK, "{claimed}");
+    assert_eq!(claimed["id"], run["id"]);
+    assert_eq!(claimed["agent"], "antigravity");
+    assert_eq!(claimed["model"], "gemini-4-neon-high");
+}

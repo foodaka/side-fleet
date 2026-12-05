@@ -35,7 +35,7 @@ public enum RunStatus: Sendable, Hashable, Decodable {
 }
 
 public enum AgentID: String, Sendable, Hashable, Decodable, CaseIterable, Identifiable {
-    case claude, codex, opencode
+    case claude, codex, opencode, antigravity
     public var id: String { rawValue }
 
     /// Anything unknown reads as Claude Code, as the page does.
@@ -501,7 +501,7 @@ public struct AgentCapability: Sendable, Hashable, Decodable {
     public var version: String
     public var signedIn: Bool?
     public var signInError: String?
-    /// Codex and opencode: the models the machine offers.
+    /// Codex, opencode and Antigravity: the models the machine offers.
     public var models: [String]
     /// Claude Code: what each alias runs here, `fable` to `claude-fable-5-2`. Empty from older
     /// workers, and when Claude Code wouldn't say.
@@ -513,7 +513,7 @@ public struct AgentCapability: Sendable, Hashable, Decodable {
         version = f.str("version")
         signedIn = f.opt("signed_in")
         signInError = f.opt("sign_in_error")
-        // One key, two shapes: a list for Codex and opencode, a map for Claude Code.
+        // One key, two shapes: a list for Codex, opencode and Antigravity, a map for Claude Code.
         models = f.opt("models") ?? []
         aliases = f.opt("models") ?? [:]
         modelsTotal = f.opt("models_total", Double.self).map { Int($0) }
@@ -524,6 +524,8 @@ public struct AgentCapabilities: Sendable, Hashable, Decodable {
     public var claude: AgentCapability?
     public var codex: AgentCapability?
     public var opencode: AgentCapability?
+    /// Google's Antigravity CLI (`agy`); its model ids carry the effort (`gemini-4-neon-high`).
+    public var antigravity: AgentCapability?
     public var ollama: AgentCapability?
 
     public init(from decoder: Decoder) throws {
@@ -531,6 +533,7 @@ public struct AgentCapabilities: Sendable, Hashable, Decodable {
         claude = f.opt("claude")
         codex = f.opt("codex")
         opencode = f.opt("opencode")
+        antigravity = f.opt("antigravity")
         ollama = f.opt("ollama")
     }
 
@@ -539,6 +542,7 @@ public struct AgentCapabilities: Sendable, Hashable, Decodable {
         case .claude: claude
         case .codex: codex
         case .opencode: opencode
+        case .antigravity: antigravity
         }
     }
 }

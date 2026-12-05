@@ -28,6 +28,20 @@ final class ModelVersionTests: XCTestCase {
         XCTAssertEqual(w.capabilities.agents?.opencode?.models, ["a/b", "c/d"])
     }
 
+    func testAntigravityListsItsModelsAndSignIn() throws {
+        let a = try worker("a", agents: ["antigravity": ["version": "1.5.20", "signed_in": true, "models": ["gemini-4-neon-high", "gemini-4-neon-low"]]])
+        let b = try worker("b", agents: ["antigravity": ["version": "1.5.20", "signed_in": false, "models": []]])
+        XCTAssertEqual(a.capabilities.agents?[.antigravity]?.models, ["gemini-4-neon-high", "gemini-4-neon-low"])
+        XCTAssertEqual(b.capabilities.agents?.antigravity?.signedIn, false)
+        XCTAssertEqual(Format.machineModels([a, b], agent: .antigravity), ["gemini-4-neon-high", "gemini-4-neon-low"])
+        XCTAssertTrue(Format.efforts(.antigravity).isEmpty, "its model ids carry the effort")
+        XCTAssertEqual(Format.agentName(.antigravity), "Antigravity")
+        XCTAssertEqual(Format.limitedAgentName("antigravity"), "Antigravity")
+        XCTAssertTrue(Format.modelValid(agent: .antigravity, model: "gemini-4-neon-high"))
+        XCTAssertTrue(Format.modelValid(agent: .antigravity, model: ""), "the machine's default")
+        XCTAssertEqual(Format.modelName("gemini-4-neon-high", agent: .antigravity), "gemini-4-neon-high")
+    }
+
     func testAnOlderWorkerSaysNothing() throws {
         let w = try worker("a", agents: ["claude": ["version": "2", "signed_in": true]])
         XCTAssertEqual(w.capabilities.agents?.claude?.aliases, [:])

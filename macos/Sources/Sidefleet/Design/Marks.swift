@@ -27,6 +27,7 @@ private let agentCommands: [AgentID: [PathCommand]] = [
     .claude: SVGPath.parse(BrandPaths.claude),
     .codex: SVGPath.parse(BrandPaths.codex),
     .opencode: SVGPath.parse(BrandPaths.opencode),
+    .antigravity: SVGPath.parse(BrandPaths.antigravity),
 ]
 
 /// The page on the left, fibres fanning out to two machines: a fleet.
@@ -90,12 +91,13 @@ struct AgentIcon: View {
         .accessibilityHidden(true)
     }
 
-    private var shape: AgentShape { AgentShape(commands: agentCommands[agent] ?? []) }
+    private var shape: AgentShape { AgentShape(commands: agentCommands[agent] ?? [], artboard: agent == .antigravity ? 16 : 24) }
 }
 
 private struct AgentShape: Shape {
     var commands: [PathCommand]
-    func path(in rect: CGRect) -> Path { Path(commands: commands, artboard: 24, size: rect.size) }
+    var artboard: CGFloat = 24
+    func path(in rect: CGRect) -> Path { Path(commands: commands, artboard: artboard, size: rect.size) }
 }
 
 /// A pull request's state as GitHub draws it: open, merged or closed.

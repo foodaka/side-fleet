@@ -21,6 +21,8 @@ const MAX_FILE_PATCH: usize = 96 * 1024;
 const MAX_PATCH: usize = 384 * 1024;
 /// More files than this are listed by name only.
 const MAX_FILES: usize = 300;
+/// Files the page can show formatted as well as line by line.
+const MARKDOWN: [&str; 4] = [".md", ".markdown", ".mdown", ".mkd"];
 
 /// The tree id of the working tree as it is now.
 pub async fn snapshot(cwd: &Path) -> Result<String> {
@@ -185,7 +187,36 @@ async fn diff(cwd: &Path, from: &str, to: &str) -> Result<Value> {
         &[],
     )
     .await?;
-    Ok(summarize(&patch))
+    let mut set = summarize(&patch);
+    add_markdown_text(cwd, to, &mut set).await;
+    Ok(set)
+}
+
+/// A changed markdown file also carries its whole new text, so the page can show
+/// the document formatted rather than only the lines around each change. An added
+/// file doesn't need it: its patch is already the whole file. The text comes out of
+/// the same budget as the patches and is redacted the same way.
+async fn add_markdown_text(cwd: &Path, tree: &str, set: &mut Value) {
+    let Some(files) = set["files"].as_array_mut() else { return };
+    let used: usize = files.iter().filter_map(|f| f["patch"].as_str()).map(str::len).sum();
+    let mut budget = MAX_PATCH.saturating_sub(used);
+    for f in files.iter_mut() {
+        let Some(path) = f["path"].as_str().filter(|p| is_markdown(p)) else { continue };
+        if f["patch"].is_null() || !matches!(f["status"].as_str(), Some("modified" | "renamed")) {
+            continue;
+        }
+        let Ok(text) = git(cwd, &["cat-file", "blob", &format!("{tree}:{path}")], &[]).await else { continue };
+        if text.len() > MAX_FILE_PATCH || text.len() > budget {
+            continue;
+        }
+        budget -= text.len();
+        f["text"] = Value::String(redact(&text));
+    }
+}
+
+fn is_markdown(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    MARKDOWN.iter().any(|ext| lower.ends_with(ext))
 }
 
 /// Split a unified diff into files with their stats, keeping each patch while
@@ -354,8 +385,9 @@ async fn git(cwd: &Path, args: &[&str], env: &[(&str, String)]) -> Result<String
         anyhow::bail!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
     }
     let s = String::from_utf8_lossy(&out.stdout);
-    // `diff` output is kept as is; everything else is a single trimmed value.
-    Ok(if args.contains(&"diff") { s.into_owned() } else { s.trim().to_string() })
+    // `diff` output and file contents are kept as is; everything else is a single trimmed value.
+    let raw = args.contains(&"diff") || args.first() == Some(&"cat-file");
+    Ok(if raw { s.into_owned() } else { s.trim().to_string() })
 }
 
 #[cfg(test)]
@@ -481,6 +513,42 @@ index 7777777..8888888 100644
         let status = std::process::Command::new("git").arg("-C").arg(d).args(["status", "--porcelain"]).output().unwrap();
         let status = String::from_utf8_lossy(&status.stdout);
         assert!(status.contains(" M a.txt") && status.contains("?? c.txt"), "real index untouched: {status}");
+    }
+
+    #[tokio::test]
+    async fn changed_markdown_carries_its_whole_new_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        sh(d, &["init", "-q", "-b", "main"]);
+        let spec: String = (1..=40).map(|i| format!("Line {i}.\n\n")).collect();
+        std::fs::write(d.join("SPEC.md"), format!("\n# Spec\n\n{spec}")).unwrap();
+        std::fs::write(d.join("a.txt"), "one\n").unwrap();
+        sh(d, &["add", "."]);
+        sh(d, &["commit", "-q", "-m", "init"]);
+        let before = point(d).await.unwrap();
+
+        let changed = format!("\n# Spec\n\n{}", spec.replace("Line 20.", "Line twenty, token ghp_abcdefghijklmnopqrstuvwxyz123456."));
+        std::fs::write(d.join("SPEC.md"), &changed).unwrap();
+        std::fs::write(d.join("NEW.md"), "# New\n").unwrap();
+        std::fs::write(d.join("a.txt"), "two\n").unwrap();
+        let after = snapshot(d).await.unwrap();
+        let ev = diff_event(d, None, &before, &after).await.unwrap();
+        let f = ev["turn"]["files"].as_array().unwrap();
+        let by = |p: &str| f.iter().find(|x| x["path"] == p).unwrap();
+
+        let text = by("SPEC.md")["text"].as_str().unwrap();
+        assert!(text.starts_with("\n# Spec\n"), "kept as is, leading blank line and all");
+        assert!(text.ends_with("Line 40.\n\n"));
+        assert_eq!(text.lines().count(), changed.lines().count(), "same lines as the file, so the patch's numbers fit");
+        assert!(text.contains("Line twenty") && !text.contains("ghp_abc"), "redacted like the patch");
+        assert!(by("NEW.md")["text"].is_null(), "an added file's patch is already the whole text");
+        assert!(by("a.txt")["text"].is_null(), "only markdown");
+    }
+
+    #[test]
+    fn markdown_is_told_by_its_extension() {
+        assert!(is_markdown("docs/SPEC.md") && is_markdown("README.MARKDOWN") && is_markdown("a.mkd"));
+        assert!(!is_markdown("md") && !is_markdown("notes.mdx") && !is_markdown("a.txt"));
     }
 
     fn files(set: &Value) -> Vec<&str> {

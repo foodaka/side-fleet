@@ -10,6 +10,8 @@ export interface DiffFile {
 	/** Hunks only (from the first `@@`); null when the worker left it out. */
 	patch: string | null;
 	omitted: 'binary' | 'generated' | 'large' | 'budget' | null;
+	/** An edited markdown file's whole new text, so it can be shown formatted. */
+	text?: string | null;
 }
 
 export interface DiffSet {

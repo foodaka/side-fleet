@@ -222,7 +222,13 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(thread.turns.count, 1)
         XCTAssertEqual(thread.branch, "sidefleet/4e61fe7e")
         XCTAssertEqual(thread.machine, "hetzner-vps")
-        XCTAssertEqual(thread.changes?.fileCount, 2)
+        XCTAssertEqual(thread.changes?.fileCount, 3)
+        let doc = thread.changes?.files.first { $0.path == "docs/checkout.md" }
+        XCTAssertNotNil(doc?.text, "edited markdown carries its whole new text")
+        if let doc {
+            let marks = MarkdownPreview.sections(doc.text ?? "", hunks: DiffParser.parse(doc.patch ?? "")).map(\.mark)
+            XCTAssertEqual(marks, [.same, .del, .add, .same, .del, .add], "the demo's spec reads as the document with its edits marked")
+        }
         XCTAssertFalse(thread.live)
         XCTAssertTrue(thread.hasSession)
         XCTAssertEqual(thread.context?.fill?.percent, 41)

@@ -34,6 +34,7 @@
 	import StepStrip from '#lib/sf/ui/StepStrip.svelte';
 	import { control } from '#lib/sf/control.svelte';
 	import { MODES } from '#lib/sf/control';
+	import { TextMorph } from 'torph/svelte';
 
 	const PICK = '__pick__';
 	const NEW = '__new__';
@@ -68,6 +69,20 @@
 	// Start later (ISO time); '' starts now. Not remembered: each task picks its own.
 	let startAt = $state('');
 	let busy = $state(false);
+	// The heading's verb walks through the kinds of task a run can be, until you start typing.
+	const VERBS = ['run', 'investigate', 'build', 'fix', 'review', 'test', 'refactor', 'deploy', 'ship'];
+	let verb = $state(0);
+	const stillMotion = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+	$effect(() => {
+		if (task || stillMotion) {
+			verb = 0;
+			return;
+		}
+		const timer = setInterval(() => {
+			if (!document.hidden) verb = (verb + 1) % VERBS.length;
+		}, 2600);
+		return () => clearInterval(timer);
+	});
 	let box: HTMLTextAreaElement | undefined = $state();
 	let picker: HTMLInputElement | undefined = $state();
 	let slash: SlashMenu | undefined = $state();
@@ -304,7 +319,10 @@
 					/>
 				</div>
 			{/if}
-			<h1 class="text-center text-[28px] leading-tight font-medium tracking-tight">What should run?</h1>
+			<h1 class="text-center text-[28px] leading-tight font-medium tracking-tight">
+				<span class="sr-only">What should run?</span>
+				<span aria-hidden="true"><TextMorph text="What should {VERBS[verb]}?" /></span>
+			</h1>
 			<div class="relative rounded-2xl border border-input bg-card shadow-[0_1px_3px_rgb(0_0_0/0.04)] transition-shadow focus-within:shadow-[0_0_0_4px_color-mix(in_oklab,var(--ring)_8%,transparent)]">
 				{#if attachments.dragging}
 					<div class="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-2xl border-2 border-dashed border-primary/40 bg-card/90 text-[14px] text-muted-foreground">Drop images or files to attach them</div>

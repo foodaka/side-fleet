@@ -1,14 +1,19 @@
 <script lang="ts">
 	// One file of a diff: a sticky header (status, path, stats, Viewed) over its
-	// hunks, unified or side by side. The body renders and highlights once it
-	// nears the viewport, so a hundred-file change opens instantly.
+	// hunks, unified or side by side. A markdown file can show as the document
+	// instead, with the changed parts marked. The body renders and highlights once
+	// it nears the viewport, so a hundred-file change opens instantly.
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import UnfoldVertical from '@lucide/svelte/icons/unfold-vertical';
+	import CodeXml from '@lucide/svelte/icons/code-xml';
+	import BookOpen from '@lucide/svelte/icons/book-open';
+	import { Response } from '#lib/components/ai-elements/response';
 	import CopyButton from '../ui/CopyButton.svelte';
 	import DiffStat from './DiffStat.svelte';
 	import FileStatus from './FileStatus.svelte';
 	import { highlight, segments, type Tok } from './highlight';
 	import { changes, omittedReason, parsePatch, splitPath, splitRows, type DiffFile, type Line } from './parse';
+	import { isMarkdown, newText, sections, type Mark } from './preview';
 	import { prefs } from '../prefs.svelte';
 
 	let {
@@ -57,6 +62,13 @@
 	// A new or deleted file has one side only: split would leave half the width empty.
 	const layout = $derived(file.status === 'added' || file.status === 'deleted' ? 'unified' : view);
 	const estimate = $derived((file.additions + file.deletions) * 1.4 * 20 + 40);
+
+	// Markdown as the document: the whole new text, with every change kept (whitespace too).
+	const mdHunks = $derived(file.patch && open && isMarkdown(file.path) ? parsePatch(file.patch) : null);
+	const doc = $derived(newText(file, mdHunks));
+	const previewing = $derived(doc != null && prefs.diffMarkdown === 'preview');
+	const secs = $derived(previewing && near && doc != null && mdHunks ? sections(doc, file.status === 'added' ? [] : mdHunks.hunks) : null);
+	const tag: Record<Exclude<Mark, 'same'>, string> = { add: 'Added', change: 'Changed', del: 'Removed' };
 </script>
 
 {#snippet code(l: Line, side: 'old' | 'new')}
@@ -102,6 +114,21 @@
 		</button>
 		<CopyButton text={() => file.path} label="" class="h-6 shrink-0 bg-transparent px-1 text-muted-foreground opacity-0 group-hover/fh:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100" />
 		<span class="ml-auto flex shrink-0 items-center gap-3">
+			{#if doc != null}
+				<span class="flex items-center rounded-md border p-px" role="group" aria-label="Show as">
+					{#each [['preview', 'Preview', BookOpen], ['code', 'Code', CodeXml]] as const as [v, label, Icon] (v)}
+						<button
+							type="button"
+							class="flex h-5 items-center gap-1 rounded-[5px] px-1.5 text-[11.5px] {prefs.diffMarkdown === v ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}"
+							aria-pressed={prefs.diffMarkdown === v}
+							title={v === 'preview' ? 'Show the document, formatted' : 'Show the changed lines'}
+							onclick={() => prefs.set({ diffMarkdown: v })}
+						>
+							<Icon class="size-3.5" /><span class="max-sm:hidden">{label}</span>
+						</button>
+					{/each}
+				</span>
+			{/if}
 			<DiffStat add={file.additions} del={file.deletions} class="max-sm:[&>span:last-child]:hidden" />
 			{#if onviewed}
 				<label class="flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11.5px] select-none {viewed ? 'border-transparent bg-muted text-muted-foreground' : 'text-foreground/80 hover:bg-muted'}">
@@ -117,6 +144,18 @@
 			<p class="px-4 py-6 text-center text-[13px] text-muted-foreground">
 				{file.omitted ? omittedReason[file.omitted] : file.status === 'renamed' ? 'File renamed without changes.' : 'No content changes.'}
 			</p>
+		{:else if previewing && !secs}
+			<div style="height: {estimate}px"></div>
+		{:else if previewing && secs}
+			<div class="sf-mdp sf-md text-[14px] leading-[1.7]">
+				{#each secs as s, i (i)}
+					<div class="mdp-sec {s.mark}" data-line={s.line}>
+						{#if s.mark !== 'same'}<span class="mdp-tag">{tag[s.mark]}</span>{/if}
+						<!-- A repo's markdown doesn't get to load images from elsewhere just by being looked at. -->
+						<Response content={s.text} allowedImagePrefixes={[]} />
+					</div>
+				{/each}
+			</div>
 		{:else if large}
 			<div class="flex flex-col items-center gap-2 px-4 py-7 text-center">
 				<p class="text-[13px] text-muted-foreground">Large diffs are not shown by default. This one changes {(file.additions + file.deletions).toLocaleString()} lines.</p>

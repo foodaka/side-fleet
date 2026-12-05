@@ -78,6 +78,27 @@ final class WebParityTests: XCTestCase {
         }
     }
 
+    func testMarkdownPreviewMatchesTheWeb() throws {
+        let cases = try golden()["preview"]?.array ?? []
+        XCTAssertFalse(cases.isEmpty)
+        for item in cases {
+            let file = try JSONDecoder().decode(DiffFile.self, from: JSONEncoder().encode(item))
+            let hunks = DiffParser.parse(file.patch ?? "")
+            let text = MarkdownPreview.newText(file, hunks: hunks)
+            if let want = item["newText"] {
+                XCTAssertEqual(text, want.string, "new text: \(file.path)")
+            }
+            guard let want = item["sections"]?.array else { continue }
+            let got = MarkdownPreview.sections(text ?? "", hunks: file.status == "added" ? [] : hunks)
+            XCTAssertEqual(got.count, want.count, "section count: \(file.path)")
+            for (g, w) in zip(got, want) {
+                XCTAssertEqual(g.mark.rawValue, w["mark"]?.string, "\(file.path) line \(g.line)")
+                XCTAssertEqual(g.line, w["line"]?.int, "\(file.path)")
+                XCTAssertEqual(g.text, w["text"]?.string, "\(file.path) line \(g.line)")
+            }
+        }
+    }
+
     func testStatBlocksMatchTheWeb() throws {
         for item in try golden()["blocks"]?.array ?? [] {
             let r = DiffParser.statBlocks(add: item["a"]?.int ?? 0, del: item["d"]?.int ?? 0)

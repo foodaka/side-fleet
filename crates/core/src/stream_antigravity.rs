@@ -255,7 +255,7 @@ impl AntigravityStream {
                 "num_turns": r.get("num_turns").cloned().unwrap_or(Value::Null),
                 // A subscription or the Gemini API's own billing: Antigravity reports no price.
                 "total_cost_usd": Value::Null,
-                "usage": r.get("usage").cloned().unwrap_or(Value::Null),
+                "usage": usage(r.get("usage")),
                 "session_id": self.session_id,
                 // Antigravity does not say how big the model's window is.
                 "context": self.context_used.map(|used| context_payload(used, None)),
@@ -281,6 +281,14 @@ impl AntigravityStream {
         self.shown = view.clone();
         Some(NewEvent { kind: LIVE_TEXT.into(), payload: json!({"text": view}) })
     }
+}
+
+/// The run's token counts as opencode's are named (`input`, `output`, ...): keys with
+/// "token" in them would be redacted as secrets on the way to the page.
+fn usage(u: Option<&Value>) -> Value {
+    let Some(Value::Object(u)) = u else { return Value::Null };
+    let names = [("input_tokens", "input"), ("output_tokens", "output"), ("thinking_tokens", "reasoning"), ("cache_read_tokens", "cache_read"), ("total_tokens", "total")];
+    Value::Object(names.iter().filter_map(|(from, to)| u.get(*from).filter(|v| v.is_number()).map(|v| (to.to_string(), v.clone()))).collect())
 }
 
 /// Tokens in the context window after a reply: what the model read (new and from the
@@ -375,7 +383,9 @@ mod tests {
         assert_eq!(r["duration_ms"], 41250);
         assert_eq!(r["num_turns"], 1);
         assert_eq!(r["total_cost_usd"], Value::Null);
-        assert_eq!(r["usage"]["total_tokens"], 61900);
+        assert_eq!(r["usage"], json!({"input": 33000, "output": 700, "reasoning": 380, "cache_read": 28200, "total": 61900}));
+        let stored = crate::redact::redact_json(r);
+        assert_eq!(stored["usage"], r["usage"], "nothing in it reads as a secret");
         assert_eq!(r["context"], json!({"used": 1200 + 28000 + 150, "limit": null}), "the last reply's, not the sum");
     }
 

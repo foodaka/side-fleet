@@ -34,6 +34,7 @@ private struct NewTaskForm: View {
     @State private var height: CGFloat = 72
     @State private var focusTick = 1
     @State private var slash = SlashMenuModel()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// No task yet (or the tour's look at that): the step strip, recent repos and ideas.
     private var firstRun: Bool { stores.fleet.runs.isEmpty || stores.onboardingPreview == .firstTask }
@@ -58,9 +59,12 @@ private struct NewTaskForm: View {
             ScrollView {
                 VStack(spacing: 12) {
                     if firstRun { StepStrip(current: .firstTask).padding(.bottom, 16) }
-                    Text("What should run?")
+                    Text(model.heading)
                         .font(SF.font(28, .medium))
                         .tracking(-0.4)
+                        .contentTransition(.interpolate)
+                        .animation(.smooth(duration: 0.45), value: model.verb)
+                        .accessibilityLabel("What should run?")
                         .padding(.bottom, 4)
                     box(maxHeight: geo.size.height * 0.55)
                     explanation
@@ -91,6 +95,17 @@ private struct NewTaskForm: View {
         .onChange(of: stores.prefs.permission) { _, _ in model.resetFromPrefs() }
         .onChange(of: stores.prefs.workspace) { _, _ in model.resetFromPrefs() }
         .focusedSceneValue(\.focusComposer) { focusTick += 1 }
+        // The heading's verb moves on every few seconds until you type, then goes back to "run".
+        .task(id: [model.task.isEmpty, reduceMotion]) {
+            if !model.task.isEmpty { model.verb = 0; return }
+            // Demo mode holds it still, so the tour's screenshots come out the same each time.
+            guard !reduceMotion, !stores.isDemo else { return }
+            while true {
+                try? await Task.sleep(for: .seconds(2.6))
+                if Task.isCancelled { return }
+                model.advanceVerb()
+            }
+        }
         .onChange(of: model.task) { _, _ in syncSlash() }
         .onChange(of: model.repo) { _, _ in syncSlash() }
         .onChange(of: model.agent) { _, _ in syncSlash() }

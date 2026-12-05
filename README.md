@@ -9,9 +9,10 @@
 > versions.
 
 Type a task on a web page, pick an agent, a model and a repo, and a machine you own picks it up:
-your desk Mac, a Mac mini, a VPS. It runs Claude Code, Codex or opencode in its own git worktree
-and streams the agent's narration back live; reply to keep the conversation going. No API keys for
-Claude or Codex: it uses the login already on that machine. opencode brings any other model
+your desk Mac, a Mac mini, a VPS. It runs Claude Code, Codex, opencode or Antigravity in its own git
+worktree and streams the agent's narration back live; reply to keep the conversation going. No API
+keys for Claude, Codex or Antigravity: it uses the login already on that machine, so a Google AI Pro
+or Ultra plan runs Gemini 4 Neon through Google's own `agy` CLI. opencode brings any other model
 (Kimi, GLM, DeepSeek, Qwen through OpenRouter, or local ones). No open ports: machines only make
 outbound calls to your control plane. One Rust binary, macOS and Linux.
 
@@ -22,13 +23,13 @@ outbound calls to your control plane. One Rust binary, macOS and Linux.
                               ▲
                               │ outbound HTTP only (register, heartbeat, claim, events)
                               │
-                       sidefleet run ──spawns──▶ claude -p / codex exec --json / opencode run --format json
+                       sidefleet run ──spawns──▶ claude -p / codex exec --json / opencode run / agy -p
                        (worker on your Mac, VPS, Linux box: cwd = the repo)
 ```
 
 ## Features
 
-- **Bring your agent**: Claude Code, Codex or opencode, chosen per task. Each one runs as its own
+- **Bring your agent**: Claude Code, Codex, opencode or Antigravity, chosen per task. Each one runs as its own
   CLI with its own sign-in, and its output is mapped to the same live view. Tasks only go to
   machines that have the chosen agent.
 - **Your machines, one page**: every connected machine with its repos, agents, CPU and running
@@ -218,6 +219,7 @@ How it's designed, and what comes next, is in [docs/multiplayer/](docs/multiplay
 | Claude Code | `claude`, sign in once | Opus, Sonnet, Haiku |
 | Codex | `codex login` (ChatGPT sign-in or API key) | what `codex debug models` lists for the account, or its default |
 | opencode | `opencode auth login`, e.g. OpenRouter; or add `OPENROUTER_API_KEY=…` to `~/.sidefleet/worker.env` | any `provider/model` it lists, e.g. `openrouter/moonshotai/kimi-k2` |
+| Antigravity | Google's [Antigravity CLI](https://antigravity.google/docs/cli): run `agy` once and sign in with Google (`agy acp --login` over SSH) | what `agy models` lists for the account, e.g. `gemini-4-neon-high` (the effort is part of the id) |
 
 `sidefleet connect` reports which agents it found and whether they are signed in, and the Machines
 page shows the same. Local models (Ollama, LM Studio) run through opencode once you add them as an
@@ -225,12 +227,12 @@ opencode provider.
 
 The page's permission modes map onto each agent:
 
-| Mode | Claude Code | Codex | opencode |
-|---|---|---|---|
-| Read & edit files | `acceptEdits` | sandbox `workspace-write` (commands run sandboxed, no network) | shell denied |
-| Full access | `bypassPermissions` | no sandbox | all permissions granted |
-| Read only | `plan` | sandbox `read-only` | `plan` agent, edits, shell and fetches denied |
-| Ask me | `acceptEdits`, other tools asked on the page | not offered yet | not offered yet |
+| Mode | Claude Code | Codex | opencode | Antigravity |
+|---|---|---|---|---|
+| Read & edit files | `acceptEdits` | sandbox `workspace-write` (commands run sandboxed, no network) | shell denied | `--mode accept-edits`, commands declined |
+| Full access | `bypassPermissions` | no sandbox | all permissions granted | `--dangerously-skip-permissions` |
+| Read only | `plan` | sandbox `read-only` | `plan` agent, edits, shell and fetches denied | `--mode plan` |
+| Ask me | `acceptEdits`, other tools asked on the page | not offered yet | not offered yet | not offered yet |
 
 With "Ask me", a tool call that `acceptEdits` would refuse shows on the page as a card with
 Approve and Deny, and the thread is marked "Waiting on you" in the sidebar. The agent waits until
@@ -297,8 +299,8 @@ crates/server/web-dist` before committing. Tagging
 
 ## Known limitations
 
-- **This drives your own agent sign-ins, headless** (Claude, ChatGPT, or the API keys opencode
-  uses). Usage counts against those accounts' plans or bills. Check the terms that apply to your
+- **This drives your own agent sign-ins, headless** (Claude, ChatGPT, Google, or the API keys
+  opencode uses). Usage counts against those accounts' plans or bills. Check the terms that apply to your
   subscriptions for automated or unattended use, and never share or resell access to an account
   through it.
 - Self-hosted, there is a single shared developer key and no TLS of its own. Keep that control
@@ -320,8 +322,10 @@ crates/server/web-dist` before committing. Tagging
   afterwards, or use Full access.
 - opencode's output format was mapped from its source (1.19), not yet from a live run; its cost is
   what opencode reports per step.
-- Only Claude Code can relay its permission prompts to the page ("Ask me"). For Codex and opencode,
-  whatever the mode does not allow is denied.
+- Antigravity's output format was mapped from Google's headless mode docs, not yet from a live run.
+  It reports tokens but no cost.
+- Only Claude Code can relay its permission prompts to the page ("Ask me"). For Codex, opencode and
+  Antigravity, whatever the mode does not allow is denied.
 - Worktrees start from the repo's `HEAD` without untracked or ignored files (`node_modules`,
   `.env`) unless the repo's `.sidefleet/worktree.json` brings them along:
   `{"copy": [".env.local"], "setup": "pnpm install --frozen-lockfile"}`. It is read from the

@@ -2,7 +2,7 @@
 
 You are connecting this machine to a Sidefleet control plane at `{{ORIGIN}}`, so the person
 who runs it can start coding-agent tasks here from a web page. The worker runs the coding agents
-already set up on this machine (Claude Code, Codex and/or opencode) with their existing sign-ins,
+already set up on this machine (Claude Code, Codex, opencode and/or Antigravity) with their existing sign-ins,
 makes only outbound HTTP calls to that address, and needs no open ports. The user may give you a **worker token**. Treat it as a secret: never print
 it, never commit it, and keep it out of your final summary. Without a token the machine asks to
 join and the user approves it on the Machines page.
@@ -19,6 +19,8 @@ At least one of these must work; check each that is installed:
   user to run `codex login`.
 - opencode: `opencode --version`, then `opencode models` lists at least one model. Otherwise tell
   the user to run `opencode auth login` (for example with an OpenRouter key).
+- Antigravity: `agy --version`, then `agy models` lists at least one model. Otherwise tell the user
+  to run `agy` once and sign in with Google (`agy acp --login` on a machine without a browser).
 
 If none of them works, stop and tell the user; the worker takes no tasks without an agent.
 

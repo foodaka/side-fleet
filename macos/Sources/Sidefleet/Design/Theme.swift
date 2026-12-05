@@ -63,6 +63,8 @@ enum SF {
     // Diffs: green for what was added, red for what was removed. Line tints mix into the card.
     private static let addL: UInt32 = 0x2da44e, addD: UInt32 = 0x3fb950, delL: UInt32 = 0xe5484d, delD: UInt32 = 0xf85149
     private static let cardL: UInt32 = 0xffffff, cardD: UInt32 = 0x1d1d1b
+    static let diffAdd = Color.adaptive(addL, addD)
+    static let diffDel = Color.adaptive(delL, delD)
     static let diffAddInk = Color.adaptive(0x1a7f37, 0x6fdd8b)
     static let diffDelInk = Color.adaptive(0xc4262e, 0xff9b95)
     static let diffAddLine = Color.adaptive(mix(addL, 0.09, into: cardL), mix(addD, 0.11, into: cardD))

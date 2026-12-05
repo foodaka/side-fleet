@@ -13,6 +13,8 @@ public struct DiffFile: Sendable, Hashable, Decodable, Identifiable {
     /// Hunks only (from the first `@@`); nil when the worker left it out.
     public var patch: String?
     public var omitted: String?
+    /// An edited markdown file's whole new text, so it can be shown formatted.
+    public var text: String?
     public var id: String { path }
 
     public init(from decoder: Decoder) throws {
@@ -24,6 +26,7 @@ public struct DiffFile: Sendable, Hashable, Decodable, Identifiable {
         deletions = f.int("deletions")
         patch = f.opt("patch")
         omitted = f.opt("omitted")
+        text = f.opt("text")
     }
 
     public var omittedReason: String? {
@@ -93,10 +96,13 @@ public enum DiffParser {
     public static func parse(_ patch: String, hideWhitespace: Bool = false) -> [DiffHunk] {
         var hunks: [DiffHunk] = []
         var old = 0, new = 0, prevOldEnd = 1
-        var body = patch
-        if body.hasSuffix("\n") { body.removeLast() }
+        // Split on the scalar, not the Character: in a file with Windows line endings "\r\n" is one
+        // Character, so splitting on "\n" would leave each line joined to the next.
+        var body = patch.unicodeScalars[...]
+        if body.last == "\n" { body = body.dropLast() }
 
-        for raw in body.split(separator: "\n", omittingEmptySubsequences: false) {
+        for scalars in body.split(separator: "\n", omittingEmptySubsequences: false) {
+            let raw = Substring(scalars)
             if let h = parseHeader(raw) {
                 old = h.old
                 new = h.new

@@ -216,6 +216,8 @@ struct ReviewScreen: View {
                             active: active == file.path && files.count > 1,
                             layout: stores.prefs.diffView,
                             hideWhitespace: stores.prefs.diffHideWhitespace,
+                            markdown: stores.prefs.diffMarkdown,
+                            onMarkdown: { stores.prefs.set(\.diffMarkdown, $0) },
                             onToggle: { state.setOpen(scopeID, file.path, $0) },
                             onViewed: { state.setViewed(scopeID, file.path, $0) },
                             onShowWhitespace: { stores.prefs.set(\.diffHideWhitespace, false) }
@@ -264,6 +266,9 @@ private struct FileDiffCard: View {
     var active: Bool
     var layout: DiffLayout
     var hideWhitespace: Bool
+    /// A markdown file shows as the document or as its lines.
+    var markdown: DiffMarkdownMode
+    var onMarkdown: (DiffMarkdownMode) -> Void
     var onToggle: (Bool) -> Void
     var onViewed: (Bool) -> Void
     var onShowWhitespace: () -> Void
@@ -319,6 +324,17 @@ private struct FileDiffCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            if DiffRenderCache.shared.preview(for: file) != nil {
+                Picker("Show as", selection: Binding(get: { markdown }, set: onMarkdown)) {
+                    Label("Preview", systemImage: "book").tag(DiffMarkdownMode.preview)
+                    Label("Code", systemImage: "chevron.left.forwardslash.chevron.right").tag(DiffMarkdownMode.code)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .help(markdown == .preview ? "Showing the document, formatted" : "Showing the changed lines")
+            }
             DiffStatView(add: file.additions, del: file.deletions, blocks: false, size: 11)
             CopyButton(text: { file.path }, size: 10).help("Copy the path")
             Toggle("Viewed", isOn: Binding(get: { viewed }, set: onViewed))
@@ -331,7 +347,9 @@ private struct FileDiffCard: View {
     }
 
     @ViewBuilder private func body(for file: DiffFile) -> some View {
-        if let patch = file.patch, !patch.isEmpty {
+        if markdown == .preview, let sections = DiffRenderCache.shared.preview(for: file) {
+            MarkdownDocument(sections: sections)
+        } else if let patch = file.patch, !patch.isEmpty {
             if file.isLarge, !forced {
                 notice("Large diffs are not shown by default. This one changes \((file.additions + file.deletions).formatted()) lines.", action: "Load diff") { forced = true }
             } else {
@@ -345,6 +363,56 @@ private struct FileDiffCard: View {
             }
         } else {
             notice(file.noPatchReason)
+        }
+    }
+}
+
+/// A markdown file shown as the document: changed sections get a bar, added and removed ones a tint.
+private struct MarkdownDocument: View {
+    var sections: [PreviewSection]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(sections) { section in
+                MarkdownView(text: section.text, size: 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .modifier(PreviewMarkStyle(mark: section.mark))
+            }
+        }
+        .frame(maxWidth: 800, alignment: .leading)
+        .padding(.leading, 32)
+        .padding(.trailing, 28)
+        .padding(.vertical, 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct PreviewMarkStyle: ViewModifier {
+    var mark: PreviewMark
+
+    func body(content: Content) -> some View {
+        if mark == .same {
+            content
+        } else {
+            let removed = mark == .del
+            content
+                .opacity(removed ? 0.7 : 1)
+                .padding(.vertical, 6)
+                .padding(.leading, 12)
+                .padding(.trailing, 64)
+                .background(mark == .add ? SF.diffAddLine : removed ? SF.diffDelLine : .clear)
+                .overlay(alignment: .leading) { Rectangle().fill(removed ? SF.diffDel : SF.diffAdd).frame(width: 3) }
+                .overlay(alignment: .topTrailing) {
+                    Text(mark == .add ? "Added" : removed ? "Removed" : "Changed")
+                        .font(SF.font(10.5, .medium))
+                        .foregroundStyle(removed ? SF.diffDelInk : SF.diffAddInk)
+                        .padding(.top, 7)
+                        .padding(.trailing, 10)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .padding(.leading, -14)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(mark == .add ? "Added" : removed ? "Removed" : "Changed")
         }
     }
 }

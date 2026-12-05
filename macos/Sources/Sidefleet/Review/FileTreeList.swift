@@ -132,6 +132,20 @@ final class DiffRenderCache {
         entries[key] = entry
         return entry
     }
+
+    private var previews: [String: [PreviewSection]?] = [:]
+
+    /// A markdown file as the document, or nil when the change doesn't carry its whole text.
+    func preview(for file: DiffFile) -> [PreviewSection]? {
+        guard MarkdownPreview.isMarkdown(file.path), let patch = file.patch, !patch.isEmpty else { return nil }
+        let key = "\(file.path)\u{0}\(file.status)\u{0}\(patch.hashValue)\u{0}\(file.text?.hashValue ?? 0)"
+        if let hit = previews[key] { return hit }
+        let hunks = DiffParser.parse(patch)
+        let sections = MarkdownPreview.newText(file, hunks: hunks).map { MarkdownPreview.sections($0, hunks: file.status == "added" ? [] : hunks) }
+        if previews.count > 300 { previews.removeAll() }
+        previews[key] = sections
+        return sections
+    }
 }
 
 /// Where each file's card sits in the review's scroll area, so the list can follow the scrolling.

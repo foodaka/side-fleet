@@ -137,9 +137,43 @@ enum DemoData {
         return j
     }
 
-    private static func diffFile(_ path: String, status: String = "modified", add: Int, del: Int, patch: String?, omitted: String? = nil) -> JSONValue {
-        ["path": .string(path), "old_path": .null, "status": .string(status), "additions": .number(Double(add)), "deletions": .number(Double(del)), "patch": patch.map { .string($0) } ?? .null, "omitted": omitted.map { .string($0) } ?? .null]
+    private static func diffFile(_ path: String, status: String = "modified", add: Int, del: Int, patch: String?, omitted: String? = nil, text: String? = nil) -> JSONValue {
+        var f: [String: JSONValue] = ["path": .string(path), "old_path": .null, "status": .string(status), "additions": .number(Double(add)), "deletions": .number(Double(del)), "patch": patch.map { .string($0) } ?? .null, "omitted": omitted.map { .string($0) } ?? .null]
+        if let text { f["text"] = .string(text) }
+        return .object(f)
     }
+
+    /// An edited markdown file, with its whole new text as the worker sends it, so the review can show it formatted.
+    static let checkoutDocPatch = [
+        "@@ -2,9 +2,11 @@",
+        " ",
+        " ## Paying",
+        " ",
+        "-The Pay button charges the saved card. It is disabled while a charge is in flight.",
+        "+The Pay button charges the saved card. It is disabled while a charge is in flight, and while the tax quote is still loading.",
+        " ",
+        " ## Testing",
+        " ",
+        " - `pnpm test:e2e checkout` runs the checkout flow against the mock tax service.",
+        "-- The suite waits a fixed 500 ms for the tax quote before tapping Pay.",
+        "+- The suite waits for the Pay button to be enabled, not for a fixed time, so a slow tax quote can't make it flaky.",
+        "+",
+        "+> If the mock tax service is down, the suite fails at the first step with a clear message.",
+    ].joined(separator: "\n") + "\n"
+    static let checkoutDocText = [
+        "# Checkout",
+        "",
+        "## Paying",
+        "",
+        "The Pay button charges the saved card. It is disabled while a charge is in flight, and while the tax quote is still loading.",
+        "",
+        "## Testing",
+        "",
+        "- `pnpm test:e2e checkout` runs the checkout flow against the mock tax service.",
+        "- The suite waits for the Pay button to be enabled, not for a fixed time, so a slow tax quote can't make it flaky.",
+        "",
+        "> If the mock tax service is down, the suite fails at the first step with a clear message.",
+    ].joined(separator: "\n") + "\n"
 
     static let checkoutPatch = """
     @@ -18,11 +18,18 @@ export function PayButton({ cart, onPay }: Props) {
@@ -317,8 +351,9 @@ enum DemoData {
             "files": [
                 diffFile("src/lib/checkout/PayButton.tsx", add: 6, del: 3, patch: checkoutPatch),
                 diffFile("tests/e2e/checkout.spec.ts", add: 2, del: 5, patch: specPatch),
+                diffFile("docs/checkout.md", add: 4, del: 2, patch: checkoutDocPatch, text: checkoutDocText),
             ],
-            "file_count": 2, "additions": 8, "deletions": 8,
+            "file_count": 3, "additions": 12, "deletions": 10,
         ]
         out.append([SeedRun(
             json: run("demo-checkout", "The checkout e2e test is flaky on CI. Find out why and fix it", status: "succeeded", created: checkoutAt, started: checkoutAt, finished: ago(35), worker: "hetzner-vps", extra: ["effort": "high"]),

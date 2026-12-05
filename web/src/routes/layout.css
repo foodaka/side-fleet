@@ -223,6 +223,16 @@ html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%;
 @media (prefers-reduced-motion: reduce) { .sf-slot-busy { animation: none; } }
 
 /* Diff tables. Syntax colours come from Shiki as variables for both themes. */
+/* A markdown file shown as the document: changed sections get a bar, added and removed ones a tint. */
+.sf-mdp { padding: 20px 28px 24px 32px; max-width: 860px; }
+@media (max-width: 640px) { .sf-mdp { padding: 14px 14px 18px 20px; } }
+.sf-mdp .mdp-sec { position: relative; border-radius: 6px; }
+.sf-mdp .mdp-sec + .mdp-sec { margin-top: 0.85em; }
+.sf-mdp .mdp-sec:not(.same) { padding: 6px 64px 6px 12px; margin-left: -14px; border-left: 3px solid var(--diff-add); }
+.sf-mdp .mdp-sec.add { background: var(--diff-add-line); }
+.sf-mdp .mdp-sec.del { background: var(--diff-del-line); border-left-color: var(--diff-del); color: color-mix(in oklab, var(--foreground) 70%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in oklab, var(--diff-del) 45%, transparent); }
+.sf-mdp .mdp-tag { position: absolute; top: 7px; right: 10px; font-size: 10.5px; font-weight: 500; letter-spacing: 0.02em; color: var(--diff-add-ink); user-select: none; text-decoration: none; }
+.sf-mdp .mdp-sec.del .mdp-tag { color: var(--diff-del-ink); }
 .sf-diff { font-family: var(--font-mono); font-size: 12px; line-height: 20px; border-collapse: separate; border-spacing: 0; table-layout: fixed; width: 100%; }
 .sf-diff td { padding: 0; vertical-align: top; }
 .sf-diff .num { padding: 0 10px 0 8px; text-align: right; color: var(--faint); user-select: none; font-variant-numeric: tabular-nums; }

@@ -319,9 +319,10 @@
 					/>
 				</div>
 			{/if}
-			<h1 class="text-center text-[28px] leading-tight font-medium tracking-tight">
-				<span class="sr-only">What should run?</span>
-				<span aria-hidden="true"><TextMorph text="What should {VERBS[verb]}?" /></span>
+			<!-- Smaller on phones, so the longest verb still fits on the line. -->
+			<h1 class="text-center text-[clamp(20px,6.4vw,28px)] leading-tight font-medium tracking-tight">
+				<span class="sr-only">What should we run?</span>
+				<span aria-hidden="true"><TextMorph text="What should we {VERBS[verb]}?" /></span>
 			</h1>
 			<div class="relative rounded-2xl border border-input bg-card shadow-[0_1px_3px_rgb(0_0_0/0.04)] transition-shadow focus-within:shadow-[0_0_0_4px_color-mix(in_oklab,var(--ring)_8%,transparent)]">
 				{#if attachments.dragging}

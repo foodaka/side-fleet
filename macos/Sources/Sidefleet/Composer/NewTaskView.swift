@@ -1,7 +1,7 @@
 import SidefleetKit
 import SwiftUI
 
-/// "What should run?": the new-task box, or how to get a machine connected when there's none.
+/// "What should we run?": the new-task box, or how to get a machine connected when there's none.
 struct NewTaskScreen: View {
     @Environment(Stores.self) private var stores
 
@@ -64,7 +64,7 @@ private struct NewTaskForm: View {
                         .tracking(-0.4)
                         .contentTransition(.interpolate)
                         .animation(.smooth(duration: 0.45), value: model.verb)
-                        .accessibilityLabel("What should run?")
+                        .accessibilityLabel("What should we run?")
                         .padding(.bottom, 4)
                     box(maxHeight: geo.size.height * 0.55)
                     explanation

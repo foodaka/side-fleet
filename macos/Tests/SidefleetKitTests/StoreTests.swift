@@ -584,4 +584,27 @@ final class StoreTests: XCTestCase {
         XCTAssertFalse(seen.isUnread(later))
         XCTAssertFalse(SeenStore(defaults: d).isUnread(later), "it sticks")
     }
+
+    func testCanRetryLatestFailedTurn() throws {
+        func run(_ id: String, status: String, sessionID: String? = nil, kind: String = "agent", task: String = "try this") throws -> Run {
+            var obj: [String: JSONValue] = [
+                "id": .string(id), "task": .string(task), "agent": "claude", "model": "opus",
+                "repo": "acme/api", "status": .string(status), "kind": .string(kind),
+            ]
+            if let s = sessionID { obj["session_id"] = .string(s) }
+            return try JSONDecoder().decode(Run.self, from: JSONEncoder().encode(JSONValue.object(obj)))
+        }
+        let (api, _, _, _) = world()
+        let thread = ThreadStore(api: api)
+        let first = Turn(run: try run("r1", status: "succeeded", sessionID: "sess-1"))
+        let failed = Turn(run: try run("r2", status: "failed"))
+        thread.turns = [first, failed]
+        XCTAssertFalse(thread.canRetry(first), "only the latest failed turn can be retried")
+        XCTAssertTrue(thread.canRetry(failed))
+
+        let noSession = ThreadStore(api: api)
+        let soloFailed = Turn(run: try run("r3", status: "failed"))
+        noSession.turns = [soloFailed]
+        XCTAssertFalse(noSession.canRetry(soloFailed), "needs a session to continue")
+    }
 }

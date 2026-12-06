@@ -804,7 +804,8 @@ async fn runs_lost_by_a_worker_restart_are_finished_and_stops_on_offline_workers
     let ev = sse.next_event(Duration::from_secs(1)).await.unwrap();
     assert_eq!((ev.kind.as_str(), ev.payload["status"].as_str()), ("status", Some("failed")));
 
-    // A heartbeat that omits a run the worker owns has the same effect; a listed run is untouched.
+    // A heartbeat arriving right after a claim (in flight before the worker received the claim)
+    // leaves the freshly claimed run alone; once past the grace window, omitting it finishes it.
     let (_, body) = api.create_run("kept", "r").await;
     let kept: Uuid = body["id"].as_str().unwrap().parse().unwrap();
     let (_, body) = api.create_run("dropped", "r").await;
@@ -813,6 +814,21 @@ async fn runs_lost_by_a_worker_restart_are_finished_and_stops_on_offline_workers
     api.claim("w", &["r"]).await.unwrap();
     // Ask for a stop on the one about to be dropped: it must end as stopped, not failed.
     api.stop(dropped).await;
+    let r = api
+        .worker(reqwest::Method::POST, "/v1/worker/heartbeat")
+        .json(&json!({"id": "w", "capabilities": {}, "active_runs": [kept]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(api.get_run(kept).await.status, RunStatus::Running);
+    assert_eq!(api.get_run(dropped).await.status, RunStatus::Running, "in-flight heartbeat must not kill a freshly claimed run");
+
+    sqlx::query("UPDATE runs SET started_at = now() - interval '1 minute' WHERE id = $1")
+        .bind(dropped)
+        .execute(&env.pool)
+        .await
+        .unwrap();
     let r = api
         .worker(reqwest::Method::POST, "/v1/worker/heartbeat")
         .json(&json!({"id": "w", "capabilities": {}, "active_runs": [kept]}))

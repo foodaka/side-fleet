@@ -401,6 +401,9 @@
 							onstartnow={theirs ? undefined : () => startNow(turn.run.id)}
 							onopendiff={openDiff}
 							onrestore={!live && !theirs && turn.run.isolation === 'worktree' ? () => restore(turn.run.id) : undefined}
+							onretry={!theirs && thread.canRetry(turn)
+								? () => thread!.reply(turn.run.task, turn.run.permission_mode ?? undefined, undefined, { agent: turn.run.agent, model: turn.run.model }, turn.run.effort ?? undefined)
+								: undefined}
 							ondecide={theirs ? undefined : (item, approve) => thread!.decide(item, approve).then(() => void fleet.refresh())}
 						/>
 					{/each}

@@ -6,7 +6,7 @@ import Observation
 @MainActor
 @Observable
 public final class ThreadStore {
-    public private(set) var turns: [Turn] = []
+    public internal(set) var turns: [Turn] = []
     public private(set) var error: String?
     public private(set) var loaded = false
 
@@ -61,6 +61,18 @@ public final class ThreadStore {
     public func isWaiting(_ id: String) -> Bool {
         guard let i = turns.firstIndex(where: { $0.run.id == id }), i > 0, turns[i].run.status == .queued else { return false }
         return turns[..<i].contains { $0.run.status.isLive }
+    }
+
+    /// Whether this failed turn can be sent again with one click.
+    public func canRetry(_ turn: Turn) -> Bool {
+        let r = turn.run
+        return !live
+            && hasSession
+            && latest?.id == r.id
+            && r.kind == .agent
+            && r.status == .failed
+            && !r.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && r.images.isEmpty
     }
 
     /// The previous turn that ran the agent, to tell what this one changed.

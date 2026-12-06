@@ -6,6 +6,7 @@
 	import GitBranch from '@lucide/svelte/icons/git-branch';
 	import ArrowRightLeft from '@lucide/svelte/icons/arrow-right-left';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import GitFork from '@lucide/svelte/icons/git-fork';
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 	import GitMerge from '@lucide/svelte/icons/git-merge';
@@ -37,6 +38,7 @@
 		onstartnow,
 		onopendiff,
 		onrestore,
+		onretry,
 		ondecide
 	}: {
 		turn: Turn;
@@ -55,6 +57,8 @@
 		onopendiff?: (runId: string, path: string | null) => void;
 		/** Put the files back to how they were before this turn; absent when that isn't possible now. */
 		onrestore?: () => Promise<void>;
+		/** Send this failed message again in the same session; absent when not retryable. */
+		onretry?: () => void;
 		/** Approve or deny a tool call the agent is waiting on. */
 		ondecide?: (item: Extract<Turn['items'][number], { kind: 'approval' }>, approve: boolean) => Promise<void>;
 	} = $props();
@@ -277,6 +281,14 @@
 
 		{#if finished && !live && !isPr && !isIntegrate && !isHandoff}
 			<div class="flex justify-end gap-1">
+				{#if onretry}
+					<button
+						type="button"
+						onclick={onretry}
+						title="Send this message again"
+						class="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-secondary/80"
+					><RefreshCw class="size-3" />Try again</button>
+				{/if}
 				{#if onrestore && turn.snapshot}
 					<button
 						type="button"

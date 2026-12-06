@@ -1507,13 +1507,17 @@ async fn register_worker(
         }
     }
     for org in &auth.orgs {
-        for ev in db::reconcile_worker_runs(&state.pool, *org, &req.id, &req.active_runs).await? {
+        for ev in db::reconcile_worker_runs(&state.pool, *org, &req.id, &req.active_runs, 0).await? {
             tracing::warn!(run_id = %ev.run_id, worker = %req.id, "run lost by worker restart; marked finished");
             state.events.publish(ev);
         }
     }
     Ok(Json(w))
 }
+
+/// Grace window before a heartbeat may reconcile a running run missing from `active_runs`:
+/// covers an in-flight heartbeat sent just before `claim` returned on the worker (2x the 15s beat).
+const HEARTBEAT_RECONCILE_GRACE_SECS: i64 = 30;
 
 async fn heartbeat(
     State(state): State<AppState>,
@@ -1536,7 +1540,7 @@ async fn heartbeat(
         db::sync_worker(&state.pool, auth.org, &auth.orgs, &req.id, &auth.token_hash, false).await?;
         let auth = as_machine(&state, &auth, &req.id).await?;
         for org in &auth.orgs {
-            for ev in db::reconcile_worker_runs(&state.pool, *org, &req.id, &req.active_runs).await? {
+            for ev in db::reconcile_worker_runs(&state.pool, *org, &req.id, &req.active_runs, HEARTBEAT_RECONCILE_GRACE_SECS).await? {
                 tracing::warn!(run_id = %ev.run_id, worker = %req.id, "run no longer executing on its worker; marked finished");
                 state.events.publish(ev);
             }

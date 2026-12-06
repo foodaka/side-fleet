@@ -1,5 +1,6 @@
 //! `sidefleet`: one binary for both halves.
 //!
+//! * `sidefleet init`       set up AGENTS.md, brain/, skills/, evals/ and briefs/ in a repo
 //! * `sidefleet up`         the control plane and a worker on this machine, with its own database, signed in
 //! * `sidefleet open`       open the page signed in (a fresh one-time link)
 //! * `sidefleet key`        print the developer key
@@ -21,6 +22,7 @@ use sidefleet_server::{connect_and_migrate, AppState, Config};
 use sidefleet_worker::worker::{default_worker_id, WorkerConfig};
 use tracing_subscriber::EnvFilter;
 
+mod init;
 mod up;
 
 const DEFAULT_DB: &str = "postgres://sidefleet:sidefleet@localhost:5432/sidefleet";
@@ -60,6 +62,38 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Set up an agent workspace (`AGENTS.md`, `brain/`, `skills/`, `evals/` and `briefs/`) in a repo without touching existing files.
+    Init {
+        /// Folder to initialise (default: the current directory).
+        path: Option<PathBuf>,
+        /// Never prompt; accept defaults for any flag not given.
+        #[arg(short, long)]
+        yes: bool,
+        /// Your name, written into `brain/me.md`.
+        #[arg(long)]
+        name: Option<String>,
+        /// Project name, used for `brain/projects/<slug>.md` and `AGENTS.md` (default: folder name).
+        #[arg(long)]
+        project: Option<String>,
+        /// Which agent rules file to write: both (default), agents, or claude.
+        #[arg(long, value_enum)]
+        agent_file: Option<init::AgentFile>,
+        /// Only write the agent rules file and `brain/` (no skills, evals or briefs).
+        #[arg(long)]
+        minimal: bool,
+        /// Create `skills/`, `evals/` and `briefs/` with only their `README.md`.
+        #[arg(long)]
+        no_examples: bool,
+        /// Print what would be created, skipped or appended and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip the "Sidefleet machines" check.
+        #[arg(long)]
+        no_fleet_check: bool,
+        /// Print the result as JSON for scripts.
+        #[arg(long)]
+        json: bool,
+    },
     /// Start Sidefleet on this machine and open the page, signed in: the control plane, a
     /// worker, and its own database in Docker unless DATABASE_URL is set.
     Up {
@@ -366,6 +400,13 @@ async fn main() -> Result<()> {
     init_logging();
 
     match cli.cmd {
+        Cmd::Init { path, yes, name, project, agent_file, minimal, no_examples, dry_run, no_fleet_check, json } => {
+            let opts = init::InitCli { path, yes, name, project, agent_file, minimal, no_examples, dry_run, no_fleet_check, json };
+            if !init::run(opts).await? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Cmd::Up { bind, repos, parallel, no_open, service } => {
             if service {
                 let args = vec!["up".to_string(), "--no-open".into(), "--bind".into(), bind, "--parallel".into(), parallel.to_string(), "--repos".into(), repos];
@@ -1136,12 +1177,61 @@ fn disconnect() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::build_stamp;
+    use super::{build_stamp, init, Cli, Cmd};
+    use clap::Parser;
 
     #[test]
     fn an_unknown_commit_is_filled_in() {
         assert_eq!(build_stamp("2026-11-25 unknown", Some("6c37830ab")), "2026-11-25 6c37830ab");
         assert_eq!(build_stamp("2026-11-25 unknown", None), "2026-11-25 unknown");
         assert_eq!(build_stamp("2026-11-25 6c37830ab", Some("123456789")), "2026-11-25 6c37830ab");
+    }
+
+    #[test]
+    fn parses_init_flags() {
+        let cli = Cli::try_parse_from([
+            "sidefleet",
+            "init",
+            "/tmp/my-app",
+            "-y",
+            "--name",
+            "Mark",
+            "--project",
+            "My App!",
+            "--agent-file",
+            "claude",
+            "--minimal",
+            "--no-examples",
+            "--dry-run",
+            "--no-fleet-check",
+            "--json",
+        ])
+        .unwrap();
+        match cli.cmd {
+            Cmd::Init {
+                path,
+                yes,
+                name,
+                project,
+                agent_file,
+                minimal,
+                no_examples,
+                dry_run,
+                no_fleet_check,
+                json,
+            } => {
+                assert_eq!(path.as_deref(), Some(std::path::Path::new("/tmp/my-app")));
+                assert!(yes);
+                assert_eq!(name.as_deref(), Some("Mark"));
+                assert_eq!(project.as_deref(), Some("My App!"));
+                assert_eq!(agent_file, Some(init::AgentFile::Claude));
+                assert!(minimal);
+                assert!(no_examples);
+                assert!(dry_run);
+                assert!(no_fleet_check);
+                assert!(json);
+            }
+            _ => panic!("expected Cmd::Init"),
+        }
     }
 }

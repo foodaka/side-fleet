@@ -24,6 +24,8 @@ enum Tour {
                 ("onboarding-safety", .newTask),
                 ("first-task", .newTask),
                 ("new-task", .newTask),
+                // The heading on another of its verbs.
+                ("new-task-verb", .newTask),
                 // opencode's models, searched.
                 ("model-search", .newTask),
                 // Antigravity on the VPS, with a Gemini model from its Google sign-in.
@@ -73,6 +75,7 @@ enum Tour {
             ]
             try? await Task.sleep(for: .seconds(2))
             for (name, route) in stops {
+                stores.newTask.verb = name == "new-task-verb" ? 1 : 0
                 if name == "sidebar-projects" { stores.fleet.projects.setView(.project) }
                 if name == "pr-sheet" { stores.prSheetThread = "demo-checkout" }
                 if name == "page-sheet" { stores.openPage = "page-contrast" }

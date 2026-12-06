@@ -117,7 +117,7 @@
 			{@render choice('room-perm', 'Permissions in rooms', 'Room tasks read your teammates’ notes, so a note could steer what they do. Full access lets that reach commands on your machine.', prefs.roomPermission, PERMISSIONS, (v) => prefs.set({ roomPermission: v }))}
 			{@render choice('iso', 'Workspace', 'Own branch lets tasks run side by side. In place works in the checkout, one task per repo at a time.', prefs.workspace, WORKSPACES, (v) => prefs.set({ workspace: v as Workspace }))}
 		</div>
-		<p class="text-[12px] text-muted-foreground">Ask me works with Claude Code only; other agents start with Read &amp; edit files instead. A reply keeps the mode its task was using, and a fork keeps its message’s.</p>
+		<p class="text-[12px] text-muted-foreground">Ask me works with Claude Code and Antigravity; Codex and opencode start with Read &amp; edit files instead. A reply keeps the mode its task was using, and a fork keeps its message’s.</p>
 	</div>
 
 	<!-- Sending -->

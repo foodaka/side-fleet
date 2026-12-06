@@ -2267,7 +2267,7 @@ async fn approvals_end_with_their_run() {
 }
 
 #[tokio::test]
-async fn ask_me_is_for_claude_code() {
+async fn ask_me_is_for_claude_code_and_antigravity() {
     let env = TestEnv::start().await;
     let api = Api::new(&env.base_url);
     let r = api
@@ -2277,6 +2277,13 @@ async fn ask_me_is_for_claude_code() {
         .await
         .unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "t", "agent": "antigravity", "model": "", "repo": "r", "permission_mode": "ask"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED, "Antigravity asks through its hook");
     env.teardown().await;
 }
 

@@ -260,7 +260,7 @@ public final class RoomTaskModel {
         return Format.modelValid(agent: a, model: m) ? m : Format.defaultModel(a)
     }
 
-    /// Only Claude Code can ask you about tool calls; the others fall back to editing files.
+    /// Codex and opencode can't ask you about tool calls; they fall back to editing files.
     public var effectivePerm: String { Format.perms(for: agent).contains { $0.id == perm } ? perm : "acceptEdits" }
     public var defaultPerm: String { prefs.roomPermission(for: agent) }
 

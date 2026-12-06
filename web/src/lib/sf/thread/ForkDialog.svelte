@@ -35,7 +35,7 @@
 		machine = '';
 	});
 
-	// Only Claude Code can ask you about tool calls; the others fall back to editing files.
+	// Codex and opencode can't ask you about tool calls; they fall back to editing files.
 	const effectivePerm = $derived(permsFor(agent).some((p) => p.id === perm) ? perm : 'acceptEdits');
 
 	/** The machine holding the files after this message, if they were kept and it is yours (machines only run their owner's tasks). */

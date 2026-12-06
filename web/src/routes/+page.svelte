@@ -61,7 +61,7 @@
 	// ...including when they arrive from your account after the page opened.
 	$effect(() => { perm = prefs.permission; });
 	$effect(() => { iso = prefs.workspace; });
-	// Only Claude Code can ask you about tool calls; the others fall back to editing files.
+	// Codex and opencode can't ask you about tool calls; they fall back to editing files.
 	const effectivePerm = $derived(permsFor(agent).some((p) => p.id === perm) ? perm : 'acceptEdits');
 	let repo = $state(load('sidefleet_repo'));
 	// Off by default and not remembered: it pushes the task's branch to origin.

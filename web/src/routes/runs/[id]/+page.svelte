@@ -14,7 +14,7 @@
 	import { fleet } from '#lib/sf/state.svelte';
 	import { api } from '#lib/sf/api';
 	import type { AgentId, MergeMethod, PrOptions, Run } from '#lib/sf/types';
-	import { agentName, defaultModel, duration, hasAgent, machineModels, modelValid, repoLabel, scheduled, startTime } from '#lib/sf/format';
+	import { agentName, canAsk, defaultModel, duration, hasAgent, machineModels, modelValid, repoLabel, scheduled, startTime } from '#lib/sf/format';
 	import { Thread } from '#lib/sf/thread.svelte';
 	import StatusPill from '#lib/sf/ui/StatusPill.svelte';
 	import StatusDot from '#lib/sf/ui/StatusDot.svelte';
@@ -144,8 +144,8 @@
 		untrack(() => { agent = a; model = thread!.latest!.model; effort = thread!.latest!.effort ?? ''; });
 	});
 	const switching = $derived(!!threadAgent && agent !== threadAgent);
-	// Only Claude Code can ask you about tool calls; the others fall back to editing files.
-	const replyPerm = $derived(perm === 'ask' && agent !== 'claude' ? 'acceptEdits' : perm);
+	// Codex and opencode can't ask you about tool calls; they fall back to editing files.
+	const replyPerm = $derived(perm === 'ask' && !canAsk(agent) ? 'acceptEdits' : perm);
 	const host = $derived(fleet.workers.filter((w) => w.id === thread?.machine));
 	/** The model this agent last used in the thread, else its default. */
 	const lastModel = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a)?.model ?? defaultModel(a);

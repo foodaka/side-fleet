@@ -291,6 +291,51 @@ fn usage(u: Option<&Value>) -> Value {
     Value::Object(names.iter().filter_map(|(from, to)| u.get(*from).filter(|v| v.is_number()).map(|v| (to.to_string(), v.clone()))).collect())
 }
 
+/// An Antigravity tool call as the policy engine knows it: Claude Code's tool name and
+/// input, with paths as Antigravity gave them. Antigravity's bookkeeping tools map to
+/// Claude Code's, so they count as the agent's own and are not held for a person. A tool
+/// with no counterpart keeps its own name and is treated as protected.
+pub fn claude_call(tool: &str, args: &Value) -> (String, Value) {
+    let s = |keys: &[&str]| keys.iter().find_map(|k| args.get(*k).and_then(Value::as_str)).unwrap_or("").to_string();
+    let path = || s(&["AbsolutePath", "Path", "TargetFile", "path", "file_path"]);
+    match tool {
+        "run_command" => ("Bash".into(), json!({"command": s(&["CommandLine", "command"])})),
+        "view_file" | "read_file" => ("Read".into(), json!({"file_path": path()})),
+        "write_to_file" | "write_file" => ("Write".into(), json!({"file_path": path()})),
+        "replace_file_content" | "multi_replace_file_content" | "edit_file" | "sed_file" => ("Edit".into(), json!({"file_path": path()})),
+        "grep_search" => ("Grep".into(), json!({"pattern": s(&["Query", "Pattern"]), "path": s(&["SearchPath", "SearchDirectory"])})),
+        "find_by_name" => ("Glob".into(), json!({"pattern": s(&["Pattern", "Query"])})),
+        "list_dir" => ("Glob".into(), json!({"pattern": s(&["DirectoryPath", "Path"])})),
+        "search_web" => ("WebSearch".into(), json!({"query": s(&["query", "Query"])})),
+        "read_url_content" | "open_browser_url" => ("WebFetch".into(), json!({"url": s(&["Url", "url"])})),
+        "call_mcp_tool" => (
+            format!("mcp__{}__{}", s(&["ServerName"]), s(&["ToolName"])),
+            args.get("Arguments").cloned().unwrap_or_else(|| json!({})),
+        ),
+        // The agent's plan, questions, subagents and background commands.
+        "update_steps" => ("TodoWrite".into(), args.clone()),
+        "ask_question" => ("AskUserQuestion".into(), args.clone()),
+        "invoke_subagent" | "define_subagent" | "send_message" | "manage_subagents" => ("Task".into(), args.clone()),
+        "command_status" | "manage_task" => ("BashOutput".into(), args.clone()),
+        "list_resources" => ("ListMcpResourcesTool".into(), args.clone()),
+        "read_resource" => ("ReadMcpResourceTool".into(), args.clone()),
+        other => (other.to_string(), args.clone()),
+    }
+}
+
+/// What Antigravity's headless mode says on stderr when it refuses a tool it could not
+/// ask about, for example `jetski: no output produced ... a tool required the "command"
+/// permission that headless mode cannot prompt for, so it was auto-denied. ...`.
+/// Returns the permission that was refused (`command`), or None for any other line.
+pub fn permission_denial(line: &str) -> Option<String> {
+    let l = line.to_lowercase();
+    if !l.contains("permission") || !(l.contains("auto-denied") || l.contains("soft-denied") || l.contains("cannot prompt")) {
+        return None;
+    }
+    let action = line.split_once("required the \"").map(|(_, rest)| rest.split('"').next().unwrap_or_default().trim()).unwrap_or_default();
+    Some(if action.is_empty() { "a tool".to_string() } else { action.to_string() })
+}
+
 /// Tokens in the context window after a reply: what the model read (new and from the
 /// cache) and what it wrote, which the next call reads.
 fn context_tokens(usage: &Value) -> Option<u64> {
@@ -458,6 +503,28 @@ mod tests {
         assert_eq!(e[3].payload["content"], "saved logo.png");
         assert_eq!(e[4].payload["name"], "command_status", "a step without tool_info still shows");
         assert_eq!(e[5].kind, "tool_result");
+    }
+
+    #[test]
+    fn maps_calls_for_the_policy_engine() {
+        let (n, i) = claude_call("run_command", &json!({"CommandLine": "cargo test"}));
+        assert_eq!((n.as_str(), i), ("Bash", json!({"command": "cargo test"})));
+        let (n, i) = claude_call("write_file", &json!({"Path": "/w/a.rs", "Content": "x"}));
+        assert_eq!((n.as_str(), i), ("Write", json!({"file_path": "/w/a.rs"})));
+        let (n, i) = claude_call("call_mcp_tool", &json!({"ServerName": "linter", "ToolName": "run", "Arguments": {"a": 1}}));
+        assert_eq!((n.as_str(), i), ("mcp__linter__run", json!({"a": 1})));
+        assert_eq!(claude_call("update_steps", &json!({})).0, "TodoWrite");
+        assert_eq!(claude_call("schedule", &json!({})).0, "schedule", "a tool with no counterpart keeps its name");
+    }
+
+    #[test]
+    fn spots_the_headless_denial_notice() {
+        let line = "jetski: no output produced - a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. command(<target>)).";
+        assert_eq!(permission_denial(line).as_deref(), Some("command"));
+        assert_eq!(permission_denial("warning: a tool required the \"write_file\" permission and was soft-denied").as_deref(), Some("write_file"));
+        assert_eq!(permission_denial("a permission was soft-denied").as_deref(), Some("a tool"));
+        assert_eq!(permission_denial("Please sign in to view available models."), None);
+        assert_eq!(permission_denial("the command permission is fine"), None);
     }
 
     #[test]

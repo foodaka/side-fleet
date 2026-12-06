@@ -229,10 +229,10 @@ The page's permission modes map onto each agent:
 
 | Mode | Claude Code | Codex | opencode | Antigravity |
 |---|---|---|---|---|
-| Read & edit files | `acceptEdits` | sandbox `workspace-write` (commands run sandboxed, no network) | shell denied | `--mode accept-edits`, commands declined |
+| Read & edit files | `acceptEdits` | sandbox `workspace-write` (commands run sandboxed, no network) | shell denied | `--mode accept-edits`, commands refused (a run that gets nothing done because of that fails, and says why) |
 | Full access | `bypassPermissions` | no sandbox | all permissions granted | `--dangerously-skip-permissions` |
 | Read only | `plan` | sandbox `read-only` | `plan` agent, edits, shell and fetches denied | `--mode plan` |
-| Ask me | `acceptEdits`, other tools asked on the page | not offered yet | not offered yet | not offered yet |
+| Ask me | `acceptEdits`, other tools asked on the page | not offered yet | not offered yet | `--mode accept-edits`, other tools asked on the page by a hook |
 
 With "Ask me", a tool call that `acceptEdits` would refuse shows on the page as a card with
 Approve and Deny, and the thread is marked "Waiting on you" in the sidebar. The agent waits until
@@ -240,6 +240,14 @@ you decide, or denies the call after 15 minutes (`sidefleet run --approval-timeo
 Code's `acceptEdits` already lets simple file commands in the workspace (`mkdir`, `rm`, `ls`)
 through without asking; everything else, such as running a script, a network call or an MCP tool,
 is asked.
+
+Antigravity can't ask anything when it runs headless, so for "Ask me" (and for orgs that enforce
+policies) the worker puts a `PreToolUse` hook for the length of the run in the task's
+`.agents/hooks.json`, next to any hooks the repo already has, and takes it out when the task ends.
+The hook asks the same way Claude Code's does, so every command, fetch and MCP tool, and anything
+outside the workspace, shows on the page. Whatever you have denied in
+`~/.gemini/antigravity-cli/settings.json` still applies, and the hook refuses edits to its own
+file and to that settings file.
 
 Whatever you have already allowed Claude Code on that machine still applies: rules in
 `~/.claude/settings.json`, and the checkout's own `.claude/settings.local.json` (where "don't ask

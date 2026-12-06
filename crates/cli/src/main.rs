@@ -202,7 +202,7 @@ enum Cmd {
         #[arg(long)]
         socket: Option<PathBuf>,
     },
-    /// Internal: the `PreToolUse` hook Claude Code runs before each tool call, which checks it
+    /// Internal: the `PreToolUse` hook Claude Code (and Antigravity, with `--agy`) runs before each tool call, which checks it
     /// against the org's policies through the worker.
     #[command(hide = true)]
     PolicyHook {
@@ -212,6 +212,15 @@ enum Cmd {
         /// The org only watches: never block a call that can't be checked.
         #[arg(long)]
         watch: bool,
+        /// Antigravity's hook protocol instead of Claude Code's.
+        #[arg(long)]
+        agy: bool,
+        /// Antigravity "Ask me": put the calls its `accept-edits` mode refuses to the page.
+        #[arg(long, requires = "agy")]
+        ask: bool,
+        /// Antigravity: don't check the org's policies, only keep the agent out of its settings.
+        #[arg(long, requires = "agy")]
+        no_policy: bool,
     },
     /// Show the saved worker settings and whether the background service is running.
     Status,
@@ -360,7 +369,11 @@ async fn main() -> Result<()> {
         return Ok(sidefleet_worker::approval::serve_mcp_stdio(socket.as_deref())?);
     }
     // Claude Code reads its answer from stdout and stderr: no logging.
-    if let Cmd::PolicyHook { socket, watch } = &cli.cmd {
+    if let Cmd::PolicyHook { socket, watch, agy, ask, no_policy } = &cli.cmd {
+        if *agy {
+            let options = sidefleet_worker::agy_hook::HookOptions { watch: *watch, ask: *ask, policy: !*no_policy };
+            std::process::exit(sidefleet_worker::agy_hook::serve_stdio(socket, options));
+        }
         std::process::exit(sidefleet_worker::approval::serve_hook_stdio(socket, *watch));
     }
     init_logging();

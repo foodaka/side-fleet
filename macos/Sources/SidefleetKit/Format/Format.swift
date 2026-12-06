@@ -194,9 +194,12 @@ public enum Format {
         PermissionInfo(id: "ask", name: "Ask me", hint: "Edits files; asks you here before commands and anything else"),
     ]
 
-    /// The modes an agent offers: only Claude Code can ask you yet.
+    /// Claude Code and Antigravity can ask you about tool calls; Codex and opencode can't yet.
+    public static func canAsk(_ agent: AgentID) -> Bool { agent == .claude || agent == .antigravity }
+
+    /// The modes an agent offers.
     public static func perms(for agent: AgentID) -> [PermissionInfo] {
-        permissions.filter { $0.id != "ask" || agent == .claude }
+        permissions.filter { $0.id != "ask" || canAsk(agent) }
     }
 
     /// What a permission mode means for an agent: Codex maps them onto its sandbox.

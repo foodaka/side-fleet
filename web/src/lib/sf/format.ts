@@ -109,8 +109,11 @@ export const PERMISSIONS = [
 	{ id: 'ask', name: 'Ask me', hint: 'Edits files; asks you here before commands and anything else' }
 ] as const;
 
-/** The modes an agent offers: only Claude Code can ask you yet. */
-export const permsFor = (agent: AgentId) => PERMISSIONS.filter((p) => p.id !== 'ask' || agent === 'claude');
+/** Claude Code and Antigravity can ask you about tool calls; Codex and opencode can't yet. */
+export const canAsk = (agent: string) => agent === 'claude' || agent === 'antigravity';
+
+/** The modes an agent offers. */
+export const permsFor = (agent: AgentId) => PERMISSIONS.filter((p) => p.id !== 'ask' || canAsk(agent));
 
 /** What a permission mode means for an agent: Codex maps them onto its sandbox. */
 export function permHint(id: string, agent: AgentId): string {

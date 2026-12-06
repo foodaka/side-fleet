@@ -282,8 +282,8 @@ impl AgentSpec {
         match self.permission_mode.as_str() {
             "bypassPermissions" => a.push("--dangerously-skip-permissions".into()),
             "plan" => a.extend(["--mode".into(), "plan".into()]),
-            // Nothing relays Antigravity's questions yet, so "Ask me" works like "Read & edit
-            // files": edits go ahead, and what would need asking is declined.
+            // Edits go ahead. What would need asking is refused when headless, except in "Ask me",
+            // where a hook sends it to the page (see [`crate::agy_hook`]).
             "acceptEdits" | ASK_MODE => a.extend(["--mode".into(), "accept-edits".into()]),
             // Antigravity's own default: `auto` where the machine has its sandbox.
             _ => {}
@@ -296,6 +296,23 @@ impl AgentSpec {
             a.push(format!("--add-dir={}", d.to_string_lossy()));
         }
         a
+    }
+
+    /// Antigravity's `.agents/hooks.json` entry for this run: the policy check, "Ask me", or
+    /// both, answered by this run's worker. None when the run needs neither.
+    pub fn antigravity_hook_entry(&self) -> Option<Value> {
+        if self.agent != Agent::Antigravity {
+            return None;
+        }
+        let ask = self.approval.as_ref().filter(|_| self.permission_mode == ASK_MODE);
+        let h = ask.or(self.policy_hook.as_ref())?;
+        let options = crate::agy_hook::HookOptions {
+            // Watching only matters when nobody is asked: an "Ask me" run blocks what is denied.
+            watch: ask.is_none() && h.watch,
+            ask: ask.is_some(),
+            policy: self.policy_hook.is_some(),
+        };
+        Some(crate::agy_hook::hook_entry(&h.exe, &h.socket, h.timeout, options))
     }
 
     /// Environment for the agent process, on top of the worker's own.
@@ -381,6 +398,27 @@ pub async fn execute(
         }
     };
 
+    // Antigravity asks about nothing itself when headless, so its approvals and policy check
+    // come from a hook in the workspace for as long as it runs.
+    let mut _agy_hook = None;
+    if let Some(entry) = spec.antigravity_hook_entry() {
+        match crate::agy_hook::HookFile::install(&spec.cwd, entry) {
+            Ok(f) => _agy_hook = Some(f),
+            Err(e) => {
+                let enforcing = spec.policy_hook.as_ref().is_some_and(|h| !h.watch);
+                let msg = if enforcing {
+                    format!("could not set up the approval hook for Antigravity ({e}), so the org's policies cannot be checked: the run was not started")
+                } else {
+                    format!("could not set up the approval hook for Antigravity ({e}); tool calls that need approval are refused")
+                };
+                send(NewEvent { kind: "error".into(), payload: json!({"message": msg}) }).await;
+                if enforcing {
+                    return Outcome::new(RunStatus::Failed, json!({"error": msg}));
+                }
+            }
+        }
+    }
+
     let mut cmd = crate::detect::agent_command(&spec.bin);
     cmd.args(spec.args())
         .envs(spec.env())
@@ -427,6 +465,8 @@ pub async fn execute(
     // What it printed that wasn't an event, and whether it did any work.
     let mut raw_tail: Vec<String> = Vec::new();
     let mut worked = false;
+    // Antigravity: what it refused because headless mode cannot ask.
+    let mut denied: Vec<String> = Vec::new();
     let mut stopped = false;
     let mut stdout_done = false;
     let mut stderr_done = false;
@@ -456,6 +496,7 @@ pub async fn execute(
                             }
                         }
                         MappedLine::Raw(text) => {
+                            note_denial(spec.agent, &text, &mut denied);
                             if raw_tail.len() < 50 {
                                 raw_tail.push(text.clone());
                             }
@@ -469,6 +510,7 @@ pub async fn execute(
                 match line {
                     Ok(Some(line)) => {
                         let text = sidefleet_core::stream::truncate_bytes(&redact(&line), 2048);
+                        note_denial(spec.agent, &text, &mut denied);
                         if stderr_tail.len() < 50 {
                             stderr_tail.push(text.clone());
                         }
@@ -501,6 +543,9 @@ pub async fn execute(
     }
     let signed_out = if worked { None } else { signed_out_in(spec.agent, final_result.as_ref(), &stderr_tail, &raw_tail) };
     let mut outcome = outcome_of(exit_status, final_result, &stderr_tail, &send).await;
+    if !denied.is_empty() {
+        outcome = report_denials(outcome, &spec, &denied, &send).await;
+    }
     if outcome.status == RunStatus::Failed {
         outcome.usage_limit = usage_limit;
         if let Some(msg) = signed_out {
@@ -509,6 +554,58 @@ pub async fn execute(
         }
     }
     outcome
+}
+
+/// Remember what Antigravity says it refused (see `sidefleet_core::stream_antigravity::permission_denial`).
+fn note_denial(agent: Agent, line: &str, denied: &mut Vec<String>) {
+    if agent != Agent::Antigravity {
+        return;
+    }
+    if let Some(action) = sidefleet_core::stream_antigravity::permission_denial(line) {
+        if !denied.contains(&action) {
+            denied.push(action);
+        }
+    }
+}
+
+/// Antigravity refuses a tool it can't ask about and carries on: with nothing else to say it
+/// still ends "successfully" with an empty answer. When that is all a run came to, it failed,
+/// and says why. A run that did answer keeps its result, with what was refused listed in it.
+async fn report_denials<F, Fut>(mut outcome: Outcome, spec: &AgentSpec, denied: &[String], send: &F) -> Outcome
+where
+    F: Fn(NewEvent) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let answered = outcome.result.get("result").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty());
+    if outcome.status != RunStatus::Succeeded {
+        return outcome;
+    }
+    if answered {
+        if let Some(r) = outcome.result.as_object_mut() {
+            r.insert("permission_denials".into(), json!(denied));
+        }
+        return outcome;
+    }
+    let list = denied.join(", ");
+    let msg = if spec.approval.is_some() && spec.permission_mode == ASK_MODE {
+        format!(
+            "Antigravity was refused permission ({list}) and gave no answer, although Sidefleet's approval hook was set up. \
+The hook may not have run: check that this version of `agy` loads hooks from .agents/hooks.json in the workspace."
+        )
+    } else {
+        let mode = match spec.permission_mode.as_str() {
+            "acceptEdits" => "Read & edit files",
+            "plan" => "Read only",
+            _ => "this permission mode",
+        };
+        format!(
+            "Antigravity needed permission ({list}), and it can't ask when it runs headless, so it was refused and the run ended with no answer. \
+{mode} refuses commands. Run it with \"Ask me\" to approve them from your phone, or with Full access to allow them."
+        )
+    };
+    send(NewEvent { kind: "error".into(), payload: json!({"message": msg}) }).await;
+    let result = std::mem::take(&mut outcome.result);
+    Outcome { status: RunStatus::Failed, result: json!({"error": msg, "permission_denials": denied, "result": result}), ..outcome }
 }
 
 /// The agent's words saying its sign-in expired, looked for in its result, its errors and

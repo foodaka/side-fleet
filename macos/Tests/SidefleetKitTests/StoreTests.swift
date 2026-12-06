@@ -665,6 +665,7 @@ final class StoreTests: XCTestCase {
         prefs.set(\.permission, "ask")
         XCTAssertEqual(prefs.sendKeys(.reply), "⌘↵")
         XCTAssertEqual(prefs.permission(for: .codex), "acceptEdits")
+        XCTAssertEqual(prefs.permission(for: .antigravity), "ask", "Antigravity asks through its hook")
         let again = PrefsStore(defaults: d)
         XCTAssertEqual(again.sendKey, .modEnter)
         XCTAssertEqual(again.diffView, .split)

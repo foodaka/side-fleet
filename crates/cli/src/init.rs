@@ -538,8 +538,7 @@ fn tilde_display(p: &Path) -> String {
 fn check_worker_coverage(worker_env: &HashMap<String, String>, repo_root: &Path) -> WorkerCoverage {
     let raw_repos = worker_env
         .get("SIDEFLEET_REPOS")
-        .map(String::as_str)
-        .map(str::trim)
+        .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or("~");
     let expanded = expand_home(raw_repos);
@@ -946,10 +945,9 @@ fn format_json(
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use std::sync::Mutex;
     use std::time::SystemTime;
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     struct EnvGuard {
         saved: Vec<(String, Option<std::ffi::OsString>)>,
@@ -1023,7 +1021,7 @@ mod tests {
         assert!(report.skipped.is_empty());
         assert!(report.appended.is_empty());
 
-        let expected = vec![
+        let expected: &[&str] = &[
             "AGENTS.md",
             "CLAUDE.md",
             "brain/README.md",
@@ -1084,7 +1082,7 @@ mod tests {
         let report = apply(&plan(&opts, tmp.path()), tmp.path());
 
         assert!(report.errors.is_empty());
-        assert_eq!(report.skipped, vec!["AGENTS.md"]);
+        assert_eq!(report.skipped, ["AGENTS.md"]);
         assert!(report.created.contains(&"CLAUDE.md".to_string()));
         assert!(report.created.contains(&"brain/me.md".to_string()));
         assert_eq!(std::fs::read_to_string(tmp.path().join("AGENTS.md")).unwrap(), custom);
@@ -1099,7 +1097,7 @@ mod tests {
 
         let first = apply(&plan(&opts, tmp.path()), tmp.path());
         assert!(first.errors.is_empty());
-        assert_eq!(first.appended, vec!["CLAUDE.md"]);
+        assert_eq!(first.appended, ["CLAUDE.md"]);
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("CLAUDE.md")).unwrap(),
             "# My Claude notes\n\n@AGENTS.md\n"
@@ -1119,7 +1117,7 @@ mod tests {
         std::fs::write(tmp2.path().join("CLAUDE.md"), already).unwrap();
         let r2 = apply(&plan(&opts, tmp2.path()), tmp2.path());
         assert!(r2.appended.is_empty());
-        assert_eq!(r2.skipped, vec!["CLAUDE.md"]);
+        assert_eq!(r2.skipped, ["CLAUDE.md"]);
         assert_eq!(std::fs::read_to_string(tmp2.path().join("CLAUDE.md")).unwrap(), already);
 
         // When AGENTS.md itself already existed: do not append to CLAUDE.md.
@@ -1128,7 +1126,7 @@ mod tests {
         std::fs::write(tmp3.path().join("CLAUDE.md"), "# Existing claude\n").unwrap();
         let r3 = apply(&plan(&opts, tmp3.path()), tmp3.path());
         assert!(r3.appended.is_empty());
-        assert_eq!(r3.skipped, vec!["AGENTS.md", "CLAUDE.md"]);
+        assert_eq!(r3.skipped, ["AGENTS.md", "CLAUDE.md"]);
         assert_eq!(std::fs::read_to_string(tmp3.path().join("CLAUDE.md")).unwrap(), "# Existing claude\n");
     }
 
@@ -1244,7 +1242,7 @@ mod tests {
 
     #[tokio::test]
     async fn worker_coverage_inside_outside_and_too_deep() {
-        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = ENV_LOCK.lock().await;
         let cfg_dir = tempfile::tempdir().unwrap();
         let repos_root = tempfile::tempdir().unwrap();
         let outside_root = tempfile::tempdir().unwrap();
@@ -1309,8 +1307,8 @@ mod tests {
         let opts = default_opts("demo");
         let report = apply(&plan(&opts, tmp.path()), tmp.path());
         assert!(!report.created.is_empty());
-        assert_eq!(report.skipped, vec!["brain/README.md"]);
-        assert_eq!(report.appended, vec!["CLAUDE.md"]);
+        assert_eq!(report.skipped, ["brain/README.md"]);
+        assert_eq!(report.appended, ["CLAUDE.md"]);
 
         let fleet = FleetReport {
             repo_identity: Some("github.com/mark/demo".into()),
@@ -1329,9 +1327,9 @@ mod tests {
         let skipped: Vec<&str> = parsed["skipped"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
         let appended: Vec<&str> = parsed["appended"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
 
-        assert_eq!(created, report.created.iter().map(String::as_str).collect::<Vec<_>>());
-        assert_eq!(skipped, report.skipped.iter().map(String::as_str).collect::<Vec<_>>());
-        assert_eq!(appended, report.appended.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(report.created, created);
+        assert_eq!(report.skipped, skipped);
+        assert_eq!(report.appended, appended);
 
         for p in created.iter().chain(skipped.iter()).chain(appended.iter()) {
             assert!(text.contains(p), "text output missing path {p}");
@@ -1427,7 +1425,7 @@ mod tests {
         let got = parse_online_machines(&payload, "github.com/mark/my-app").unwrap();
         assert_eq!(
             got,
-            vec![OnlineMachine {
+            [OnlineMachine {
                 name: "Mac mini".into(),
                 agents: vec!["Claude Code".into(), "Codex".into()],
             }]

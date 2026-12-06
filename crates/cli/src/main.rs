@@ -1207,31 +1207,30 @@ mod tests {
             "--json",
         ])
         .unwrap();
-        match cli.cmd {
-            Cmd::Init {
-                path,
-                yes,
-                name,
-                project,
-                agent_file,
-                minimal,
-                no_examples,
-                dry_run,
-                no_fleet_check,
-                json,
-            } => {
-                assert_eq!(path.as_deref(), Some(std::path::Path::new("/tmp/my-app")));
-                assert!(yes);
-                assert_eq!(name.as_deref(), Some("Mark"));
-                assert_eq!(project.as_deref(), Some("My App!"));
-                assert_eq!(agent_file, Some(init::AgentFile::Claude));
-                assert!(minimal);
-                assert!(no_examples);
-                assert!(dry_run);
-                assert!(no_fleet_check);
-                assert!(json);
-            }
-            _ => panic!("expected Cmd::Init"),
-        }
+        let Cmd::Init {
+            path,
+            yes,
+            name,
+            project,
+            agent_file,
+            minimal,
+            no_examples,
+            dry_run,
+            no_fleet_check,
+            json,
+        } = cli.cmd
+        else {
+            panic!("expected Cmd::Init");
+        };
+        assert_eq!(path.as_deref(), Some(std::path::Path::new("/tmp/my-app")));
+        assert!(yes);
+        assert_eq!(name.as_deref(), Some("Mark"));
+        assert_eq!(project.as_deref(), Some("My App!"));
+        assert_eq!(agent_file, Some(init::AgentFile::Claude));
+        assert!(minimal);
+        assert!(no_examples);
+        assert!(dry_run);
+        assert!(no_fleet_check);
+        assert!(json);
     }
 }

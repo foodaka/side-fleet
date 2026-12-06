@@ -39,10 +39,9 @@ const TPL_BRIEFS_README: &str = include_str!("../templates/init/briefs/README.md
 const TPL_BRIEFS_TEMPLATE: &str = include_str!("../templates/init/briefs/TEMPLATE.md");
 const TPL_BRIEFS_DONE_GITKEEP: &str = include_str!("../templates/init/briefs/done/.gitkeep");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum AgentFile {
     /// Put rules in AGENTS.md and link to it from CLAUDE.md (`@AGENTS.md`).
-    #[default]
     Both,
     /// Write AGENTS.md only.
     Agents,
@@ -69,6 +68,8 @@ pub struct InitCli {
 pub struct PlanOpts {
     pub name: String,
     pub project: String,
+    /// The person named the project, rather than it being taken from the folder.
+    pub project_given: bool,
     pub project_slug: String,
     pub date: String,
     pub agent_file: AgentFile,

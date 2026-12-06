@@ -3,6 +3,7 @@
 //! whether this machine's Sidefleet worker (and optionally the fleet) can see it.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -525,6 +526,15 @@ fn parse_env_file(contents: &str) -> HashMap<String, String> {
     map
 }
 
+fn tilde_display(p: &Path) -> String {
+    let s = up::tilde(p);
+    if s == "~/" {
+        "~".into()
+    } else {
+        s
+    }
+}
+
 fn check_worker_coverage(worker_env: &HashMap<String, String>, repo_root: &Path) -> WorkerCoverage {
     let raw_repos = worker_env
         .get("SIDEFLEET_REPOS")
@@ -535,7 +545,8 @@ fn check_worker_coverage(worker_env: &HashMap<String, String>, repo_root: &Path)
     let expanded = expand_home(raw_repos);
     let repos_canon = std::fs::canonicalize(&expanded).unwrap_or_else(|_| expanded.clone());
     let repo_canon = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-    let repos_display = up::tilde(&expanded);
+    let repos_display = tilde_display(&expanded);
+    let suggested = tilde_display(repo_canon.parent().unwrap_or(&repo_canon));
 
     match repo_canon.strip_prefix(&repos_canon) {
         Ok(rel) => {
@@ -543,7 +554,6 @@ fn check_worker_coverage(worker_env: &HashMap<String, String>, repo_root: &Path)
             if depth <= DEFAULT_SCAN_DEPTH {
                 WorkerCoverage::Included { repos_display, depth }
             } else {
-                let suggested = up::tilde(repo_root.parent().unwrap_or(repo_root));
                 WorkerCoverage::TooDeep {
                     repos_display,
                     depth,
@@ -551,13 +561,10 @@ fn check_worker_coverage(worker_env: &HashMap<String, String>, repo_root: &Path)
                 }
             }
         }
-        Err(_) => {
-            let suggested = up::tilde(repo_root.parent().unwrap_or(repo_root));
-            WorkerCoverage::Outside {
-                repos_display,
-                suggested_repos: suggested,
-            }
-        }
+        Err(_) => WorkerCoverage::Outside {
+            repos_display,
+            suggested_repos: suggested,
+        },
     }
 }
 
@@ -760,9 +767,9 @@ fn git_add_targets(opts: &PlanOpts) -> String {
 
 fn format_dry_run(root: &Path, is_git: bool, actions: &[Action], fleet: Option<&FleetReport>) -> String {
     let mut out = String::new();
-    out.push_str(&format!("Dry run in {} (no files written)\n", root.display()));
+    let _ = writeln!(out, "Dry run in {} (no files written)", root.display());
     if !is_git {
-        out.push_str("Warning: this folder is not a git checkout. Sidefleet machines only run tasks in git checkouts.\n");
+        let _ = writeln!(out, "Warning: this folder is not a git checkout. Sidefleet machines only run tasks in git checkouts.");
     }
     out.push('\n');
     let width = actions
@@ -779,16 +786,16 @@ fn format_dry_run(root: &Path, is_git: bool, actions: &[Action], fleet: Option<&
     for action in actions {
         match action {
             Action::Create { path, .. } => {
-                out.push_str(&format!("  {:<width$}create\n", rel_display(path)));
+                let _ = writeln!(out, "  {:<width$}create", rel_display(path));
             }
             Action::Skip { path } => {
-                out.push_str(&format!("  {:<width$}skip (exists)\n", rel_display(path)));
+                let _ = writeln!(out, "  {:<width$}skip (exists)", rel_display(path));
             }
             Action::Append { path, .. } => {
-                out.push_str(&format!("  {:<width$}append\n", rel_display(path)));
+                let _ = writeln!(out, "  {:<width$}append", rel_display(path));
             }
             Action::Error { path, message } => {
-                out.push_str(&format!("  {:<width$}error ({message})\n", rel_display(path)));
+                let _ = writeln!(out, "  {:<width$}error ({message})", rel_display(path));
             }
         }
     }
@@ -810,9 +817,9 @@ fn format_text(
     fleet: Option<&FleetReport>,
 ) -> String {
     let mut out = String::new();
-    out.push_str(&format!("Set up an agent workspace in {}\n", root.display()));
+    let _ = writeln!(out, "Set up an agent workspace in {}", root.display());
     if !is_git {
-        out.push_str("Warning: this folder is not a git checkout. Sidefleet machines only run tasks in git checkouts.\n");
+        let _ = writeln!(out, "Warning: this folder is not a git checkout. Sidefleet machines only run tasks in git checkouts.");
     }
 
     if report.created.is_empty() && report.appended.is_empty() && report.errors.is_empty() {
@@ -820,31 +827,31 @@ fn format_text(
     }
 
     if !report.created.is_empty() {
-        out.push_str(&format!("\nCreated ({})\n", report.created.len()));
+        let _ = writeln!(out, "\nCreated ({})", report.created.len());
         for p in &report.created {
-            out.push_str(&format!("  {p}\n"));
+            let _ = writeln!(out, "  {p}");
         }
     }
 
     if !report.appended.is_empty() {
-        out.push_str(&format!("\nAdded to ({})\n", report.appended.len()));
+        let _ = writeln!(out, "\nAdded to ({})", report.appended.len());
         for p in &report.appended {
-            out.push_str(&format!("  {p}  linked @AGENTS.md\n"));
+            let _ = writeln!(out, "  {p}  linked @AGENTS.md");
         }
     }
 
     if !report.skipped.is_empty() {
-        out.push_str(&format!("\nLeft alone ({})\n", report.skipped.len()));
+        let _ = writeln!(out, "\nLeft alone ({})", report.skipped.len());
         let width = report.skipped.iter().map(String::len).max().unwrap_or(10) + 2;
         for p in &report.skipped {
-            out.push_str(&format!("  {p:<width$}already there\n"));
+            let _ = writeln!(out, "  {p:<width$}already there");
         }
     }
 
     if !report.errors.is_empty() {
-        out.push_str(&format!("\nErrors ({})\n", report.errors.len()));
+        let _ = writeln!(out, "\nErrors ({})", report.errors.len());
         for e in &report.errors {
-            out.push_str(&format!("  {}: {}\n", e.path, e.message));
+            let _ = writeln!(out, "  {}: {}", e.path, e.message);
         }
     }
 
@@ -860,9 +867,9 @@ fn format_text(
     out.push_str("  1. Fill in brain/me.md and brain/voice.md (5 minutes).\n");
     if !opts.minimal && !opts.no_examples {
         out.push_str("  2. Write your first brief from briefs/TEMPLATE.md.\n");
-        out.push_str(&format!("  3. Commit the new files: git add {}\n", git_add_targets(opts)));
+        let _ = writeln!(out, "  3. Commit the new files: git add {}", git_add_targets(opts));
     } else {
-        out.push_str(&format!("  2. Commit the new files: git add {}\n", git_add_targets(opts)));
+        let _ = writeln!(out, "  2. Commit the new files: git add {}", git_add_targets(opts));
     }
 
     out
@@ -1296,10 +1303,15 @@ mod tests {
     fn json_output_parses_and_matches_text_paths() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("CLAUDE.md"), "# Existing\n").unwrap();
-        std::fs::write(tmp.path().join("brain/README.md"), "").ok(); // brain/ doesn't exist yet
+        std::fs::create_dir_all(tmp.path().join("brain")).unwrap();
+        std::fs::write(tmp.path().join("brain/README.md"), "# Keep me\n").unwrap();
 
         let opts = default_opts("demo");
         let report = apply(&plan(&opts, tmp.path()), tmp.path());
+        assert!(!report.created.is_empty());
+        assert_eq!(report.skipped, vec!["brain/README.md"]);
+        assert_eq!(report.appended, vec!["CLAUDE.md"]);
+
         let fleet = FleetReport {
             repo_identity: Some("github.com/mark/demo".into()),
             worker: WorkerCoverage::NotConnected,
@@ -1324,6 +1336,60 @@ mod tests {
         for p in created.iter().chain(skipped.iter()).chain(appended.iter()) {
             assert!(text.contains(p), "text output missing path {p}");
         }
+    }
+
+    #[tokio::test]
+    async fn run_returns_false_on_wrong_kind_and_err_on_missing_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("brain"), "not a directory").unwrap();
+
+        let ok = run(InitCli {
+            path: Some(tmp.path().to_path_buf()),
+            yes: true,
+            name: None,
+            project: Some("demo".into()),
+            agent_file: None,
+            minimal: false,
+            no_examples: false,
+            dry_run: false,
+            no_fleet_check: true,
+            json: true,
+        })
+        .await
+        .unwrap();
+        assert!(!ok, "wrong-kind path must return false so main exits 1");
+        assert!(tmp.path().join("AGENTS.md").is_file());
+
+        let missing = tmp.path().join("does-not-exist");
+        let err = run(InitCli {
+            path: Some(missing),
+            yes: true,
+            name: None,
+            project: None,
+            agent_file: None,
+            minimal: false,
+            no_examples: false,
+            dry_run: false,
+            no_fleet_check: true,
+            json: false,
+        })
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("does not exist"));
+    }
+
+    #[test]
+    fn directory_where_file_is_needed_is_reported_and_rest_succeeds() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("AGENTS.md")).unwrap();
+
+        let opts = default_opts("demo");
+        let report = apply(&plan(&opts, tmp.path()), tmp.path());
+
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0].path, "AGENTS.md");
+        assert!(tmp.path().join("CLAUDE.md").is_file());
+        assert!(tmp.path().join("brain/me.md").is_file());
     }
 
     #[test]

@@ -39,10 +39,9 @@ const TPL_BRIEFS_README: &str = include_str!("../templates/init/briefs/README.md
 const TPL_BRIEFS_TEMPLATE: &str = include_str!("../templates/init/briefs/TEMPLATE.md");
 const TPL_BRIEFS_DONE_GITKEEP: &str = include_str!("../templates/init/briefs/done/.gitkeep");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum AgentFile {
     /// Put rules in AGENTS.md and link to it from CLAUDE.md (`@AGENTS.md`).
-    #[default]
     Both,
     /// Write AGENTS.md only.
     Agents,
@@ -69,6 +68,8 @@ pub struct InitCli {
 pub struct PlanOpts {
     pub name: String,
     pub project: String,
+    /// The person named the project, rather than it being taken from the folder.
+    pub project_given: bool,
     pub project_slug: String,
     pub date: String,
     pub agent_file: AgentFile,
@@ -103,6 +104,8 @@ pub struct PathError {
 /// Local worker and optional remote fleet reachability for the repo.
 #[derive(Debug, Clone)]
 pub struct FleetReport {
+    /// False when there's no `origin`; an `origin` that is a local path has no identity either.
+    pub has_origin: bool,
     pub repo_identity: Option<String>,
     pub worker: WorkerCoverage,
     pub remote: RemoteCheck,
@@ -111,8 +114,12 @@ pub struct FleetReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerCoverage {
     NotConnected,
+    /// The folder isn't in a git checkout, which is all a worker looks for.
+    NoCheckout,
     Included { repos_display: String, depth: usize },
     TooDeep { repos_display: String, depth: usize, suggested_repos: String },
+    /// In a place the scan doesn't enter: a hidden or build folder, or another checkout.
+    Skipped { repos_display: String, suggested_repos: String },
     Outside { repos_display: String, suggested_repos: String },
 }
 
@@ -152,13 +159,12 @@ pub async fn run(cli: InitCli) -> Result<bool> {
         None => String::new(),
     };
     let project = match cli.project {
-        Some(p) => p,
-        None if interactive => {
-            let answer = prompt_line(&format!("Project name [{default_project}]: "))?;
-            if answer.is_empty() { default_project } else { answer }
-        }
-        None => default_project,
+        Some(p) => p.trim().to_string(),
+        None if interactive => prompt_line(&format!("Project name [{default_project}]: "))?,
+        None => String::new(),
     };
+    let project_given = !project.is_empty();
+    let project = if project_given { project } else { default_project };
     let agent_file = match cli.agent_file {
         Some(af) => af,
         None if interactive => prompt_agent_file()?,
@@ -169,6 +175,7 @@ pub async fn run(cli: InitCli) -> Result<bool> {
         name,
         project_slug: project_slug(&project),
         project,
+        project_given,
         date: today_local(),
         agent_file,
         minimal: cli.minimal,
@@ -181,7 +188,7 @@ pub async fn run(cli: InitCli) -> Result<bool> {
     } else {
         apply(&actions, &root)
     };
-    let is_git = is_git_checkout(&root);
+    let is_git = checkout_root(&root).is_some();
     let fleet = if cli.no_fleet_check {
         None
     } else {
@@ -194,7 +201,7 @@ pub async fn run(cli: InitCli) -> Result<bool> {
     } else if cli.dry_run {
         print!("{}", format_dry_run(&root, is_git, &actions, fleet.as_ref()));
     } else {
-        print!("{}", format_text(&root, is_git, &opts, &report, fleet.as_ref()));
+        print!("{}", format_text(&root, is_git, &report, fleet.as_ref()));
     }
 
     Ok(report.errors.is_empty())
@@ -272,8 +279,27 @@ fn render(template: &str, opts: &PlanOpts) -> String {
         .replace("{{date}}", &opts.date)
 }
 
-fn references_agents_md(content: &str) -> bool {
-    content.lines().any(|l| l.trim() == "@AGENTS.md") || content.contains("AGENTS.md")
+/// What to append to the existing `CLAUDE.md` at `path` so it reads `AGENTS.md` too. None
+/// when it mentions it already, and for anything but a plain text file: a symlink may lead
+/// to rules shared with other repos.
+fn claude_md_addition(path: &Path) -> Option<&'static str> {
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let existing = std::fs::read_to_string(path).ok()?;
+    if existing.contains("AGENTS.md") {
+        return None;
+    }
+    Some(if existing.is_empty() || existing.ends_with('\n') { "\n@AGENTS.md\n" } else { "\n\n@AGENTS.md\n" })
+}
+
+/// Whether `brain/projects/` already has a page for some project.
+fn has_project_page(root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root.join("brain/projects")) else { return false };
+    entries.filter_map(|e| e.ok()).any(|e| {
+        let path = e.path();
+        path.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) && !e.file_name().eq_ignore_ascii_case("README.md") && path.is_file()
+    })
 }
 
 fn rel_display(path: &Path) -> String {
@@ -379,31 +405,19 @@ pub fn plan(opts: &PlanOpts, root: &Path) -> Vec<Action> {
             continue;
         }
 
-        if exists {
-            if rel == Path::new("CLAUDE.md") && opts.agent_file == AgentFile::Both && !agents_existed {
-                match std::fs::read_to_string(&full) {
-                    Ok(existing) if !references_agents_md(&existing) => {
-                        let addition = if existing.is_empty() || existing.ends_with('\n') {
-                            "\n@AGENTS.md\n"
-                        } else {
-                            "\n\n@AGENTS.md\n"
-                        };
-                        actions.push(Action::Append {
-                            path: rel,
-                            content: addition.into(),
-                        });
-                    }
-                    Ok(_) => actions.push(Action::Skip { path: rel }),
-                    Err(e) => actions.push(Action::Error {
-                        path: rel,
-                        message: format!("could not read existing file: {e}"),
-                    }),
-                }
-            } else {
-                actions.push(Action::Skip { path: rel });
-            }
-        } else {
+        // An earlier run may have made this repo's page under another name: don't add a second.
+        if !exists && !opts.project_given && rel.starts_with("brain/projects") && has_project_page(root) {
+            continue;
+        }
+
+        if !exists {
             actions.push(Action::Create { path: rel, content });
+            continue;
+        }
+        let may_append = rel == Path::new("CLAUDE.md") && opts.agent_file == AgentFile::Both && !agents_existed;
+        match may_append.then(|| claude_md_addition(&full)).flatten() {
+            Some(addition) => actions.push(Action::Append { path: rel, content: addition.into() }),
+            None => actions.push(Action::Skip { path: rel }),
         }
     }
 
@@ -449,6 +463,8 @@ pub fn apply(actions: &[Action], root: &Path) -> Report {
                     .and_then(|mut f| f.write_all(content.as_bytes()));
                 match res {
                     Ok(()) => report.created.push(rel_display(path)),
+                    // Something else made it since the plan: it's theirs.
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists && !full.is_dir() => report.skipped.push(rel_display(path)),
                     Err(e) => report.errors.push(PathError {
                         path: rel_display(path),
                         message: e.to_string(),
@@ -485,14 +501,12 @@ pub fn apply(actions: &[Action], root: &Path) -> Report {
 
 // ---- Sidefleet connection check ----
 
-fn is_git_checkout(root: &Path) -> bool {
-    root.join(".git").exists()
+/// The top of the git checkout `dir` is in.
+fn checkout_root(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|d| d.join(".git").exists())
 }
 
 fn origin_remote_url(root: &Path) -> Option<String> {
-    if !is_git_checkout(root) {
-        return None;
-    }
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -545,25 +559,24 @@ fn check_worker_coverage(worker_env: &HashMap<String, String>, repo_root: &Path)
     let repos_canon = std::fs::canonicalize(&expanded).unwrap_or_else(|_| expanded.clone());
     let repo_canon = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     let repos_display = tilde_display(&expanded);
-    let suggested = tilde_display(repo_canon.parent().unwrap_or(&repo_canon));
+    // A scan stops at the first checkout it meets, so a parent that is one wouldn't do.
+    let suggested_repos = tilde_display(repo_canon.parent().filter(|p| !p.join(".git").exists()).unwrap_or(&repo_canon));
 
-    match repo_canon.strip_prefix(&repos_canon) {
-        Ok(rel) => {
-            let depth = rel.components().count();
-            if depth <= DEFAULT_SCAN_DEPTH {
-                WorkerCoverage::Included { repos_display, depth }
-            } else {
-                WorkerCoverage::TooDeep {
-                    repos_display,
-                    depth,
-                    suggested_repos: suggested,
-                }
-            }
-        }
-        Err(_) => WorkerCoverage::Outside {
-            repos_display,
-            suggested_repos: suggested,
-        },
+    let Ok(rel) = repo_canon.strip_prefix(&repos_canon) else {
+        return WorkerCoverage::Outside { repos_display, suggested_repos };
+    };
+    let depth = rel.components().count();
+    let in_skipped_folder = rel.components().any(|c| {
+        let name = c.as_os_str().to_string_lossy();
+        name.starts_with('.') || sidefleet_worker::detect::SKIP_DIRS.contains(&&*name)
+    });
+    let in_other_checkout = repo_canon.ancestors().skip(1).take(depth).any(|d| d.join(".git").exists());
+    if in_skipped_folder || in_other_checkout {
+        WorkerCoverage::Skipped { repos_display, suggested_repos }
+    } else if depth > DEFAULT_SCAN_DEPTH {
+        WorkerCoverage::TooDeep { repos_display, depth, suggested_repos }
+    } else {
+        WorkerCoverage::Included { repos_display, depth }
     }
 }
 
@@ -615,22 +628,37 @@ fn parse_online_machines(val: &Value, repo_id: &str) -> Result<Vec<OnlineMachine
     Ok(machines)
 }
 
+/// Why the fleet check failed, without the address, which may hold a password.
+fn request_error(e: reqwest::Error) -> String {
+    if e.is_timeout() {
+        "the control plane didn't answer within 5 seconds".into()
+    } else if e.is_connect() {
+        "couldn't reach the control plane".into()
+    } else if e.is_builder() {
+        "the control plane's address or the API token isn't valid".into()
+    } else if e.is_decode() {
+        "invalid JSON response".into()
+    } else {
+        e.without_url().to_string()
+    }
+}
+
 async fn check_remote_fleet(control_url: &str, token: &str, repo_id: &str) -> RemoteCheck {
     let client = match reqwest::Client::builder().timeout(Duration::from_secs(5)).build() {
         Ok(c) => c,
-        Err(e) => return RemoteCheck::Error(sidefleet_core::redact(&e.to_string())),
+        Err(e) => return RemoteCheck::Error(request_error(e)),
     };
     let url = format!("{}/v1/workers", control_url.trim_end_matches('/'));
     let resp = match client.get(&url).bearer_auth(token).send().await {
         Ok(r) => r,
-        Err(e) => return RemoteCheck::Error(sidefleet_core::redact(&e.to_string())),
+        Err(e) => return RemoteCheck::Error(request_error(e)),
     };
     if !resp.status().is_success() {
         return RemoteCheck::Error(format!("HTTP {}", resp.status()));
     }
     let val: Value = match resp.json().await {
         Ok(v) => v,
-        Err(_) => return RemoteCheck::Error("invalid JSON response".into()),
+        Err(e) => return RemoteCheck::Error(request_error(e)),
     };
     match parse_online_machines(&val, repo_id) {
         Ok(machines) => RemoteCheck::Machines(machines),
@@ -640,7 +668,9 @@ async fn check_remote_fleet(control_url: &str, token: &str, repo_id: &str) -> Re
 
 /// Inspect repo identity, local worker settings, and optionally online fleet machines.
 pub async fn fleet_report(root: &Path) -> FleetReport {
-    let repo_identity = origin_remote_url(root).and_then(|u| sidefleet_worker::detect::identity_for(&u));
+    let checkout = checkout_root(root);
+    let origin = checkout.and_then(origin_remote_url);
+    let repo_identity = origin.as_deref().and_then(sidefleet_worker::detect::identity_for);
 
     let env_path = worker_env_path();
     let worker_env = if env_path.exists() {
@@ -649,9 +679,10 @@ pub async fn fleet_report(root: &Path) -> FleetReport {
         None
     };
 
-    let worker = match &worker_env {
-        Some(vars) => check_worker_coverage(vars, root),
-        None => WorkerCoverage::NotConnected,
+    let worker = match (&worker_env, checkout) {
+        (None, _) => WorkerCoverage::NotConnected,
+        (Some(_), None) => WorkerCoverage::NoCheckout,
+        (Some(vars), Some(checkout)) => check_worker_coverage(vars, checkout),
     };
 
     let control_url = env_nonempty("SIDEFLEET_CONTROL_URL").or_else(|| {
@@ -668,19 +699,20 @@ pub async fn fleet_report(root: &Path) -> FleetReport {
         _ => RemoteCheck::Skipped,
     };
 
-    FleetReport {
-        repo_identity,
-        worker,
-        remote,
-    }
+    FleetReport { has_origin: origin.is_some(), repo_identity, worker, remote }
 }
 
 // ---- formatting ----
+
+fn look_there_instead(repos: &str, suggested: &str) -> String {
+    format!("  Run `sidefleet connect --repos {suggested}` so it looks there (instead of {repos}) and picks it up.")
+}
 
 fn format_fleet_lines(fleet: &FleetReport) -> Vec<String> {
     let mut lines = Vec::new();
     match &fleet.repo_identity {
         Some(id) => lines.push(format!("  This repo: {id}")),
+        None if fleet.has_origin => lines.push("  The `origin` remote isn't on a git host, so Sidefleet machines can't match this repo across machines.".into()),
         None => lines.push(
             "  No `origin` remote yet, so Sidefleet machines can't match this repo across machines. Add one with `git remote add origin <url>`."
                 .into(),
@@ -699,28 +731,20 @@ fn format_fleet_lines(fleet: &FleetReport) -> Vec<String> {
             ));
             lines.push("  It will offer this repo on the Machines page after its next scan.".into());
         }
-        WorkerCoverage::TooDeep {
-            repos_display,
-            depth,
-            suggested_repos,
-        } => {
-            lines.push(format!(
-                "  This machine's worker looks in {repos_display} ({DEFAULT_SCAN_DEPTH} levels), but this repo is {depth} levels deep (past the {DEFAULT_SCAN_DEPTH}-level scan depth)."
-            ));
-            lines.push(format!(
-                "  Use `--repos {suggested_repos}` (e.g. `sidefleet connect --repos {suggested_repos}`) so this machine picks it up."
-            ));
+        WorkerCoverage::NoCheckout => lines.push("  This machine's worker only finds git checkouts. Run `git init` here first.".into()),
+        WorkerCoverage::TooDeep { repos_display, depth, suggested_repos } => {
+            lines.push(format!("  This machine's worker looks in {repos_display} ({DEFAULT_SCAN_DEPTH} levels), but this repo is {depth} levels deep."));
+            lines.push(look_there_instead(repos_display, suggested_repos));
         }
-        WorkerCoverage::Outside {
-            repos_display,
-            suggested_repos,
-        } => {
+        WorkerCoverage::Skipped { repos_display, suggested_repos } => {
             lines.push(format!(
-                "  This machine's worker looks in {repos_display} ({DEFAULT_SCAN_DEPTH} levels), which does not include this repo."
+                "  This machine's worker looks in {repos_display}, but skips hidden folders, build folders and checkouts inside another one, so it won't see this repo."
             ));
-            lines.push(format!(
-                "  Use `--repos {suggested_repos}` (e.g. `sidefleet connect --repos {suggested_repos}`) so this machine picks it up."
-            ));
+            lines.push(look_there_instead(repos_display, suggested_repos));
+        }
+        WorkerCoverage::Outside { repos_display, suggested_repos } => {
+            lines.push(format!("  This machine's worker looks in {repos_display} ({DEFAULT_SCAN_DEPTH} levels), which does not include this repo."));
+            lines.push(look_there_instead(repos_display, suggested_repos));
         }
     }
     match &fleet.remote {
@@ -745,23 +769,34 @@ fn format_fleet_lines(fleet: &FleetReport) -> Vec<String> {
     lines
 }
 
-fn git_add_targets(opts: &PlanOpts) -> String {
-    let mut parts = Vec::new();
-    match opts.agent_file {
-        AgentFile::Both => {
-            parts.push("AGENTS.md");
-            parts.push("CLAUDE.md");
+/// The files and top folders this run wrote to, for `git add`. Files left alone stay out,
+/// so the person's own edits to them aren't staged by accident.
+fn git_add_targets(report: &Report) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for path in report.created.iter().chain(&report.appended) {
+        let top = path.split('/').next().unwrap_or(path);
+        if !parts.contains(&top) {
+            parts.push(top);
         }
-        AgentFile::Agents => parts.push("AGENTS.md"),
-        AgentFile::Claude => parts.push("CLAUDE.md"),
-    }
-    parts.push("brain");
-    if !opts.minimal {
-        parts.push("skills");
-        parts.push("evals");
-        parts.push("briefs");
     }
     parts.join(" ")
+}
+
+/// What to do after this run, leaving out steps for files it didn't write.
+fn next_steps(is_git: bool, report: &Report) -> Vec<String> {
+    let created = |p: &str| report.created.iter().any(|c| c == p);
+    let mut steps = Vec::new();
+    if created("brain/me.md") || created("brain/voice.md") {
+        steps.push("Fill in brain/me.md and brain/voice.md (5 minutes).".to_string());
+    }
+    if created("briefs/TEMPLATE.md") {
+        steps.push("Write your first brief from briefs/TEMPLATE.md.".to_string());
+    }
+    let targets = git_add_targets(report);
+    if is_git && !targets.is_empty() {
+        steps.push(format!("Commit the new files: git add {targets}"));
+    }
+    steps
 }
 
 fn format_dry_run(root: &Path, is_git: bool, actions: &[Action], fleet: Option<&FleetReport>) -> String {
@@ -811,7 +846,6 @@ fn format_dry_run(root: &Path, is_git: bool, actions: &[Action], fleet: Option<&
 fn format_text(
     root: &Path,
     is_git: bool,
-    opts: &PlanOpts,
     report: &Report,
     fleet: Option<&FleetReport>,
 ) -> String {
@@ -862,13 +896,12 @@ fn format_text(
         }
     }
 
-    out.push_str("\nNext\n");
-    out.push_str("  1. Fill in brain/me.md and brain/voice.md (5 minutes).\n");
-    if !opts.minimal && !opts.no_examples {
-        out.push_str("  2. Write your first brief from briefs/TEMPLATE.md.\n");
-        let _ = writeln!(out, "  3. Commit the new files: git add {}", git_add_targets(opts));
-    } else {
-        let _ = writeln!(out, "  2. Commit the new files: git add {}", git_add_targets(opts));
+    let steps = next_steps(is_git, report);
+    if !steps.is_empty() {
+        out.push_str("\nNext\n");
+        for (i, step) in steps.iter().enumerate() {
+            let _ = writeln!(out, "  {}. {step}", i + 1);
+        }
     }
 
     out
@@ -889,6 +922,12 @@ fn format_json(
     let fleet_val = fleet.map(|f| {
         let worker = match &f.worker {
             WorkerCoverage::NotConnected => json!({ "status": "not_connected" }),
+            WorkerCoverage::NoCheckout => json!({ "status": "no_checkout" }),
+            WorkerCoverage::Skipped { repos_display, suggested_repos } => json!({
+                "status": "skipped",
+                "repos": repos_display,
+                "suggested_repos": suggested_repos,
+            }),
             WorkerCoverage::Included { repos_display, depth } => json!({
                 "status": "included",
                 "repos": repos_display,
@@ -983,6 +1022,7 @@ mod tests {
             name: String::new(),
             project_slug: project_slug(project),
             project: project.to_string(),
+            project_given: false,
             date: "2026-12-06".into(),
             agent_file: AgentFile::Both,
             minimal: false,
@@ -1068,8 +1108,88 @@ mod tests {
         assert_eq!(second.skipped.len(), before.len());
         assert_eq!(before, after, "file contents and mtimes must not change");
 
-        let text = format_text(tmp.path(), true, &opts, &second, None);
+        let text = format_text(tmp.path(), true, &second, None);
         assert!(text.contains("Everything was already there."));
+        assert!(!text.contains("git add"), "nothing new to commit");
+    }
+
+    #[test]
+    fn a_second_project_page_is_only_made_when_asked_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut named = default_opts("My App!");
+        named.project_given = true;
+        apply(&plan(&named, tmp.path()), tmp.path());
+
+        // Later without --project: the folder's name isn't the page's.
+        let report = apply(&plan(&default_opts("folder"), tmp.path()), tmp.path());
+        assert!(report.created.is_empty(), "{:?}", report.created);
+        assert!(!tmp.path().join("brain/projects/folder.md").exists());
+
+        // Asked for by name, it's made.
+        let mut second = default_opts("Second");
+        second.project_given = true;
+        let report = apply(&plan(&second, tmp.path()), tmp.path());
+        assert_eq!(report.created, ["brain/projects/second.md"]);
+
+        // A README.md or a file that isn't a page doesn't count as one.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("brain/projects")).unwrap();
+        std::fs::write(tmp.path().join("brain/projects/README.md"), "# Projects\n").unwrap();
+        std::fs::write(tmp.path().join("brain/projects/notes.txt"), "").unwrap();
+        apply(&plan(&default_opts("folder"), tmp.path()), tmp.path());
+        assert!(tmp.path().join("brain/projects/folder.md").is_file());
+    }
+
+    #[test]
+    fn a_file_made_after_the_plan_is_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let actions = plan(&default_opts("demo"), tmp.path());
+        std::fs::write(tmp.path().join("AGENTS.md"), "mine\n").unwrap();
+        let report = apply(&actions, tmp.path());
+        assert!(report.errors.is_empty());
+        assert_eq!(report.skipped, ["AGENTS.md"]);
+        assert_eq!(std::fs::read_to_string(tmp.path().join("AGENTS.md")).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn a_claude_md_that_is_not_plain_text_is_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("CLAUDE.md"), [0xff, 0xfe, b'h', 0]).unwrap();
+        let report = apply(&plan(&default_opts("demo"), tmp.path()), tmp.path());
+        assert!(report.errors.is_empty());
+        assert_eq!(report.skipped, ["CLAUDE.md"]);
+        assert_eq!(std::fs::read(tmp.path().join("CLAUDE.md")).unwrap(), [0xff, 0xfe, b'h', 0]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_claude_md_is_not_written_through() {
+        let shared = tempfile::tempdir().unwrap();
+        let rules = shared.path().join("rules.md");
+        std::fs::write(&rules, "# Shared rules\n").unwrap();
+        // A dangling link too: creating a file there would write where it points.
+        let dangling = shared.path().join("missing.md");
+        for target in [&rules, &dangling] {
+            let tmp = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(target, tmp.path().join("CLAUDE.md")).unwrap();
+            let report = apply(&plan(&default_opts("demo"), tmp.path()), tmp.path());
+            assert!(report.errors.is_empty());
+            assert_eq!(report.skipped, ["CLAUDE.md"]);
+        }
+        assert_eq!(std::fs::read_to_string(&rules).unwrap(), "# Shared rules\n");
+        assert!(!dangling.exists());
+    }
+
+    #[test]
+    fn next_steps_name_only_what_was_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("CLAUDE.md"), "Read AGENTS.md\n").unwrap();
+        let report = apply(&plan(&default_opts("demo"), tmp.path()), tmp.path());
+        let text = format_text(tmp.path(), true, &report, None);
+        assert!(text.contains("  1. Fill in brain/me.md"));
+        assert!(text.contains("  3. Commit the new files: git add AGENTS.md brain skills evals briefs\n"));
+        // Nowhere to commit to.
+        assert!(!format_text(tmp.path(), false, &report, None).contains("git add"));
     }
 
     #[test]
@@ -1252,7 +1372,7 @@ mod tests {
         let too_deep = repos_root.path().join("a/b/c/my-app");
         let outside = outside_root.path().join("my-app");
         for d in [&inside_1, &inside_3, &too_deep, &outside] {
-            std::fs::create_dir_all(d).unwrap();
+            std::fs::create_dir_all(d.join(".git")).unwrap();
         }
 
         let cfg_str = cfg_dir.path().to_string_lossy().to_string();
@@ -1295,6 +1415,43 @@ mod tests {
         let text_out = format_fleet_lines(&r_out).join("\n");
         assert!(text_out.contains("does not include this repo"));
         assert!(text_out.contains("--repos"));
+
+        // A folder inside a checkout goes by the checkout's place.
+        let folder = inside_3.join("docs/deep");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(matches!(fleet_report(&folder).await.worker, WorkerCoverage::Included { depth: 3, .. }));
+
+        // Not a checkout at all.
+        let plain = repos_root.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(fleet_report(&plain).await.worker, WorkerCoverage::NoCheckout);
+    }
+
+    #[test]
+    fn places_the_scan_does_not_enter_are_not_covered() {
+        let repos = tempfile::tempdir().unwrap();
+        let vars = HashMap::from([("SIDEFLEET_REPOS".to_string(), repos.path().display().to_string())]);
+        // The outer checkout is found; what's inside it, hidden or in a build folder isn't.
+        for (rel, seen) in [("app", true), ("app/nested", false), (".hidden/app", false), ("node_modules/app", false)] {
+            let dir = repos.path().join(rel);
+            std::fs::create_dir_all(dir.join(".git")).unwrap();
+            let coverage = check_worker_coverage(&vars, &dir);
+            assert_eq!(matches!(coverage, WorkerCoverage::Included { .. }), seen, "{rel}: {coverage:?}");
+            // The worker's own scan agrees.
+            let found = sidefleet_worker::detect::scan_repos(repos.path(), DEFAULT_SCAN_DEPTH);
+            assert_eq!(found.iter().any(|r| Path::new(&r.path) == dir), seen, "{rel}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_fleet_check_shows_no_secrets() {
+        // Nothing listens on port 9 here, and the last one isn't a URL.
+        for url in ["http://me:hunter2@127.0.0.1:9", "hunter2 not a url"] {
+            let RemoteCheck::Error(reason) = check_remote_fleet(url, "sfa_verysecret", "github.com/a/b").await else {
+                panic!("{url} should fail");
+            };
+            assert!(!reason.contains("hunter2") && !reason.contains("sfa_"), "{reason}");
+        }
     }
 
     #[test]
@@ -1311,12 +1468,13 @@ mod tests {
         assert_eq!(report.appended, ["CLAUDE.md"]);
 
         let fleet = FleetReport {
+            has_origin: true,
             repo_identity: Some("github.com/mark/demo".into()),
             worker: WorkerCoverage::NotConnected,
             remote: RemoteCheck::Skipped,
         };
 
-        let text = format_text(tmp.path(), true, &opts, &report, Some(&fleet));
+        let text = format_text(tmp.path(), true, &report, Some(&fleet));
         let json_str = serde_json::to_string_pretty(&format_json(tmp.path(), false, true, &report, Some(&fleet))).unwrap();
         let parsed: Value = serde_json::from_str(&json_str).unwrap();
 

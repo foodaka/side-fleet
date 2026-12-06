@@ -412,7 +412,7 @@ fn parse_origin(config: &str) -> Option<String> {
 }
 
 /// Folders never worth descending into when looking for git checkouts.
-const SKIP_DIRS: &[&str] = &[
+pub const SKIP_DIRS: &[&str] = &[
     "Library", "Applications", "Music", "Movies", "Pictures", "Public", "Desktop.localized",
     "node_modules", "target", "vendor", "dist", "build", "venv", "env", "__pycache__",
     "go", "snap", "Trash",

@@ -1999,13 +1999,21 @@ pub async fn finish_run(
 /// worker lost them (restart, crash). Mark them finished so stops and replies
 /// are not left waiting forever. A run that had a stop pending becomes
 /// `stopped`; a failover run is moved to another machine; otherwise `failed`.
-pub async fn reconcile_worker_runs(pool: &PgPool, org: Uuid, worker_id: &str, active: &[Uuid]) -> sqlx::Result<Vec<RunEvent>> {
-    let rows = sqlx::query("SELECT id FROM runs WHERE status = 'running' AND worker_id = $1 AND org_id = $3 AND NOT (id = ANY($2))")
-        .bind(worker_id)
-        .bind(active)
-        .bind(org)
-        .fetch_all(pool)
-        .await?;
+/// When `min_age_secs > 0`, runs claimed more recently than that are left
+/// alone so an in-flight heartbeat that left the worker before `claim`
+/// returned cannot fail a freshly claimed run.
+pub async fn reconcile_worker_runs(pool: &PgPool, org: Uuid, worker_id: &str, active: &[Uuid], min_age_secs: i64) -> sqlx::Result<Vec<RunEvent>> {
+    let rows = sqlx::query(
+        "SELECT id FROM runs
+         WHERE status = 'running' AND worker_id = $1 AND org_id = $3 AND NOT (id = ANY($2))
+           AND ($4::float8 <= 0 OR started_at < now() - make_interval(secs => $4))",
+    )
+    .bind(worker_id)
+    .bind(active)
+    .bind(org)
+    .bind(min_age_secs as f64)
+    .fetch_all(pool)
+    .await?;
     let mut out = Vec::new();
     for row in rows {
         let id: Uuid = row.get("id");

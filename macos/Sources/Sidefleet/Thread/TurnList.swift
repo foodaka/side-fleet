@@ -149,6 +149,7 @@ private struct TurnRows: View {
     @Environment(Stores.self) private var stores
     @State private var confirmingRestore = false
     @State private var restoring = false
+    @State private var retrying = false
 
     private var run: Run { turn.run }
     private var finished: Bool { [.succeeded, .failed, .stopped].contains(run.status) }
@@ -329,6 +330,19 @@ private struct TurnRows: View {
         if finished, !live, run.kind != .pr, run.kind != .merge, run.kind != .integrate {
             HStack(spacing: 4) {
                 Spacer()
+                if !theirs, thread.canRetry(turn) {
+                    Button(action: retry) {
+                        Label(retrying ? "Sending…" : "Try again", systemImage: "arrow.clockwise")
+                            .font(SF.font(12, weight: .medium))
+                            .foregroundStyle(SF.ink)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 2)
+                            .background(SF.fill, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(retrying)
+                    .help("Send this message again")
+                }
                 if !thread.live, !theirs, run.isolation == "worktree", turn.hasSnapshot {
                     Button(action: restore) {
                         Label(restoring ? "Restoring…" : confirmingRestore ? "Click again to restore" : "Restore to before", systemImage: "arrow.counterclockwise")
@@ -353,6 +367,19 @@ private struct TurnRows: View {
     }
 
     // MARK: Actions
+
+    private func retry() {
+        retrying = true
+        Task {
+            do {
+                try await thread.reply(run.task, permission: run.permissionMode, agent: (run.agent, run.model), effort: run.effort)
+                await stores.fleet.refresh()
+            } catch {
+                stores.toasts.error("Could not send again", error)
+            }
+            retrying = false
+        }
+    }
 
     private func restore() {
         guard confirmingRestore else {

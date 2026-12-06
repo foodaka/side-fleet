@@ -360,6 +360,21 @@ export class Thread {
 		return i > 0 && this.runs[i].status === 'queued' && this.runs.slice(0, i).some((r) => !isTerminal(r));
 	}
 
+	/** Whether this failed turn can be sent again with one click. */
+	canRetry(turn: Turn) {
+		const r = turn.run;
+		return (
+			!this.live &&
+			this.hasSession &&
+			this.latest?.id === r.id &&
+			r.kind === 'agent' &&
+			r.status === 'failed' &&
+			r.task.trim().length > 0 &&
+			!r.images?.length &&
+			!r.files?.length
+		);
+	}
+
 	dispose() {
 		this.#abort.abort();
 	}

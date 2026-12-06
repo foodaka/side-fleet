@@ -236,13 +236,18 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                         }
                     }
                 }
-                {
+                // Scan repos and system stats before locking `caps`, so a concurrent `claim`
+                // never blocks waiting for a filesystem walk.
+                let repos = detect::scan_repos(&root, depth);
+                let system = detect::system_stats(&root);
+                let slots = Slots { parallel, active: active_count.load(Ordering::Relaxed) };
+                let mut snapshot = {
                     let mut c = caps.lock().await;
-                    c.repos = detect::scan_repos(&root, depth);
-                    c.system = Some(detect::system_stats(&root));
-                    c.slots = Some(Slots { parallel, active: active_count.load(Ordering::Relaxed) });
-                }
-                let mut snapshot = caps.lock().await.clone();
+                    c.repos = repos;
+                    c.system = Some(system);
+                    c.slots = Some(slots);
+                    c.clone()
+                };
                 let commands = claude_commands(&snapshot);
                 if commands == sent_commands {
                     if let Some(c) = snapshot.agents.claude.as_mut() {
@@ -412,9 +417,10 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
             Ok(Claimed::Run(run)) => {
                 let run = *run;
                 backoff.reset();
-                let repo_path = resolve_repo(&caps.lock().await.repos, &run.repo);
+                // Record as active before locking `caps`, so a concurrent heartbeat sees it right away.
                 active.lock().await.insert(run.id, (run.repo.clone(), run.isolation.clone(), Some(run.parent_id.unwrap_or(run.id))));
                 active_count.fetch_add(1, Ordering::Relaxed);
+                let repo_path = resolve_repo(&caps.lock().await.repos, &run.repo);
                 let id = run.id;
                 let (stop_tx, _) = watch::channel(false);
                 let slot = Slot { id, active_count: active_count.clone(), done_tx: done_tx.clone(), running: running.clone(), _permit: permit };

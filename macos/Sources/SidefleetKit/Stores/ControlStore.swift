@@ -55,9 +55,6 @@ public final class ControlStore {
     /// Owners change policies, suspend and reactivate.
     public var isOwner: Bool { fleet.isOwner }
 
-    /// The sidebar shows the whole section once there's something in it.
-    public var hasActivity: Bool { (fleet.control?.decisions ?? 0) > 0 || (fleet.control?.pendingApprovals ?? 0) > 0 }
-
     // MARK: Loading
 
     public func loadDashboard() async {

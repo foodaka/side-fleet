@@ -59,31 +59,33 @@ final class ProjectsTests: XCTestCase {
         XCTAssertNil(list.last?.icon)
     }
 
-    func testGroupsGoByUrgencyThenLatest() async {
+    func testGroupsGoByLatestAndLeaveOutWhatIsListedAbove() async {
         let (fleet, _) = world()
         await fleet.refresh()
         let s = SidebarSections(runs: fleet.runs, userID: nil, teamScope: true, filtering: false, now: Date())
-        XCTAssertEqual(s.projects.map(\.repo), ["github.com/acme/storefront", "github.com/acme/docs", "github.com/acme/cli"], "waiting on you, then running, then the rest")
-        let store = s.projects[0]
-        XCTAssertEqual(store.urgency, 0)
+        XCTAssertEqual(s.projects.map(\.latest), s.projects.map(\.latest).sorted(by: >), "the latest first")
+        XCTAssertEqual(Set(s.projects.map(\.repo)), ["github.com/acme/storefront", "github.com/acme/docs", "github.com/acme/cli"])
+        guard let store = s.projects.first(where: { $0.repo == "github.com/acme/storefront" }),
+              let docs = s.projects.first(where: { $0.repo == "github.com/acme/docs" }) else { return XCTFail() }
         XCTAssertEqual(store.waiting, 2)
         XCTAssertEqual(store.running, 0, "the one waiting on you isn't counted as running too")
-        XCTAssertEqual(store.runs.first?.id, "demo-rate")
+        XCTAssertEqual(store.runs.filter(\.isLive).map(\.id), s.upcoming.filter { $0.run.repo == store.repo }.map(\.id), "running ones are in Running")
+        XCTAssertEqual(store.all.count, 9, "its counts cover those too")
         XCTAssertFalse(store.runs.contains { $0.id == "demo-images" }, "pinned stays in Pinned")
         XCTAssertFalse(store.runs.contains { $0.id == "demo-review" }, "snoozed stays apart")
-        XCTAssertEqual(store.runs.count, 9)
+        XCTAssertEqual(store.runs.count, store.all.filter { !$0.isLive }.count + s.upcoming.filter { $0.run.repo == store.repo }.count)
         XCTAssertEqual(store.visible(showAll: false, openID: nil).count, ProjectGroup.shown)
         XCTAssertEqual(store.visible(showAll: false, openID: "demo-contrast").last?.id, "demo-contrast", "the open thread is always shown")
-        XCTAssertEqual(store.visible(showAll: true, openID: nil).count, 9)
+        XCTAssertEqual(store.visible(showAll: true, openID: nil).count, store.runs.count)
+        XCTAssertEqual(store.visible(showAll: true, folded: true, openID: nil).count, 0)
+        XCTAssertEqual(store.visible(showAll: false, folded: true, openID: "demo-contrast").map(\.id), ["demo-contrast"], "folded or not")
         let finished = store.runs.filter { !$0.isLive }
         XCTAssertEqual(finished.map(\.lastActivityAt), finished.map(\.lastActivityAt).sorted(by: >), "then the latest first")
-        XCTAssertEqual(s.projects[1].running, 1)
-        XCTAssertEqual(s.projects[1].urgency, 1)
-        XCTAssertEqual(s.projects[2].urgency, 4)
+        XCTAssertEqual(docs.running, 1)
 
         let order = s.projectOrder(hidden: ["github.com/acme/docs"], folded: ["github.com/acme/cli"], showAll: [], openID: nil)
         XCTAssertEqual(order.first?.id, "demo-images", "pinned first")
-        XCTAssertEqual(order.count, 1 + ProjectGroup.shown, "hidden and folded groups leave their rows out")
+        XCTAssertEqual(order.count, 1 + s.running.count + ProjectGroup.shown, "hidden and folded groups leave their rows out")
     }
 
     func testViewFoldsAndHiddenAreRemembered() async {

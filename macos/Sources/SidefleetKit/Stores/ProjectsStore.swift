@@ -121,10 +121,10 @@ public final class ProjectsStore {
 /// One repo's group in the list By project.
 public struct ProjectGroup: Sendable, Identifiable {
     public var repo: String
-    /// Waiting on you, running, queued, scheduled, then the latest.
+    /// The ones it lists: the latest first, scheduled ones last. Needs you and Running have the others.
     public var runs: [RunSummary]
-    /// 0 waiting on you, 1 running, 2 queued, 3 scheduled, 4 nothing live.
-    public var urgency: Int
+    /// Those and its tasks in Needs you and Running, which its counts cover too.
+    public var all: [RunSummary]
     public var latest: Date
     public var id: String { repo }
 
@@ -132,16 +132,17 @@ public struct ProjectGroup: Sendable, Identifiable {
     public static let shown = 5
 
     /// Live threads waiting on you.
-    public var waiting: Int { runs.filter { $0.pendingApprovals > 0 && $0.isLive }.count }
-    public var running: Int { runs.filter { $0.threadStatus == .running && $0.pendingApprovals == 0 }.count }
+    public var waiting: Int { all.filter { $0.pendingApprovals > 0 && $0.isLive }.count }
+    public var running: Int { all.filter { $0.threadStatus == .running && $0.pendingApprovals == 0 }.count }
 
-    /// The rows it shows: the first few, and the open thread wherever it is.
-    public func visible(showAll: Bool, openID: String?) -> [RunSummary] {
-        showAll ? runs : runs.enumerated().filter { $0.offset < Self.shown || $0.element.id == openID }.map(\.element)
+    /// The rows it shows: the first few, and the open thread wherever it is, folded or not.
+    public func visible(showAll: Bool, folded: Bool = false, openID: String?) -> [RunSummary] {
+        showAll && !folded ? runs : runs.enumerated().filter { (!folded && $0.offset < Self.shown) || $0.element.id == openID }.map(\.element)
     }
 
-    /// One group per repo, the ones waiting on you or busy first, then the latest.
-    static func make(_ runs: [RunSummary], now: Date) -> [ProjectGroup] {
+    /// One group per repo, the latest first. A repo keeps its group while all its tasks are listed
+    /// above (not in `listed`), so it doesn't come and go.
+    static func make(_ runs: [RunSummary], listed: (RunSummary) -> Bool, now: Date) -> [ProjectGroup] {
         var by: [String: [RunSummary]] = [:]
         var order: [String] = []
         for r in runs {
@@ -158,13 +159,12 @@ public struct ProjectGroup: Sendable, Identifiable {
             let rs = by[repo] ?? []
             return ProjectGroup(
                 repo: repo,
-                runs: rs.sorted(by: before),
-                urgency: rs.map { $0.isLive ? SidebarSections.rank($0, now: now) : 4 }.min() ?? 4,
+                runs: rs.filter(listed).sorted(by: before),
+                all: rs,
                 latest: rs.map(\.lastActivityAt).max() ?? .distantPast
             )
         }
         return groups.sorted { a, b in
-            if a.urgency != b.urgency { return a.urgency < b.urgency }
             if a.latest != b.latest { return a.latest > b.latest }
             return a.repo < b.repo
         }

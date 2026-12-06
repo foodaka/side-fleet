@@ -19,7 +19,8 @@ enum ControlPage: Hashable {
     }
 }
 
-/// Picks the page, or the explainer while the org hasn't turned the control plane on.
+/// Picks the page, or the explainer while the org hasn't turned the control plane on. The sidebar has
+/// one link to them all, so each page has the others as tabs above it.
 struct ControlScreen: View {
     var page: ControlPage
     @Environment(Stores.self) private var stores
@@ -28,15 +29,79 @@ struct ControlScreen: View {
         if stores.fleet.enforcement == .off && page == .dashboard {
             ControlOffScreen()
         } else {
-            switch page {
-            case .dashboard: ControlDashboardScreen()
-            case .agents: AgentsScreen()
-            case .agent(let id): AgentScreen(agentID: id).id(id)
-            case .activity: ActivityScreen()
-            case .approvals: ApprovalsScreen()
-            case .policies: PoliciesScreen()
-            case .audit: AuditScreen()
+            VStack(spacing: 0) {
+                if stores.fleet.enforcement != .off { ControlTabs(page: page) }
+                screen
             }
+            .background(SF.background)
+        }
+    }
+
+    @ViewBuilder private var screen: some View {
+        switch page {
+        case .dashboard: ControlDashboardScreen()
+        case .agents: AgentsScreen()
+        case .agent(let id): AgentScreen(agentID: id).id(id)
+        case .activity: ActivityScreen()
+        case .approvals: ApprovalsScreen()
+        case .policies: PoliciesScreen()
+        case .audit: AuditScreen()
+        }
+    }
+}
+
+/// The control plane's pages, as tabs.
+private struct ControlTabs: View {
+    var page: ControlPage
+    @Environment(Stores.self) private var stores
+
+    private static let tabs: [ControlPage] = [.dashboard, .agents, .activity, .approvals, .policies, .audit]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                ForEach(Self.tabs, id: \.self) { tab in
+                    // An agent's own page is under Agents.
+                    let on = tab.title == page.title
+                    Button {
+                        stores.route = .control(tab)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(tab.title).font(SF.font(13, on ? .medium : .regular))
+                            badge(tab)
+                        }
+                        .foregroundStyle(on ? SF.ink : SF.muted)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .frame(height: 38)
+                        .overlay(alignment: .bottom) { Rectangle().fill(on ? SF.ink : .clear).frame(height: 2) }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? [.isSelected] : [])
+                }
+                Spacer(minLength: 0)
+            }
+            Rectangle().fill(SF.border).frame(height: 1)
+        }
+        .column(SF.wideColumn)
+        .padding(.horizontal, 28)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Control plane")
+    }
+
+    @ViewBuilder private func badge(_ tab: ControlPage) -> some View {
+        if tab == .agents, let n = stores.control.agents?.count {
+            Text("\(n)").font(SF.font(11.5)).monospacedDigit().foregroundStyle(SF.muted)
+        } else if tab == .approvals, let n = stores.fleet.control?.pendingApprovals, n > 0 {
+            Text("\(n)")
+                .font(SF.font(11, .semibold))
+                .monospacedDigit()
+                .foregroundStyle(SF.queueInk)
+                .padding(.horizontal, 6)
+                .frame(minWidth: 20, minHeight: 18)
+                .background(SF.queueSoft, in: Capsule())
+                .accessibilityLabel("\(n) waiting")
         }
     }
 }

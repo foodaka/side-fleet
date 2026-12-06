@@ -76,6 +76,8 @@ class Fleet {
 	/** The inbox's notice about them, until cleared; a newer control plane build brings it back. */
 	updateNotice = $derived(this.updatable.length > 0 && this.#updatesCleared !== (this.setup?.build ?? ''));
 
+	updateLabel = $derived(this.updatable.length === 1 ? `${this.updatable[0].display_name} can update` : `${this.updatable.length} machines can update`);
+
 	#timer: ReturnType<typeof setInterval> | undefined;
 	#asked = false;
 

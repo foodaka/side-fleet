@@ -254,7 +254,7 @@ struct MenuBarContent: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 1) {
                         if !stores.inbox.items.isEmpty {
-                            MenuHeading("Waiting on you")
+                            MenuHeading("Needs you")
                             ForEach(stores.inbox.items) { item in
                                 MenuRow(title: item.title, detail: item.label, dot: AnyView(Circle().fill(item.reason.toneColor).frame(width: 8, height: 8))) {
                                     show { $0.open(item.id) }
@@ -270,7 +270,7 @@ struct MenuBarContent: View {
                             }
                         }
                         if stores.inbox.items.isEmpty, running.isEmpty {
-                            Text("Nothing is running or waiting on you.")
+                            Text("Nothing is running or needs you.")
                                 .font(SF.font(12))
                                 .foregroundStyle(SF.muted)
                                 .frame(maxWidth: .infinity)
@@ -456,6 +456,12 @@ struct SidefleetCommands: Commands {
         CommandMenu("Task") {
             Button("Previous Task") { move(-1) }.keyboardShortcut(.upArrow, modifiers: [.option, .command])
             Button("Next Task") { move(1) }.keyboardShortcut(.downArrow, modifiers: [.option, .command])
+            Button("Open What Needs You") {
+                openWindow(id: "main")
+                stores?.openFirstNeed()
+            }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(stores?.firstNeed == nil)
             Divider()
             Button("Review Changes") { thread?.review?() }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
@@ -473,7 +479,7 @@ struct SidefleetCommands: Commands {
     /// Up and down the sidebar's order, skipping what's snoozed.
     private func move(_ by: Int) {
         guard let stores else { return }
-        let s = SidebarSections(runs: stores.fleet.runs, userID: stores.fleet.userID, teamScope: true, filtering: false, now: Date())
+        let s = stores.sections
         let p = stores.fleet.projects
         let order = p.view == .project ? s.projectOrder(hidden: p.hidden, folded: p.folded, showAll: p.showAll, openID: stores.openThreadID) : s.order
         guard !order.isEmpty else { return }

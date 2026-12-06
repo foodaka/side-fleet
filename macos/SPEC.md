@@ -197,10 +197,10 @@ is the normal case here.
 | Approve, deny | `POST /approvals/:id/approve`, `/deny` |
 | Always allow (a policy's hold) | `POST /v1/approvals/:id/always {scope: repo \| agent}` → `{approval, policy}`: approves once and adds a narrow `allow` policy for exactly this action in the repo, or for the agent |
 | Safety level | `GET /v1/control/mode` → `{mode: off \| watch \| balanced \| strict, chosen, chosen_at, edited, decisions, pending_approvals}`, read with the fleet (a `404` from an older control plane means `off`); `PUT /v1/control/mode {mode}` (org owners) answers the same plus `skipped`, the hand-edited policies the preset left alone. The new-task box says what the mode lets a task do, with Change. First run: "How careful should agents be?" (Watch only, recommended and preselected; Balanced; Strict, each with what it does to `pnpm test`, `psql "$PROD_DB"` and `git push origin main`), shown once to an org owner when `chosen` is false, a machine is online and the org has no tasks yet; Continue sends `PUT` |
-| Signed-out agents | Each machine's `capabilities.signed_out` lists `{agent, since, message}` for an agent whose sign-in expired; `can_sign_in` says its Sidefleet can sign agents in from the app. A task it couldn't start goes back in the queue with a `status` event `{status: queued, reason: "signed out", agent, worker_id, machine, message, elsewhere, note}` and an inbox item with `reason: signed_out` and `sign_in {worker_id, machine, agent}`. Machines shows a banner per signed-out agent ("Claude Code on <machine> is signed out. Run `claude auth login` on <machine>, then it picks tasks up again."), the thread shows the `note`, and the bell item gets a button; each has "Sign in to <agent> on <machine>" (the machine's owner, or an org owner on a machine nobody owns; never opencode) and the manual command with Copy. The new-task box doesn't offer an agent signed out on every machine with the repo and says why |
+| Signed-out agents | Each machine's `capabilities.signed_out` lists `{agent, since, message}` for an agent whose sign-in expired; `can_sign_in` says its Sidefleet can sign agents in from the app. A task it couldn't start goes back in the queue with a `status` event `{status: queued, reason: "signed out", agent, worker_id, machine, message, elsewhere, note}` and an inbox item with `reason: signed_out` and `sign_in {worker_id, machine, agent}`. Machines shows a banner per signed-out agent ("Claude Code on <machine> is signed out. Run `claude auth login` on <machine>, then it picks tasks up again."), the thread shows the `note`, and its row in Needs you gets a button; each has "Sign in to <agent> on <machine>" (the machine's owner, or an org owner on a machine nobody owns; never opencode) and the manual command with Copy. The new-task box doesn't offer an agent signed out on every machine with the repo and says why |
 | Sign in from the app | `POST /v1/workers/:id/sign-in {agent}` → the sign-in; `GET /v1/sign-ins/:id` every second → `{state: waiting \| starting \| link \| needs_code \| working \| done \| failed, link, user_code, message, resumed, manual}`; `POST /v1/sign-ins/:id/code {code}`; `POST /v1/sign-ins/:id/cancel`. The sheet opens the link in the browser once (and offers to open it again), shows a `user_code` to type there, asks for the code the sign-in page shows when `needs_code`, and ends on "<agent> on <machine> is signed in again · N tasks resumed" or the reason it failed, with Try again. The link and code are dropped as soon as it ends |
 | What watch mode saw | `GET /v1/control/insight` → `{mode, since, tasks, checked, would_need_approval, would_deny, items: [{outcome, command, tool, task, run_id, policy}]}`, read with the fleet in watch mode. Overview shows "What your policies saw" once `checked >= 3`: the counts, each call that would have been held or blocked with its task and rule (Open task), Turn on Balanced, Review the rules (the web Policies page) and Keep watching (hidden for the org, remembered on this Mac) |
-| Control plane pages | Native (`Sidefleet/ControlPlane/`, state in `ControlStore`). Sidebar: one Control plane row (after Machines, with the safety level as a chip) while the mode is `off` (it opens an explainer with Turn on for owners) or nothing has been checked yet; then a Control plane section headed by the chip: Dashboard, Agents (count), Activity, Approvals (pending badge), Policies, Audit log |
+| Control plane pages | Native (`Sidefleet/ControlPlane/`, state in `ControlStore`). Sidebar: one Control plane row (after Machines, with the pending approvals in amber, else the safety level as a chip). While the mode is `off` it opens an explainer with Turn on for owners; otherwise every page has the tabs Dashboard, Agents (count), Activity, Approvals (pending badge), Policies and Audit log |
 | Agents | `GET /v1/agents`, `POST /v1/agents {name, description, kind, provider, model, runtime, host, environment, team, risk}` → `{agent, key}` (key shown once), `GET /v1/agents/:id` → `{agent, permissions, policies, incidents}`, `PATCH /v1/agents/:id`, `POST /v1/agents/:id/claim`, `POST /v1/agents/:id/suspend {reason, revoke_credentials, cancel_running}` → `{agent, incident}` (`incident.not_stopped` says what couldn't be stopped), `POST /v1/agents/:id/reactivate`, `POST /v1/agents/:id/key` → `{key}`. Agent page: Overview, Permissions & policies, Activity, Audit history, incident history; Suspend and Reactivate for org owners |
 | Activity | `GET /v1/activity?agent&owner&team&type&outcome&since&limit` → `{events, counts}`; filters for agent, event type and date range, outcome pills (the watch outcomes `would_*` once there are any) |
 | Approvals | `GET /v1/approvals?status=pending\|resolved` → `{approvals, counts}`; `POST /v1/approvals/:id/approve\|reject`, and `/always {scope}` for a policy's hold. Pending cards with the command, its digest, task, repo and branch, tool and the rule; buttons only when `can_decide` |
@@ -273,26 +273,36 @@ own origin), defaulting to the hosted one, then calls `/v1/auth`. Offers GitHub 
 key accordingly. Warns if plain HTTP is going to a public address. Animated logo while connecting.
 
 **Sidebar** (`Sidebar.svelte`, `RunList.svelte`, `AccountMenu.svelte`). Logo and name, New task,
-search, then nav (Inbox with an amber count, Overview, Pull requests, Rooms, Machines, then the
-control plane row or section), then "Tasks" with a view menu ("Mine · By project") and the list,
-then the account menu at the foot: org and login, and in its menu the org switch, Team, Chat apps,
+search, then the list: Needs you, and "Tasks" with a view menu ("Mine · By project") over the rest.
+At the foot, the pages (Overview, Pull requests, Rooms, Machines with `● 2/3` and an update icon,
+Control plane) and the account menu: org and login, and in its menu the org switch, Team, Chat apps,
 Settings, machines, New project, repos, appearance, feedback and sign out.
-- Sections: Pinned (in the order they were pinned), Active (with a count), Today, Yesterday, Previous 7 days, Older, then collapsed Snoozed
-  and Archived. Archived loads on first open.
-- Active sorts: waiting on you, running, queued, scheduled soonest first.
-- Row: status dot, title, then a detail line, with a fork mark on forked threads and machines by name. Active rows show machine and duration, "Waiting on
-  you · 2 tool calls", "Scheduled · Tue 07:00" or "Waiting for a machine". Others show repo (only if
+- Each task is in one place: Needs you, else Pinned (in the order they were pinned), else Running (with
+  a count), else Scheduled (soonest first), Today, Yesterday, Previous 7 days and Older. Then collapsed
+  Snoozed and Archived. Archived loads on first open.
+- Needs you is the inbox, yours whichever of Mine and Team is chosen: an agent waiting for an answer,
+  then one that's stuck, then finished work, newest first; five, then "Show N more". Its amber count
+  includes "can update"; with none it says "Nothing right now". A row shows why in the reason's colour,
+  the project and how long it has waited; a signed-out agent's has "Sign in to <agent>", with the machine in its tooltip. Opening a task
+  marks it seen, but its row stays until you go elsewhere, unless you reply, snooze or archive. The ⋯
+  beside the heading has Clear All and Notify Me; a row's menu has Clear from Needs You, except on one
+  waiting for an approval.
+- Running sorts: waiting on you, running, queued.
+- Row: status dot, title, then a detail line, with a fork mark on forked threads and machines by name. Running rows show machine and duration (the
+  project in place of the machine when it's from another repo, or By project), "Waiting on
+  you · 2 tool calls" or "Waiting for a machine"; scheduled ones "Scheduled · Tue 07:00". Others show repo (only if
   it isn't the most common one), machine (only if there are several), model and agent icon.
 - Markers: a coloured dot when waiting on you, an ink dot when unread and finished, PR number and
   icon when there is one. Finished and read runs dim their dot.
 - Context menu in place of the hover ⋯: Fork, Pin to Top or Unpin, Snooze with presets and wake times, Pick a date and
   time, Archive or Unarchive, Open in New Window.
 - Mine and Team switch when the org has several members. The choice sticks.
-- By time or By project (`projects.svelte.ts`), remembered on this Mac. By project keeps Pinned on top
-  (its rows show the project's icon and name), then a group per repo: chevron, 18 pt icon, bold name, an
+- By time or By project (`projects.svelte.ts`), remembered on this Mac. By project keeps Pinned and Running on top
+  (their rows show the project's icon and name), then a group per repo: chevron, 18 pt icon, bold name, an
   orange count waiting on you and a violet count running; folded with neither, a dot if something is
-  new, else how long ago. Groups go waiting, running, queued, then latest activity; inside, the first 5
-  rows then "Show N more" (the open thread always shows). Group menu (right-click or ⋯): Set Icon…, New
+  new, else how long ago. Groups go by latest activity, and stay when all their tasks are listed above
+  ("Its tasks are listed above"); inside, the latest first and scheduled ones last, 5 rows then "Show N more" (the
+  open thread always shows, even folded). Group menu (right-click or ⋯): Set Icon…, New
   Task in … (only when one of your online machines has the repo; the composer offers it even if it isn't
   one of your chosen repos), Fold or Unfold, Hide from the List; "Show N hidden projects" at the foot.
   Folded, show-all and hidden groups are remembered on this Mac.
@@ -301,8 +311,6 @@ Settings, machines, New project, repos, appearance, feedback and sign out.
   with Emoji, Letter and Image tabs, Reset to Default and Save. By time, rows from another repo show its
   icon before the repo; so do the composer's repo menu and pill.
 - Search covers title, repo and machine, plus archived once loaded.
-- Nav: Overview, Machines with `● 2/3` and an update icon, Rooms, Team (GitHub sign-in only), Chat
-  apps, Settings.
 
 **New task** (`routes/+page.svelte`). "What should we run?" centred, 672 pt column, about 14% from the top.
 - Growing text box up to 55% of the window height. Placeholder and character count (over 2,000) as on the page.
@@ -381,7 +389,7 @@ sortable columns (the page's list isn't sortable).
 the try-it box), Reviewing, Snooze presets, Confirmations, Appearance, Account. Adds notification
 choices and "keep running in the menu bar".
 
-**Others.** Inbox popover from the Inbox row, the same rows and Clear all. Repo picker sheet with search
+**Others.** Repo picker sheet with search
 and space to tick. Add machine with terminal and agent tabs; the connect command masks its token and
 the copy doesn't. New org, rename org.
 
@@ -482,7 +490,7 @@ produce a burst. Permission is asked when you first turn them on, not at launch.
 |---|---|
 | ⌘N | New task |
 | ⌘F | Search tasks |
-| ⌘⇧I | Inbox |
+| ⌘⇧I | Open what needs you: the first in Needs you, apart from the task you're on |
 | ⌘1 to ⌘3 | Overview, Machines, New task |
 | ⌘⌃S, also ⌘B as on the page | Toggle sidebar |
 | ⌥⌘↑, ⌥⌘↓ | Previous or next task in the sidebar |

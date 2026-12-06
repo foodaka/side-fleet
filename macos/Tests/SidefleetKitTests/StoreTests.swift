@@ -193,9 +193,11 @@ final class StoreTests: XCTestCase {
         let (_, fleet, _, _) = world()
         await fleet.refresh()
         let s = SidebarSections(runs: fleet.runs, userID: nil, teamScope: true, filtering: false, now: Date())
-        XCTAssertEqual(s.active.first?.id, "demo-rate", "waiting on you comes first")
+        XCTAssertTrue(s.needs.isEmpty, "no inbox, nothing needs you")
+        XCTAssertEqual(s.running.first?.id, "demo-rate", "waiting on a command comes first")
         // A task back in the queue for a signed-out agent waits with the running ones.
-        XCTAssertEqual(s.active.map(\.id), ["demo-rate", "demo-ledger", "demo-guide", "demo-signin", "demo-audit"], "then running, then scheduled")
+        XCTAssertEqual(s.running.map(\.id), ["demo-rate", "demo-ledger", "demo-guide", "demo-signin"], "then running, then queued")
+        XCTAssertEqual(s.upcoming.map(\.id), ["demo-audit"], "scheduled for later isn't running")
         XCTAssertEqual(s.snoozed.map(\.id), ["demo-review"])
         XCTAssertEqual(s.pinned.map(\.id), ["demo-images"], "pinned sits apart, at the top")
         XCTAssertFalse(s.groups.flatMap(\.runs).contains { $0.id == "demo-images" })
@@ -212,6 +214,100 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(fleet.workerName("mac-mini"), "Mac mini")
         XCTAssertEqual(fleet.workerName("gone"), "gone")
         XCTAssertEqual(fleet.workerName(nil), "")
+    }
+
+    /// The inbox's items, off the demo's stream.
+    private func inbox(_ api: API) async -> InboxStore {
+        let inbox = InboxStore(api: api)
+        inbox.connect()
+        await eventually("the inbox loads") { inbox.loaded }
+        return inbox
+    }
+
+    private func sections(_ fleet: FleetStore, _ inbox: InboxStore) -> SidebarSections {
+        SidebarSections(runs: fleet.runs, inbox: inbox.items, opened: inbox.opened, userID: nil, teamScope: true, filtering: false, now: Date())
+    }
+
+    func testNeedsYouComesFirstAndEachThreadIsInOnePlace() async {
+        let (api, fleet, _, _) = world()
+        await fleet.refresh()
+        let inbox = await inbox(api)
+        let s = sections(fleet, inbox)
+        XCTAssertEqual(Set(s.needs.prefix(2).map(\.id)), ["demo-rate", "demo-ledger"], "an agent held up by a command first")
+        XCTAssertEqual(s.needs.last?.id, "demo-checkout", "finished work last, though it isn't the oldest")
+        XCTAssertEqual(Set(s.needs.map(\.id)), ["demo-rate", "demo-ledger", "demo-stripe", "demo-signin", "demo-checkout"])
+        XCTAssertTrue(s.needs.allSatisfy { $0.run?.id == $0.id })
+        XCTAssertEqual(s.running.map(\.id), ["demo-guide"], "those in Needs you aren't in Running too")
+        for order in [s.order, s.projectOrder(hidden: [], folded: [], showAll: Set(s.projects.map(\.repo)), openID: nil)] {
+            XCTAssertEqual(Set(order.map(\.id)).count, order.count, "each thread once")
+            XCTAssertEqual(order.prefix(5).map(\.id), s.needs.map(\.id))
+            XCTAssertEqual(Set(order.map(\.id)), Set(fleet.runs.filter { !$0.isSnoozed(now: Date()) }.map(\.id)), "and none left out")
+        }
+        // Yours, whichever of Mine and Team is chosen.
+        let mine = SidebarSections(runs: fleet.runs, inbox: inbox.items, userID: "nobody", teamScope: false, filtering: true, now: Date())
+        XCTAssertEqual(mine.needs.count, 5)
+        XCTAssertTrue(mine.isEmpty)
+        inbox.disconnect()
+    }
+
+    func testNeedsYouShowsTheFirstFew() async throws {
+        let (_, fleet, _, _) = world()
+        await fleet.refresh()
+        let items: [InboxItem] = try (1...7).map { n in
+            try JSONDecoder().decode(InboxItem.self, from: Data(#"{"id":"t\#(n)","title":"Task \#(n)","reason":"failed","label":"Failed","since":"2026-11-20T10:00:0\#(n)Z"}"#.utf8))
+        }
+        let s = SidebarSections(runs: fleet.runs, inbox: items, userID: nil, teamScope: true, filtering: false, now: Date())
+        XCTAssertEqual(s.needs.map(\.id), ["t7", "t6", "t5", "t4", "t3", "t2", "t1"], "newest first")
+        XCTAssertTrue(s.needs.allSatisfy { $0.run == nil }, "not in the list: shown all the same")
+        XCTAssertEqual(s.visibleNeeds(showAll: false, openID: nil).map(\.id), ["t7", "t6", "t5", "t4", "t3"])
+        XCTAssertEqual(s.visibleNeeds(showAll: false, openID: "t1").last?.id, "t1", "the open one is always shown")
+        XCTAssertEqual(s.visibleNeeds(showAll: true, openID: nil).count, 7)
+    }
+
+    func testAnOpenedThreadKeepsItsPlaceUntilYouLeave() async {
+        let (api, fleet, _, _) = world()
+        await fleet.refresh()
+        let inbox = await inbox(api)
+        inbox.open("demo-checkout")
+        await eventually("it's seen") { inbox.item(for: "demo-checkout") == nil }
+        XCTAssertTrue(sections(fleet, inbox).needs.contains { $0.id == "demo-checkout" }, "its row doesn't move under the pointer")
+        inbox.leave("demo-checkout")
+        XCTAssertNotNil(inbox.opened, "still on it")
+
+        // Snoozed while open: it goes where snoozed threads go.
+        let r = fleet.runs.first { $0.id == "demo-checkout" }!
+        await fleet.setSnoozed(r, until: Date().addingTimeInterval(3600))
+        XCTAssertFalse(sections(fleet, inbox).needs.contains { $0.id == "demo-checkout" })
+        await fleet.setSnoozed(r, until: nil)
+        XCTAssertTrue(sections(fleet, inbox).needs.contains { $0.id == "demo-checkout" })
+
+        inbox.leave("demo-guide")
+        XCTAssertNil(inbox.opened)
+        XCTAssertFalse(sections(fleet, inbox).needs.contains { $0.id == "demo-checkout" })
+        inbox.open("demo-rate")
+        XCTAssertNil(inbox.opened, "one holding a command stays anyway, until it's answered")
+        XCTAssertNotNil(inbox.item(for: "demo-rate"))
+
+        inbox.open("demo-stripe")
+        XCTAssertNotNil(inbox.opened)
+        await inbox.clearAll()
+        XCTAssertNil(inbox.opened, "cleared with the rest")
+        inbox.disconnect()
+    }
+
+    func testAnswersLeaveNeedsYouForRunning() async throws {
+        let (_, fleet, _, _) = world()
+        await fleet.refresh()
+        let guide = try XCTUnwrap(fleet.runs.first { $0.id == "demo-guide" })
+        XCTAssertTrue(guide.isLive)
+        let item = try JSONDecoder().decode(InboxItem.self, from: Data(#"{"id":"demo-guide","title":"x","reason":"finished","label":"Finished, waiting for a reply","since":"2026-11-20T10:00:00Z"}"#.utf8))
+        let s = SidebarSections(runs: fleet.runs, opened: item, userID: nil, teamScope: true, filtering: false, now: Date())
+        XCTAssertTrue(s.needs.isEmpty, "replied to while open: running again")
+        XCTAssertTrue(s.running.contains { $0.id == "demo-guide" })
+        XCTAssertEqual(InboxStore.shortLabel(item), "Finished")
+        XCTAssertEqual(InboxStore.inkTone("approval_needed"), .queue)
+        XCTAssertEqual(InboxStore.inkTone("finished"), .ok)
+        XCTAssertEqual(InboxStore.inkTone("failed"), .err)
     }
 
     func testAFinishedThreadReplays() async {

@@ -2233,6 +2233,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "chrono",
  "clap",
  "dotenvy",
  "rand 0.8.8",
@@ -2241,6 +2242,7 @@ dependencies = [
  "sidefleet-core",
  "sidefleet-server",
  "sidefleet-worker",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",

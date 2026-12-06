@@ -846,7 +846,6 @@ fn format_dry_run(root: &Path, is_git: bool, actions: &[Action], fleet: Option<&
 fn format_text(
     root: &Path,
     is_git: bool,
-    opts: &PlanOpts,
     report: &Report,
     fleet: Option<&FleetReport>,
 ) -> String {
@@ -897,13 +896,12 @@ fn format_text(
         }
     }
 
-    out.push_str("\nNext\n");
-    out.push_str("  1. Fill in brain/me.md and brain/voice.md (5 minutes).\n");
-    if !opts.minimal && !opts.no_examples {
-        out.push_str("  2. Write your first brief from briefs/TEMPLATE.md.\n");
-        let _ = writeln!(out, "  3. Commit the new files: git add {}", git_add_targets(opts));
-    } else {
-        let _ = writeln!(out, "  2. Commit the new files: git add {}", git_add_targets(opts));
+    let steps = next_steps(is_git, report);
+    if !steps.is_empty() {
+        out.push_str("\nNext\n");
+        for (i, step) in steps.iter().enumerate() {
+            let _ = writeln!(out, "  {}. {step}", i + 1);
+        }
     }
 
     out
@@ -924,6 +922,12 @@ fn format_json(
     let fleet_val = fleet.map(|f| {
         let worker = match &f.worker {
             WorkerCoverage::NotConnected => json!({ "status": "not_connected" }),
+            WorkerCoverage::NoCheckout => json!({ "status": "no_checkout" }),
+            WorkerCoverage::Skipped { repos_display, suggested_repos } => json!({
+                "status": "skipped",
+                "repos": repos_display,
+                "suggested_repos": suggested_repos,
+            }),
             WorkerCoverage::Included { repos_display, depth } => json!({
                 "status": "included",
                 "repos": repos_display,
@@ -1018,6 +1022,7 @@ mod tests {
             name: String::new(),
             project_slug: project_slug(project),
             project: project.to_string(),
+            project_given: false,
             date: "2026-12-06".into(),
             agent_file: AgentFile::Both,
             minimal: false,
@@ -1103,8 +1108,88 @@ mod tests {
         assert_eq!(second.skipped.len(), before.len());
         assert_eq!(before, after, "file contents and mtimes must not change");
 
-        let text = format_text(tmp.path(), true, &opts, &second, None);
+        let text = format_text(tmp.path(), true, &second, None);
         assert!(text.contains("Everything was already there."));
+        assert!(!text.contains("git add"), "nothing new to commit");
+    }
+
+    #[test]
+    fn a_second_project_page_is_only_made_when_asked_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut named = default_opts("My App!");
+        named.project_given = true;
+        apply(&plan(&named, tmp.path()), tmp.path());
+
+        // Later without --project: the folder's name isn't the page's.
+        let report = apply(&plan(&default_opts("folder"), tmp.path()), tmp.path());
+        assert!(report.created.is_empty(), "{:?}", report.created);
+        assert!(!tmp.path().join("brain/projects/folder.md").exists());
+
+        // Asked for by name, it's made.
+        let mut second = default_opts("Second");
+        second.project_given = true;
+        let report = apply(&plan(&second, tmp.path()), tmp.path());
+        assert_eq!(report.created, ["brain/projects/second.md"]);
+
+        // A README.md or a file that isn't a page doesn't count as one.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("brain/projects")).unwrap();
+        std::fs::write(tmp.path().join("brain/projects/README.md"), "# Projects\n").unwrap();
+        std::fs::write(tmp.path().join("brain/projects/notes.txt"), "").unwrap();
+        apply(&plan(&default_opts("folder"), tmp.path()), tmp.path());
+        assert!(tmp.path().join("brain/projects/folder.md").is_file());
+    }
+
+    #[test]
+    fn a_file_made_after_the_plan_is_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let actions = plan(&default_opts("demo"), tmp.path());
+        std::fs::write(tmp.path().join("AGENTS.md"), "mine\n").unwrap();
+        let report = apply(&actions, tmp.path());
+        assert!(report.errors.is_empty());
+        assert_eq!(report.skipped, ["AGENTS.md"]);
+        assert_eq!(std::fs::read_to_string(tmp.path().join("AGENTS.md")).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn a_claude_md_that_is_not_plain_text_is_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("CLAUDE.md"), [0xff, 0xfe, b'h', 0]).unwrap();
+        let report = apply(&plan(&default_opts("demo"), tmp.path()), tmp.path());
+        assert!(report.errors.is_empty());
+        assert_eq!(report.skipped, ["CLAUDE.md"]);
+        assert_eq!(std::fs::read(tmp.path().join("CLAUDE.md")).unwrap(), [0xff, 0xfe, b'h', 0]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_claude_md_is_not_written_through() {
+        let shared = tempfile::tempdir().unwrap();
+        let rules = shared.path().join("rules.md");
+        std::fs::write(&rules, "# Shared rules\n").unwrap();
+        // A dangling link too: creating a file there would write where it points.
+        let dangling = shared.path().join("missing.md");
+        for target in [&rules, &dangling] {
+            let tmp = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(target, tmp.path().join("CLAUDE.md")).unwrap();
+            let report = apply(&plan(&default_opts("demo"), tmp.path()), tmp.path());
+            assert!(report.errors.is_empty());
+            assert_eq!(report.skipped, ["CLAUDE.md"]);
+        }
+        assert_eq!(std::fs::read_to_string(&rules).unwrap(), "# Shared rules\n");
+        assert!(!dangling.exists());
+    }
+
+    #[test]
+    fn next_steps_name_only_what_was_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("CLAUDE.md"), "Read AGENTS.md\n").unwrap();
+        let report = apply(&plan(&default_opts("demo"), tmp.path()), tmp.path());
+        let text = format_text(tmp.path(), true, &report, None);
+        assert!(text.contains("  1. Fill in brain/me.md"));
+        assert!(text.contains("  3. Commit the new files: git add AGENTS.md brain skills evals briefs\n"));
+        // Nowhere to commit to.
+        assert!(!format_text(tmp.path(), false, &report, None).contains("git add"));
     }
 
     #[test]
@@ -1287,7 +1372,7 @@ mod tests {
         let too_deep = repos_root.path().join("a/b/c/my-app");
         let outside = outside_root.path().join("my-app");
         for d in [&inside_1, &inside_3, &too_deep, &outside] {
-            std::fs::create_dir_all(d).unwrap();
+            std::fs::create_dir_all(d.join(".git")).unwrap();
         }
 
         let cfg_str = cfg_dir.path().to_string_lossy().to_string();
@@ -1330,6 +1415,43 @@ mod tests {
         let text_out = format_fleet_lines(&r_out).join("\n");
         assert!(text_out.contains("does not include this repo"));
         assert!(text_out.contains("--repos"));
+
+        // A folder inside a checkout goes by the checkout's place.
+        let folder = inside_3.join("docs/deep");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(matches!(fleet_report(&folder).await.worker, WorkerCoverage::Included { depth: 3, .. }));
+
+        // Not a checkout at all.
+        let plain = repos_root.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(fleet_report(&plain).await.worker, WorkerCoverage::NoCheckout);
+    }
+
+    #[test]
+    fn places_the_scan_does_not_enter_are_not_covered() {
+        let repos = tempfile::tempdir().unwrap();
+        let vars = HashMap::from([("SIDEFLEET_REPOS".to_string(), repos.path().display().to_string())]);
+        // The outer checkout is found; what's inside it, hidden or in a build folder isn't.
+        for (rel, seen) in [("app", true), ("app/nested", false), (".hidden/app", false), ("node_modules/app", false)] {
+            let dir = repos.path().join(rel);
+            std::fs::create_dir_all(dir.join(".git")).unwrap();
+            let coverage = check_worker_coverage(&vars, &dir);
+            assert_eq!(matches!(coverage, WorkerCoverage::Included { .. }), seen, "{rel}: {coverage:?}");
+            // The worker's own scan agrees.
+            let found = sidefleet_worker::detect::scan_repos(repos.path(), DEFAULT_SCAN_DEPTH);
+            assert_eq!(found.iter().any(|r| Path::new(&r.path) == dir), seen, "{rel}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_fleet_check_shows_no_secrets() {
+        // Nothing listens on port 9 here, and the last one isn't a URL.
+        for url in ["http://me:hunter2@127.0.0.1:9", "hunter2 not a url"] {
+            let RemoteCheck::Error(reason) = check_remote_fleet(url, "sfa_verysecret", "github.com/a/b").await else {
+                panic!("{url} should fail");
+            };
+            assert!(!reason.contains("hunter2") && !reason.contains("sfa_"), "{reason}");
+        }
     }
 
     #[test]
@@ -1346,12 +1468,13 @@ mod tests {
         assert_eq!(report.appended, ["CLAUDE.md"]);
 
         let fleet = FleetReport {
+            has_origin: true,
             repo_identity: Some("github.com/mark/demo".into()),
             worker: WorkerCoverage::NotConnected,
             remote: RemoteCheck::Skipped,
         };
 
-        let text = format_text(tmp.path(), true, &opts, &report, Some(&fleet));
+        let text = format_text(tmp.path(), true, &report, Some(&fleet));
         let json_str = serde_json::to_string_pretty(&format_json(tmp.path(), false, true, &report, Some(&fleet))).unwrap();
         let parsed: Value = serde_json::from_str(&json_str).unwrap();
 

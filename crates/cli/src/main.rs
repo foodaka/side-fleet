@@ -62,9 +62,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Set up an agent workspace (`AGENTS.md`, `brain/`, `skills/`, `evals/` and `briefs/`) in a repo without touching existing files.
+    /// Set up an agent workspace (`AGENTS.md`, `brain/`, `skills/`, `evals/` and `briefs/`) in a repo, without overwriting anything.
     Init {
-        /// Folder to initialise (default: the current directory).
+        /// Folder to set up (default: the current directory).
         path: Option<PathBuf>,
         /// Never prompt; accept defaults for any flag not given.
         #[arg(short, long)]
@@ -384,7 +384,11 @@ fn lan_ip() -> Option<String> {
 #[tokio::main]
 async fn main() -> Result<()> {
     // Saved settings fill in anything not given on the command line or environment.
-    let _ = dotenvy::dotenv();
+    // Not a repo's own .env for `init`, which runs in any repo: it could set
+    // SIDEFLEET_CONTROL_URL and have the API token sent there.
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("init")) {
+        let _ = dotenvy::dotenv();
+    }
     let _ = dotenvy::from_path(worker_env_path());
     let _ = dotenvy::from_path(server_env_path());
 

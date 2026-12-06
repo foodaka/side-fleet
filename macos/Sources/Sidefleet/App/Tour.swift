@@ -45,6 +45,9 @@ enum Tour {
                 // The sheet that picks the files and the title before a pull request opens.
                 ("pr-sheet", .thread("demo-checkout")),
                 ("pull-requests", .pullRequests),
+                // The review at an edited markdown file, shown as the document with its edits marked. After
+                // another screen, so the thread opens fresh rather than under the pull request sheet's dimming.
+                ("review-markdown", .thread("demo-checkout")),
                 // The sidebar By project, then the icon picker over it.
                 ("sidebar-projects", .overview),
                 ("machines", .machines),
@@ -78,6 +81,10 @@ enum Tour {
                 stores.newTask.verb = name == "new-task-verb" ? 1 : 0
                 if name == "sidebar-projects" { stores.fleet.projects.setView(.project) }
                 if name == "pr-sheet" { stores.prSheetThread = "demo-checkout" }
+                if name == "review-markdown" {
+                    stores.reviewFocus = "docs/checkout.md"
+                    stores.reviewThread = "demo-checkout"
+                }
                 if name == "page-sheet" { stores.openPage = "page-contrast" }
                 if name == "control-suspend" { stores.suspendAgent = "ag-mac-claude" }
                 if name == "sign-in" { stores.signInTarget = SignInTarget(workerID: "hetzner-vps", machine: "Hetzner VPS", agent: .claude) }

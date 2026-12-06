@@ -358,6 +358,10 @@ own window. The page uses a nearly full-width drawer, which on a Mac would just 
 - Unified or split, hide whitespace, open collapsed. Word-level marks, line numbers, hunk headers with
   skipped-line counts, per-file collapse.
 - Omitted files give their reason. "Caught up with main" is noted.
+- A markdown file shows as the document (Preview) or its lines (Code), remembered between files. The
+  document marks added and changed sections and shows removed text where it was
+  (`diff/preview.ts`, `MarkdownPreview`). An edited file's `text` in the `diff` event is its whole new
+  text; an added file's patch already is.
 - Keys: `j`/`k` file, `v` viewed, `w` whitespace. "3 of 7 viewed" in the footer.
 
 **Machines** (`routes/machines`, `MachineCard.svelte`, `FleetMap.svelte`). Summary line, Choose repos,

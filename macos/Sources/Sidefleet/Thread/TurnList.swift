@@ -333,7 +333,7 @@ private struct TurnRows: View {
                 if !theirs, thread.canRetry(turn) {
                     Button(action: retry) {
                         Label(retrying ? "Sending…" : "Try again", systemImage: "arrow.clockwise")
-                            .font(SF.font(12, weight: .medium))
+                            .font(SF.font(12, .medium))
                             .foregroundStyle(SF.ink)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 2)

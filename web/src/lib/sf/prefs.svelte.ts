@@ -13,6 +13,8 @@ const KEY = 'sidefleet_prefs';
  */
 export type SendKey = 'smart' | 'enter' | 'mod-enter';
 export type DiffView = 'unified' | 'split';
+/** How a changed markdown file shows: formatted, or line by line like any other file. */
+export type DiffMarkdown = 'preview' | 'code';
 export type Workspace = 'worktree' | 'checkout';
 
 interface Stored {
@@ -20,6 +22,7 @@ interface Stored {
 	diffView: DiffView;
 	diffHideWhitespace: boolean;
 	diffCollapsed: boolean;
+	diffMarkdown: DiffMarkdown;
 	confirmStop: boolean;
 	/** The permission mode a new task starts with; the composer can change it for one task. */
 	permission: string;
@@ -36,6 +39,7 @@ const DEFAULTS: Stored = {
 	diffView: 'unified',
 	diffHideWhitespace: false,
 	diffCollapsed: false,
+	diffMarkdown: 'preview',
 	confirmStop: true,
 	permission: 'bypassPermissions',
 	roomPermission: 'acceptEdits',
@@ -72,6 +76,7 @@ class Prefs {
 	diffView = $state<DiffView>(DEFAULTS.diffView);
 	diffHideWhitespace = $state(DEFAULTS.diffHideWhitespace);
 	diffCollapsed = $state(DEFAULTS.diffCollapsed);
+	diffMarkdown = $state<DiffMarkdown>(DEFAULTS.diffMarkdown);
 	confirmStop = $state(DEFAULTS.confirmStop);
 	permission = $state(DEFAULTS.permission);
 	roomPermission = $state(DEFAULTS.roomPermission);
@@ -92,6 +97,7 @@ class Prefs {
 		this.diffView = s.diffView === 'split' ? 'split' : 'unified';
 		this.diffHideWhitespace = !!s.diffHideWhitespace;
 		this.diffCollapsed = !!s.diffCollapsed;
+		this.diffMarkdown = s.diffMarkdown === 'code' ? 'code' : 'preview';
 		this.confirmStop = s.confirmStop !== false;
 		this.permission = MODES.includes(s.permission) ? s.permission : DEFAULTS.permission;
 		this.roomPermission = MODES.includes(s.roomPermission) ? s.roomPermission : DEFAULTS.roomPermission;
@@ -105,6 +111,7 @@ class Prefs {
 			diffView: this.diffView,
 			diffHideWhitespace: this.diffHideWhitespace,
 			diffCollapsed: this.diffCollapsed,
+			diffMarkdown: this.diffMarkdown,
 			confirmStop: this.confirmStop,
 			permission: this.permission,
 			roomPermission: this.roomPermission,

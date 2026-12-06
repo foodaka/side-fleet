@@ -113,7 +113,11 @@ private struct ThreadContent: View {
         .onChange(of: thread.latest?.agent) { _, _ in reply.syncFromThread() }
         .onChange(of: stores.forkThread) { _, id in askForkFromSidebar(id) }
         .onChange(of: stores.prSheetThread) { _, id in askPRSheet(id) }
-        .onChange(of: thread.loaded) { _, _ in askPRSheet(stores.prSheetThread) }
+        .onChange(of: thread.loaded) { _, _ in
+            askPRSheet(stores.prSheetThread)
+            askReview(stores.reviewThread)
+        }
+        .onChange(of: stores.reviewThread) { _, id in askReview(id) }
         .sheet(isPresented: $prSheet) {
             PRSheet(
                 openNumber: pr?.isOpen == true ? pr?.number : nil,
@@ -422,6 +426,13 @@ private struct ThreadContent: View {
         guard thread.loaded, let id, id == root?.id else { return }
         stores.prSheetThread = nil
         prSheet = true
+    }
+
+    private func askReview(_ id: String?) {
+        guard thread.loaded, let id, id == root?.id else { return }
+        reviewing = ReviewRequest(scope: "all", focus: stores.reviewFocus)
+        stores.reviewThread = nil
+        stores.reviewFocus = nil
     }
 
     private func openPR(_ options: PROptions) async -> Bool {

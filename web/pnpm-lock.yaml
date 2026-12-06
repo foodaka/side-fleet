@@ -33,7 +33,7 @@ importers:
         specifier: ^0.10.6
         version: 0.10.6(@sveltejs/kit@3.1.0(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.2)(vite@8.3.4(@types/node@26.6.5)(jiti@2.7.0)))(svelte@5.57.2)(typescript@6.0.3)(vite@8.3.4(@types/node@26.6.5)(jiti@2.7.0)))(svelte@5.57.2)
       torph:
-        specifier: 0.2.0
+        specifier: ^0.2.0
         version: 0.2.0(svelte@5.57.2)
     devDependencies:
       '@fontsource-variable/inter':

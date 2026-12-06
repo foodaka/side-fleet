@@ -36,9 +36,9 @@ public final class NewTaskModel {
     /// Which of `headingVerbs` the heading shows. It walks through them while the box is empty.
     public var verb = 0
 
-    /// The heading's verbs, in order: "What should run?" first, then the other kinds of task.
+    /// The heading's verbs, in order: "What should we run?" first, then the other kinds of task.
     public static let headingVerbs = ["run", "investigate", "build", "fix", "review", "test", "refactor", "deploy", "ship"]
-    public var heading: String { "What should \(Self.headingVerbs[verb % Self.headingVerbs.count])?" }
+    public var heading: String { "What should we \(Self.headingVerbs[verb % Self.headingVerbs.count])?" }
 
     /// On to the next verb, or back to "run" once there's a task.
     public func advanceVerb() {

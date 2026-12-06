@@ -207,7 +207,7 @@ is the normal case here.
 | Policies | `GET/POST /v1/policies`, `PATCH/DELETE /v1/policies/:id`, `POST /v1/policy/evaluate {agent_id?, tool, action}`; the safety level (Off, Watch only, Balanced, Strict) on top, the list with active switches, an editor (scope org, team, agent or repo; tools one per line; guidance), and "Try an action". Changes need an org owner |
 | Audit log | `GET /v1/audit?q&agent&before&limit` → `{records, total}`, `GET /v1/audit/verify` → `{intact, records, broken_at, verified_at}`, `GET /v1/audit/export?format=csv\|jsonl` (saved where you pick); the integrity strip, search, the table and an Investigate panel |
 | Dashboard | `GET /v1/control/summary`: agent counts, pending approvals, governed share, decisions over the last 24 hours, plus what needs attention (pending approvals, unowned and suspended agents) and recent policy events |
-| First task | Under "What should run?" on an org's first task: the step strip (Signed in, the machine, the safety level, First task), "Repos you committed to this month" from the machines' `capabilities.repos[].last_commit_at` (the newest is picked; Change opens the repo picker), and ideas about the picked repo plus "See a policy at work" while policies are on |
+| First task | Under "What should we run?" on an org's first task: the step strip (Signed in, the machine, the safety level, First task), "Repos you committed to this month" from the machines' `capabilities.repos[].last_commit_at` (the newest is picked; Change opens the repo picker), and ideas about the picked repo plus "See a policy at work" while policies are on |
 | Pages an agent showed | `GET /v1/pages/:id` → the page's HTML as `text/plain` (never served as HTML). A `show_html` tool result carries `page {id, title, bytes}`; the thread shows it under the tool call (and under a folded group), as tall as the page up to 560 pt, with Open for a sheet at Desktop, Tablet (820) or Phone (390) width |
 | Archive, snooze | `POST /archive {archived}`, `POST /snooze {until}`, optimistic with rollback and Undo |
 | Pin | `POST /pin {pinned}`, optimistic with rollback; the list puts pinned threads first |
@@ -304,7 +304,7 @@ Settings, machines, New project, repos, appearance, feedback and sign out.
 - Nav: Overview, Machines with `● 2/3` and an update icon, Rooms, Team (GitHub sign-in only), Chat
   apps, Settings.
 
-**New task** (`routes/+page.svelte`). "What should run?" centred, 672 pt column, about 14% from the top.
+**New task** (`routes/+page.svelte`). "What should we run?" centred, 672 pt column, about 14% from the top.
 - Growing text box up to 55% of the window height. Placeholder and character count (over 2,000) as on the page.
 - Pills: agent and model picker, effort, repo, options (machine, permissions, workspace, "Move if
   it drops"), start later, attach, send. The options control is an icon at its defaults and names
@@ -430,7 +430,7 @@ page it read as a second, cooler grey. Selected rows are neutral rather than the
 
 | Use | Size |
 |---|---|
-| Page heading ("What should run?") | 28 medium, tight tracking |
+| Page heading ("What should we run?") | 28 medium, tight tracking |
 | Screen title, thread title | 22 semibold, 19 medium |
 | Thread prose | 14.5, line height about 1.7 |
 | Composer | 15 for a new task, 14 for a reply |

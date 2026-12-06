@@ -125,16 +125,16 @@ final class StoreTests: XCTestCase {
     func testTheHeadingWalksThroughItsVerbsUntilThereIsATask() {
         let (_, fleet, prefs, d) = world()
         let model = NewTaskModel(fleet: fleet, prefs: prefs, defaults: d)
-        XCTAssertEqual(model.heading, "What should run?")
+        XCTAssertEqual(model.heading, "What should we run?")
         model.advanceVerb()
-        XCTAssertEqual(model.heading, "What should investigate?")
+        XCTAssertEqual(model.heading, "What should we investigate?")
         for _ in 1..<NewTaskModel.headingVerbs.count { model.advanceVerb() }
-        XCTAssertEqual(model.heading, "What should run?", "it comes round again")
+        XCTAssertEqual(model.heading, "What should we run?", "it comes round again")
         model.advanceVerb()
         model.advanceVerb()
         model.task = "Fix the flaky login test"
         model.advanceVerb()
-        XCTAssertEqual(model.heading, "What should run?", "typing puts it back")
+        XCTAssertEqual(model.heading, "What should we run?", "typing puts it back")
     }
 
     func testATaskForASuspendedAgentSaysWhyItWaits() async throws {

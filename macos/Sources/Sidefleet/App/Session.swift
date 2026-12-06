@@ -39,7 +39,10 @@ final class Stores {
     let controlURL: URL?
     let isDemo: Bool
     var route: Route = .newTask {
-        didSet { lookedAtThread() }
+        didSet {
+            inbox.leave(openThreadID)
+            lookedAtThread()
+        }
     }
     /// Asks the repo picker or Add machine to open, from wherever.
     var repoPickerOpen = false
@@ -148,8 +151,7 @@ final class Stores {
     private func lookedAtThread() {
         guard let id = visibleThreadID else { return }
         if let r = fleet.runs.first(where: { $0.id == id }) { seen.mark(r) }
-        // One holding a command for approval stays in the inbox until someone answers it.
-        if let item = inbox.item(for: id), !item.isHeld { Task { await inbox.dismiss(id) } }
+        inbox.open(id)
     }
 
     private func updateBadge() {
@@ -184,6 +186,24 @@ final class Stores {
     }
 
     func open(_ thread: String) { route = .thread(thread) }
+
+    /// The sidebar's sections, with everyone's threads: what the keyboard moves through.
+    var sections: SidebarSections {
+        SidebarSections(runs: fleet.runs, inbox: inbox.items, opened: inbox.opened, userID: fleet.userID, teamScope: true, filtering: false, now: Date())
+    }
+
+    /// What needs you most, apart from the thread you're on.
+    var firstNeed: InboxItem? { sections.needs.first { $0.id != openThreadID }?.item }
+
+    func openFirstNeed() {
+        guard let item = firstNeed else { return }
+        if item.isMachine {
+            Task { await inbox.dismiss(item.id) }
+            route = .machines
+        } else {
+            open(item.id)
+        }
+    }
 
     /// The list of rooms outlives the screen, so coming back to it shows what was there.
     let rooms: RoomsStore

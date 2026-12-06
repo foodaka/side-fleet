@@ -173,6 +173,9 @@ public final class FleetStore {
     public var updatable: [Worker] { workers.filter { $0.online && $0.outdated && !$0.updateRequested && canUpdate($0) } }
     public var updateNotice: Bool { !updatable.isEmpty && updatesCleared != (setup?.build ?? "") }
 
+    /// The update notice's words.
+    public var updateLabel: String { updatable.count == 1 ? "\(updatable[0].displayName) can update" : "\(updatable.count) machines can update" }
+
     /// A machine's name for people: its display name, else its id (gone, or not loaded yet).
     public func workerName(_ id: String?) -> String {
         guard let id else { return "" }
@@ -499,7 +502,8 @@ public final class FleetStore {
     }
 }
 
-/// How the sidebar groups threads: a port of web/src/lib/sf/ui/RunList.svelte's derived state.
+/// How the sidebar groups threads: a port of web/src/lib/sf/ui/RunList.svelte's derived state. Each
+/// thread is in one place: Needs you, else Pinned, else Running, else by project or time.
 public struct SidebarSections: Sendable {
     public struct Group: Sendable, Identifiable {
         public var label: String
@@ -507,25 +511,48 @@ public struct SidebarSections: Sendable {
         public var id: String { label }
     }
 
-    /// Kept at the top, in the order they were pinned.
+    /// Something that needs you, and its thread: nil for a machine's, or one too old for the list.
+    public struct Need: Sendable, Identifiable {
+        public var item: InboxItem
+        public var run: RunSummary?
+        public var id: String { item.id }
+    }
+
+    /// An agent waiting for an answer, then one that's stuck, then finished work; newest first.
+    public var needs: [Need] = []
+    /// In the order they were pinned.
     public var pinned: [RunSummary] = []
-    public var active: [RunSummary] = []
+    /// Waiting on a command, running, then queued.
+    public var running: [RunSummary] = []
+    /// Scheduled for later, the soonest first.
+    public var upcoming: [RunSummary] = []
     public var groups: [Group] = []
     public var snoozed: [RunSummary] = []
     /// The repo most runs are in; rows from any other repo say which one.
     public var homeRepo = ""
     /// Teammates' tasks, for the Team tab's count.
     public var theirs = 0
-    /// By project: one group per repo (pinned threads aside), most urgent first.
+    /// By project: one group per repo (pinned threads aside), the latest first.
     public var projects: [ProjectGroup] = []
-    public var isEmpty: Bool { pinned.isEmpty && active.isEmpty && groups.isEmpty }
+    /// No threads at all, snoozed ones aside.
+    public var isEmpty = true
+
+    /// Needs you shows this many until "Show N more".
+    public static let needsShown = 5
+
+    /// The rows Needs you shows: the first few, and the open thread wherever it is.
+    public func visibleNeeds(showAll: Bool, openID: String?) -> [Need] {
+        showAll ? needs : needs.enumerated().filter { $0.offset < Self.needsShown || $0.element.id == openID }.map(\.element)
+    }
+
+    private var top: [RunSummary] { needs.compactMap(\.run) + pinned + running }
     /// Top to bottom, as the sidebar shows them (snoozed aside).
-    public var order: [RunSummary] { pinned + active + groups.flatMap(\.runs) }
+    public var order: [RunSummary] { top + upcoming + groups.flatMap(\.runs) }
 
     /// Top to bottom as the list By project shows them: hidden and folded groups leave theirs out.
     public func projectOrder(hidden: Set<String>, folded: Set<String>, showAll: Set<String>, openID: String?) -> [RunSummary] {
-        pinned + projects.filter { !hidden.contains($0.repo) && !folded.contains($0.repo) }
-            .flatMap { $0.visible(showAll: showAll.contains($0.repo), openID: openID) }
+        top + projects.filter { !hidden.contains($0.repo) }
+            .flatMap { $0.visible(showAll: showAll.contains($0.repo), folded: folded.contains($0.repo), openID: openID) }
     }
 
     /// Threads waiting on you first, then running, then queued, then those scheduled for later.
@@ -535,7 +562,10 @@ public struct SidebarSections: Sendable {
         return r.run.isScheduled(now: now) ? 3 : 2
     }
 
-    public init(runs all: [RunSummary], userID: String?, teamScope: Bool, filtering: Bool, now: Date, calendar: Calendar = .current) {
+    /// `inbox` is yours whichever of Mine and Team is chosen. `opened` is the item whose thread you have
+    /// open (`InboxStore.opened`): it keeps its place once it's seen, until it moves on (you replied,
+    /// snoozed or archived it).
+    public init(runs all: [RunSummary], inbox: [InboxItem] = [], opened: InboxItem? = nil, userID: String?, teamScope: Bool, filtering: Bool, now: Date, calendar: Calendar = .current) {
         let scoped = filtering && !teamScope ? all.filter { $0.run.createdBy == userID } : all
         let awake = scoped.filter { !$0.isSnoozed(now: now) }
         snoozed = scoped.filter { $0.isSnoozed(now: now) }.sorted { ($0.run.snoozedUntil ?? now) < ($1.run.snoozedUntil ?? now) }
@@ -545,17 +575,32 @@ public struct SidebarSections: Sendable {
         for r in awake { counts[r.run.repo, default: 0] += 1 }
         homeRepo = counts.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key ?? ""
 
-        pinned = awake.filter { $0.run.pinnedAt != nil }.sorted { ($0.run.pinnedAt ?? now) < ($1.run.pinnedAt ?? now) }
-        let rest = awake.filter { $0.run.pinnedAt == nil }
+        isEmpty = awake.isEmpty
+        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        needs = inbox.map { Need(item: $0, run: byID[$0.id]) }
+        if let opened, !inbox.contains(where: { $0.id == opened.id }), let r = byID[opened.id], !r.isLive, !r.isSnoozed(now: now) {
+            needs.append(Need(item: opened, run: r))
+        }
+        needs.sort { a, b in
+            let (ua, ub) = (InboxStore.urgency(a.item), InboxStore.urgency(b.item))
+            return ua != ub ? ua < ub : a.item.since > b.item.since
+        }
+        let needIDs = Set(needs.map(\.id))
+
+        let free = awake.filter { !needIDs.contains($0.id) }
+        pinned = free.filter { $0.run.pinnedAt != nil }.sorted { ($0.run.pinnedAt ?? now) < ($1.run.pinnedAt ?? now) }
+        let rest = free.filter { $0.run.pinnedAt == nil }
 
         // Threads waiting on you first, then running, then queued, then those scheduled for later (soonest first).
         func rank(_ r: RunSummary) -> Int { Self.rank(r, now: now) }
-        active = rest.filter(\.isLive).enumerated().sorted { a, b in
+        let live = rest.filter(\.isLive).enumerated().sorted { a, b in
             let (ra, rb) = (rank(a.element), rank(b.element))
             if ra != rb { return ra < rb }
             if ra == 3, let x = a.element.run.startAt, let y = b.element.run.startAt, x != y { return x < y }
             return a.offset < b.offset
         }.map(\.element)
+        running = live.filter { !$0.run.isScheduled(now: now) }
+        upcoming = live.filter { $0.run.isScheduled(now: now) }
 
         for r in rest where !r.isLive {
             let label = Format.dayGroup(r.lastActivityAt, now: now, calendar: calendar).rawValue
@@ -565,7 +610,11 @@ public struct SidebarSections: Sendable {
                 groups.append(Group(label: label, runs: [r]))
             }
         }
-        projects = ProjectGroup.make(rest, now: now)
+        projects = ProjectGroup.make(
+            awake.filter { $0.run.pinnedAt == nil || needIDs.contains($0.id) },
+            listed: { !needIDs.contains($0.id) && (!$0.isLive || $0.run.isScheduled(now: now)) },
+            now: now
+        )
     }
 
     /// Search covers title, repo and machine (its id and its name), and archived tasks once their

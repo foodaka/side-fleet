@@ -134,9 +134,9 @@ struct ProjectGroupHeader: View {
     private var open: Bool { !projects.folded.contains(repo) }
     /// One of your online machines has the repo, so a new task can start there.
     private var canStart: Bool { stores.newTask.onlineRepos.contains(repo) }
-    /// Something in it finished or changed since you looked, or waits on you.
+    /// Something it lists finished or changed since you looked.
     private var fresh: Bool {
-        group.runs.contains { $0.id != stores.openThreadID && (stores.inbox.item(for: $0.id) != nil || stores.seen.isUnread($0)) }
+        group.runs.contains { $0.id != stores.openThreadID && stores.seen.isUnread($0) }
     }
 
     var body: some View {

@@ -4,17 +4,20 @@
 	import { goto } from '$app/navigation';
 	import { fleet } from '../state.svelte';
 	import { seen } from '../seen.svelte';
-	import { inbox, reasonTone } from '../inbox.svelte';
+	import { held, inbox, inboxDetail, reasonInk, reasonTone, shortLabel } from '../inbox.svelte';
+	import { canSignIn, signInDialog } from '../signin.svelte';
 	import { busyText } from '../busy';
 	import { agentModel, agentName, ago, dayGroup, duration, modelName, repoKey, repoLabel, scheduled, startTime, plural } from '../format';
-	import type { RunSummary } from '../types';
+	import type { InboxItem, RunSummary } from '../types';
 	import StatusDot from './StatusDot.svelte';
 	import PrIcon from './PrIcon.svelte';
 	import AgentIcon from './AgentIcon.svelte';
+	import NotifyItem from './NotifyItem.svelte';
 	import Avatar from './Avatar.svelte';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu';
 	import Ellipsis from '@lucide/svelte/icons/ellipsis';
 	import GitFork from '@lucide/svelte/icons/git-fork';
+	import Check from '@lucide/svelte/icons/check';
 	import Archive from '@lucide/svelte/icons/archive';
 	import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -77,9 +80,39 @@
 	const scoped = $derived(filtering && scope === 'mine' ? fleet.runs.filter((r) => r.created_by === fleet.userId) : fleet.runs);
 	// Snoozed threads wait in their own section and come back on their own when the time comes.
 	const awake = $derived(scoped.filter((r) => !isSnoozed(r, fleet.now)));
-	// Pinned threads stay at the top, in the order they were pinned; the rest go by what they're doing and when.
-	const pinned = $derived(awake.filter((r) => r.pinned_at).sort((a, b) => a.pinned_at!.localeCompare(b.pinned_at!)));
-	const runs = $derived(awake.filter((r) => !r.pinned_at));
+	// Each task is in one place: Needs you, else Pinned (in the order they were pinned), else Running,
+	// else by project or time.
+	const byId = $derived(new Map(fleet.runs.map((r) => [r.id, r])));
+	// Yours whichever of Mine and Team is chosen: the inbox is. The open task's row stays until you go
+	// elsewhere, unless it's moved on: you replied, snoozed or archived it.
+	const needs = $derived(
+		inbox.needs.filter((i) => {
+			if (inbox.items.some((x) => x.id === i.id)) return true;
+			const r = byId.get(i.id);
+			return !!r && !live(r) && !isSnoozed(r, fleet.now);
+		})
+	);
+	const needIds = $derived(new Set(needs.map((i) => i.id)));
+	const NEEDS_SHOWN = 5;
+	let allNeeds = $state(false);
+	const shownNeeds = $derived(allNeeds ? needs : needs.filter((i, n) => n < NEEDS_SHOWN || i.id === activeId));
+	const needCount = $derived(needs.length + (fleet.updateNotice ? 1 : 0));
+	const rest = $derived(awake.filter((r) => !needIds.has(r.id)));
+	const pinned = $derived(rest.filter((r) => r.pinned_at).sort((a, b) => a.pinned_at!.localeCompare(b.pinned_at!)));
+	const runs = $derived(rest.filter((r) => !r.pinned_at));
+
+	function openMachines() {
+		fleet.clearUpdateNotice();
+		void goto('#/machines');
+	}
+	function clearNeeds() {
+		fleet.clearUpdateNotice();
+		void inbox.clearAll();
+	}
+	function signIn(i: InboxItem) {
+		const s = i.sign_in;
+		if (s?.worker_id) signInDialog.open({ worker_id: s.worker_id, machine: s.machine ?? s.worker_id, agent: s.agent });
+	}
 	const snoozed = $derived(scoped.filter((r) => isSnoozed(r, fleet.now)).sort((a, b) => a.snoozed_until!.localeCompare(b.snoozed_until!)));
 	const theirs = $derived(filtering ? fleet.runs.filter((r) => r.created_by !== fleet.userId && !isSnoozed(r, fleet.now)).length : 0);
 
@@ -100,7 +133,8 @@
 	const later = (r: RunSummary) => scheduled(r, fleet.now);
 	const rank = (r: RunSummary) => (r.pending_approvals ? 0 : r.thread_status === 'running' ? 1 : later(r) ? 3 : 2);
 	const byStart = (a: RunSummary, b: RunSummary) => (later(a) && later(b) ? new Date(a.start_at!).getTime() - new Date(b.start_at!).getTime() : 0);
-	const active = $derived(runs.filter(live).sort((a, b) => rank(a) - rank(b) || byStart(a, b)));
+	const running = $derived(runs.filter((r) => live(r) && !later(r)).sort((a, b) => rank(a) - rank(b)));
+	const upcoming = $derived(runs.filter((r) => live(r) && later(r)).sort(byStart));
 	const groups = $derived.by(() => {
 		const out: { label: string; runs: RunSummary[] }[] = [];
 		for (const r of runs) {
@@ -112,22 +146,24 @@
 		return out;
 	});
 
-	// By project: one group per repo, the ones waiting on you or busy first, then the latest.
+	// By project: one group per repo, the latest first. A repo keeps its group while all its tasks are
+	// in the sections above, so it doesn't come and go.
 	const SHOWN = 5;
 	const byProject = $derived(projects.view === 'project');
 	// The view button says what the list shows, so the choice stays visible with the menu closed.
 	const viewLabel = $derived([filtering ? (scope === 'team' ? 'Team' : 'Mine') : '', byProject ? 'By project' : 'By time'].filter(Boolean).join(' · '));
 	const projectGroups = $derived.by(() => {
 		const by = new Map<string, RunSummary[]>();
-		for (const r of runs) {
+		for (const r of awake) {
+			if (r.pinned_at && !needIds.has(r.id)) continue;
 			if (!by.has(r.repo)) by.set(r.repo, []);
 			by.get(r.repo)!.push(r);
 		}
+		const listed = (r: RunSummary) => !needIds.has(r.id) && (!live(r) || later(r));
 		const sorted = (rs: RunSummary[]) => rs.sort((a, b) => rank(a) - rank(b) || byStart(a, b) || b.last_activity_at.localeCompare(a.last_activity_at));
-		const urgency = (rs: RunSummary[]) => Math.min(...rs.map((r) => (live(r) ? rank(r) : 4)));
 		return [...by.entries()]
-			.map(([repo, rs]) => ({ repo, runs: sorted(rs), urgency: urgency(rs), latest: rs.reduce((m, r) => (r.last_activity_at > m ? r.last_activity_at : m), '') }))
-			.sort((a, b) => a.urgency - b.urgency || b.latest.localeCompare(a.latest));
+			.map(([repo, all]) => ({ repo, all, runs: sorted(all.filter(listed)), latest: all.reduce((m, r) => (r.last_activity_at > m ? r.last_activity_at : m), '') }))
+			.sort((a, b) => b.latest.localeCompare(a.latest));
 	});
 	const shownGroups = $derived(projectGroups.filter((g) => !projects.hidden.has(g.repo)));
 	const hiddenCount = $derived(projectGroups.length - shownGroups.length);
@@ -139,6 +175,9 @@
 		void goto('#/');
 	}
 
+	/** Why it needs you, in full, for the row's tooltip. */
+	const needDetail = (i: InboxItem) => [i.label, inboxDetail(i.detail)].filter(Boolean).join(': ');
+
 	onMount(() => void projects.load());
 
 	// Keep the open run in view, e.g. after opening it from somewhere else.
@@ -149,10 +188,10 @@
 	});
 </script>
 
-{#snippet row(r: RunSummary, detail: boolean, asleep = false, grouped = false)}
+{#snippet row(r: RunSummary, detail: boolean, asleep = false, grouped = false, need: InboxItem | null = null)}
 	{@const on = r.id === activeId}
-	{@const waiting = on ? undefined : inbox.byId.get(r.id)}
-	{@const unread = !on && (!!waiting || seen.unread(r))}
+	{@const waiting = on || need ? undefined : inbox.byId.get(r.id)}
+	{@const unread = !on && (!!waiting || !!need || seen.unread(r))}
 	{@const other = !grouped && (byProject || r.repo !== homeRepo)}
 	{@const asking = !!r.pending_approvals && live(r)}
 	<div class="group/row relative">
@@ -160,13 +199,15 @@
 		href="#/runs/{r.id}"
 		data-run={r.id}
 		aria-current={on ? 'page' : undefined}
-		title={r.task}
+		title={need ? `${r.task}\n${needDetail(need)}` : r.task}
 		class="group flex items-start gap-2.5 rounded-md px-2.5 py-[7px] text-[13px] leading-[18px] transition-colors pointer-coarse:pr-9 {on
 			? 'bg-sidebar-accent text-foreground'
 			: 'text-foreground/80 hover:bg-sidebar-accent/60 hover:text-foreground'}"
 	>
 		<span class="grid h-[18px] w-2 shrink-0 place-items-center">
-			{#if asking}
+			{#if need && !held(need)}
+				<span aria-hidden="true" class="inline-block size-1.5 shrink-0 rounded-full {reasonTone(need.reason)}"></span>
+			{:else if asking || need}
 				<span aria-hidden="true" class="inline-block size-1.5 shrink-0 rounded-full bg-queue pulse-run"></span>
 			{:else}
 				<StatusDot status={r.thread_status} class={r.thread_status === 'succeeded' && !unread ? 'opacity-45' : ''} />
@@ -183,6 +224,8 @@
 				{/if}
 				{#if waiting}
 					<span class="size-2 shrink-0 rounded-full {reasonTone(waiting.reason)} ring-2 ring-sidebar group-hover/row:invisible" role="img" aria-label="Waiting on you: {waiting.label}" title={waiting.label}></span>
+				{:else if need}
+					<span class="tnum shrink-0 text-[11px] text-faint group-hover:text-muted-foreground group-hover/row:invisible" title="Waiting since {new Date(need.since).toLocaleString()}">{ago(need.since, fleet.now)}</span>
 				{:else if unread}
 					<span class="size-1.5 shrink-0 rounded-full bg-foreground group-hover/row:invisible" aria-label="New"></span>
 				{:else if !detail && !asleep}
@@ -193,19 +236,21 @@
 				{#if r.forked_from}<span class="shrink-0" title="Forked from another thread" aria-label="Forked"><GitFork class="size-3 text-faint" /></span>{/if}
 				{#if r.isolation === 'checkout'}<span class="shrink-0" title="In the repo's own checkout, not a worktree"><FolderGit2 class="size-3 text-faint" /></span>{/if}
 				<span class="tnum min-w-0 flex-1 truncate">
-					{#if asking}
+					{#if need}
+						<span class="font-medium {reasonInk(need.reason)}">{shortLabel(need)}</span>
+					{:else if asking}
 						<span class="font-medium text-queue-ink">Waiting on you{#if r.pending_approvals! > 1}&nbsp;· {r.pending_approvals} tool calls{/if}</span>
 					{:else if detail}
 						{#if r.thread_status === 'running'}
-							<span class="flex min-w-0 gap-1"><span class="truncate">{r.latest_worker_id ? fleet.workerName(r.latest_worker_id) : 'Starting'}</span><span class="shrink-0">· {duration(r.started_at, null, fleet.now) || 'starting'}</span></span>
+							<span class="flex min-w-0 gap-1" title={r.latest_worker_id ? `On ${fleet.workerName(r.latest_worker_id)}` : undefined}><span class="truncate">{#if other}{@render repoTag(r.repo, true)}{:else}{r.latest_worker_id ? fleet.workerName(r.latest_worker_id) : 'Starting'}{/if}</span><span class="shrink-0">· {duration(r.started_at, null, fleet.now) || 'starting'}</span></span>
 						{:else if r.start_at && later(r)}
 							Scheduled · {startTime(r.start_at, fleet.now)}{#if other}&nbsp;· {@render repoTag(r.repo)}{/if}
 						{:else if r.blocked?.reason === 'busy'}
-							<span title={busyText(r.blocked)}>Waiting for a free slot on {r.blocked.machine}</span>{#if other}&nbsp;· {@render repoTag(r.repo)}{/if}
+							<span title={busyText(r.blocked)}>{#if other}{@render repoTag(r.repo)}&nbsp;·&nbsp;{/if}Waiting for a free slot on {r.blocked.machine}</span>
 						{:else if r.blocked}
 							<span class="text-err-ink" title="Suspended{r.blocked.by ? ` by ${r.blocked.by}` : ''}{r.blocked.why ? `: ${r.blocked.why}` : ''}">{agentName(r.blocked.agent)} suspended on {r.blocked.machine}</span>{#if other}&nbsp;· {@render repoTag(r.repo)}{/if}
 						{:else}
-							Waiting for a machine{#if other}&nbsp;· {@render repoTag(r.repo)}{/if}
+							<span title="Waiting for a machine">{#if other}{@render repoTag(r.repo)}&nbsp;·&nbsp;{/if}Waiting for a machine</span>
 						{/if}
 					{:else if asleep}
 						<AlarmClock class="mr-1 inline size-3 align-[-2px]" />Back {wakeLabel(r.snoozed_until!, fleet.now)}{#if other}&nbsp;· {@render repoTag(r.repo)}{/if}
@@ -213,10 +258,15 @@
 						{#if other}{@render repoTag(r.repo)}{/if}{#if other && fleet.workers.length > 1}&nbsp;·&nbsp;{/if}{#if fleet.workers.length > 1}{fleet.workerName(r.latest_worker_id)}{/if}
 					{/if}
 				</span>
+				{#if need}
+					<!-- The project's short name in either view, so the reason keeps its room. -->
+					<span class="max-w-[55%] shrink-0 truncate" title={need.repo}>{@render repoTag(r.repo, true)}</span>
+				{:else}
 				<span class="flex max-w-[55%] shrink-0 items-center gap-1 text-faint" title="{agentModel(r.latest_agent, r.latest_model)}{r.latest_effort ? ` · ${r.latest_effort}` : ''}">
 					{#if !asking}<span class="truncate text-[11px]">{r.latest_model ? modelName(r.latest_model, r.latest_agent) : 'default'}{#if r.latest_effort}&nbsp;· {r.latest_effort}{/if}</span>{/if}
 					<AgentIcon agent={r.latest_agent} class="size-3 {r.latest_agent === 'claude' ? 'opacity-80' : ''}" />
 				</span>
+				{/if}
 			</span>
 		</span>
 	</a>
@@ -228,6 +278,10 @@
 			<Ellipsis class="size-3.5" />
 		</DropdownMenu.Trigger>
 		<DropdownMenu.Content align="start" side="right" class="w-52">
+			{#if need && !held(need) && inbox.byId.has(r.id)}
+				<DropdownMenu.Item onclick={() => void inbox.dismiss(r.id)}><Check class="size-3.5" />Clear from Needs you</DropdownMenu.Item>
+				<DropdownMenu.Separator />
+			{/if}
 			<DropdownMenu.Item onclick={() => { fleet.forkThread = r.id; void goto('#/runs/' + r.id); }}>
 				<GitFork class="size-3.5" /><span class="flex flex-col"><span>{fleet.othersRun(r) ? 'Continue on my machine…' : 'Fork…'}</span><span class="text-xs text-muted-foreground">New thread from its latest message, any agent, model or machine{fleet.othersRun(r) ? ' of yours' : ''}</span></span>
 			</DropdownMenu.Item>
@@ -262,15 +316,15 @@
 	</div>
 {/snippet}
 
-{#snippet repoTag(repo: string)}<span class="inline-flex items-baseline gap-1"><ProjectIcon {repo} size={11} class="self-center" />{byProject ? projectName(repo) : repoLabel(repo)}</span>{/snippet}
+{#snippet repoTag(repo: string, short = byProject)}<span class="inline-flex items-baseline gap-1"><ProjectIcon {repo} size={11} class="self-center" />{short ? projectName(repo) : repoLabel(repo)}</span>{/snippet}
 
-{#snippet project(g: { repo: string; runs: RunSummary[] })}
+{#snippet project(g: { repo: string; runs: RunSummary[]; all: RunSummary[]; latest: string })}
 	{@const open = !projects.folded.has(g.repo)}
-	{@const asking = g.runs.filter((r) => r.pending_approvals && live(r)).length}
-	{@const running = g.runs.filter((r) => r.thread_status === 'running' && !r.pending_approvals).length}
-	{@const fresh = g.runs.some((r) => r.id !== activeId && (inbox.byId.has(r.id) || seen.unread(r)))}
+	{@const asking = g.all.filter((r) => r.pending_approvals && live(r)).length}
+	{@const busy = g.all.filter((r) => r.thread_status === 'running' && !r.pending_approvals).length}
+	{@const fresh = g.runs.some((r) => r.id !== activeId && seen.unread(r))}
 	{@const all = projects.showAll.has(g.repo)}
-	{@const shown = all ? g.runs : g.runs.filter((r, i) => i < SHOWN || r.id === activeId)}
+	{@const shown = open && all ? g.runs : g.runs.filter((r, i) => (open && i < SHOWN) || r.id === activeId)}
 	<div class="group/proj relative mt-1.5">
 		<button
 			type="button"
@@ -284,10 +338,10 @@
 			<span class="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">{projectName(g.repo)}</span>
 			<span class="flex shrink-0 items-center gap-1 group-hover/proj:invisible pointer-coarse:hidden">
 				{#if asking}<span class="tnum grid h-4 min-w-4 place-items-center rounded-full bg-queue-soft px-1 text-[10.5px] font-semibold text-queue-ink" title="{asking} waiting on you">{asking}</span>{/if}
-				{#if running}<span class="tnum grid h-4 min-w-4 place-items-center rounded-full bg-run-soft px-1 text-[10.5px] font-semibold text-run-ink" title="{running} running">{running}</span>{/if}
-				{#if !open && !asking && !running}
+				{#if busy}<span class="tnum grid h-4 min-w-4 place-items-center rounded-full bg-run-soft px-1 text-[10.5px] font-semibold text-run-ink" title="{busy} running">{busy}</span>{/if}
+				{#if !open && !asking && !busy}
 					{#if fresh}<span class="size-1.5 rounded-full bg-foreground" aria-label="New"></span>
-					{:else}<span class="tnum text-[11px] text-faint">{ago(g.runs[0].last_activity_at, fleet.now)}</span>{/if}
+					{:else}<span class="tnum text-[11px] text-faint">{ago(g.latest, fleet.now)}</span>{/if}
 				{/if}
 			</span>
 		</button>
@@ -313,16 +367,79 @@
 			</DropdownMenu.Content>
 		</DropdownMenu.Root>
 	</div>
-	{#if open}
+	<!-- Folded, a group still shows the task you have open. -->
+	{#if open || shown.length}
 		<div class="ml-[13px] border-l border-sidebar-border pl-1.5">
 			{#each shown as r (r.id)}{@render row(r, live(r), false, true)}{/each}
-			{#if g.runs.length > SHOWN}
+			{#if open && !g.runs.length}
+				<p class="px-2.5 py-1 text-[11.5px] text-faint">{g.all.length === 1 ? 'Its task is' : 'Its tasks are'} listed above</p>
+			{/if}
+			{#if open && g.runs.length > SHOWN}
 				<button type="button" class="px-2.5 py-1 text-[11.5px] text-faint hover:text-muted-foreground" onclick={() => projects.toggleShowAll(g.repo)}>
 					{all ? 'Show fewer' : `Show ${g.runs.length - shown.length} more`}
 				</button>
 			{/if}
 		</div>
 	{/if}
+{/snippet}
+
+<!-- What waits on you, above everything else. -->
+{#snippet needsYou()}
+	<section aria-label="Needs you">
+		<div class="mt-2 flex h-6 items-center gap-1.5 pr-1 pl-2.5">
+			<h3 class="text-[11px] font-medium {needCount ? 'text-foreground' : 'text-faint'}">Needs you</h3>
+			{#if needCount}
+				<span class="tnum grid h-4 min-w-4 place-items-center rounded-full bg-queue-soft px-1 text-[10.5px] font-semibold text-queue-ink">{needCount > 99 ? '99+' : needCount}</span>
+			{:else}
+				<span class="text-[11px] text-faint">Nothing right now</span>
+			{/if}
+			<DropdownMenu.Root>
+				<DropdownMenu.Trigger
+					class="ml-auto grid size-6 place-items-center rounded text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground data-[state=open]:bg-sidebar-accent data-[state=open]:text-foreground"
+					aria-label="Needs you: notifications and clearing"
+				>
+					<Ellipsis class="size-3.5" />
+				</DropdownMenu.Trigger>
+				<DropdownMenu.Content align="end" class="w-72">
+					<DropdownMenu.Item disabled={!fleet.updateNotice && inbox.items.every(held)} onclick={clearNeeds}><Check class="size-3.5" />Clear all</DropdownMenu.Item>
+					<DropdownMenu.Separator />
+					<NotifyItem />
+				</DropdownMenu.Content>
+			</DropdownMenu.Root>
+		</div>
+		{#each shownNeeds as i (i.id)}
+			{@const r = byId.get(i.id)}
+			{#if r}
+				{@render row(r, false, false, false, i)}
+			{:else}
+				<!-- About a machine, or a task too old for the list. -->
+				{@render plainNeed(i.kind === 'machine' ? '#/machines' : '#/runs/' + i.id, i.title, shortLabel(i), reasonTone(i.reason), reasonInk(i.reason), needDetail(i), () => inbox.open(i.id))}
+			{/if}
+			{#if i.reason === 'signed_out' && i.sign_in?.worker_id && canSignIn(i.sign_in.worker_id, i.sign_in.agent)}
+				<button type="button" class="mb-1 ml-7 rounded-md border px-2 py-1 text-left text-[12px] font-medium text-foreground hover:bg-sidebar-accent" title="On {i.sign_in.machine ?? i.sign_in.worker_id}" onclick={() => signIn(i)}>
+					Sign in to {agentName(i.sign_in.agent)}
+				</button>
+			{/if}
+		{/each}
+		{#if needs.length > NEEDS_SHOWN}
+			<button type="button" class="px-2.5 py-1 text-[11.5px] text-faint hover:text-muted-foreground" aria-expanded={allNeeds} onclick={() => (allNeeds = !allNeeds)}>
+				{allNeeds ? 'Show fewer' : `Show ${needs.length - shownNeeds.length} more`}
+			</button>
+		{/if}
+		{#if fleet.updateNotice}
+			{@render plainNeed('#/machines', fleet.updateLabel, 'Open Machines to update', 'bg-queue', '', '', openMachines)}
+		{/if}
+	</section>
+{/snippet}
+
+{#snippet plainNeed(href: string, title: string, label: string, tone: string, ink: string, hint: string, onclick: () => void)}
+	<a {href} {onclick} title={hint || title} class="flex items-start gap-2.5 rounded-md px-2.5 py-[7px] text-[13px] leading-[18px] text-foreground transition-colors hover:bg-sidebar-accent/60">
+		<span class="grid h-[18px] w-2 shrink-0 place-items-center"><span aria-hidden="true" class="inline-block size-1.5 rounded-full {tone}"></span></span>
+		<span class="flex min-w-0 flex-1 flex-col">
+			<span class="truncate font-medium">{title}</span>
+			<span class="truncate text-[11.5px] {ink || 'text-muted-foreground'}">{label}</span>
+		</span>
+	</a>
 {/snippet}
 
 {#snippet heading(label: string, count?: number)}
@@ -351,7 +468,8 @@
 			<p class="px-2.5 py-2 text-xs text-muted-foreground">Nothing in the latest {plural(fleet.runs.length, 'task')} mentions “{query.trim()}”.</p>
 		{/if}
 	{:else}
-		<div class="mt-2 flex items-center gap-1 pr-1 pl-2.5">
+		{#if inbox.loaded && (fleet.runs.length || needCount)}{@render needsYou()}{/if}
+		<div class="mt-3 flex items-center gap-1 pr-1 pl-2.5">
 			<h3 class="text-[11px] font-medium text-faint">Tasks</h3>
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger
@@ -393,8 +511,12 @@
 			{@render heading('Pinned')}
 			{#each pinned as r (r.id)}{@render row(r, live(r))}{/each}
 		{/if}
+		{#if running.length}
+			{@render heading('Running', running.length)}
+			{#each running as r (r.id)}{@render row(r, true)}{/each}
+		{/if}
 		{#if byProject}
-			{#if pinned.length && shownGroups.length}{@render heading('Projects')}{:else}<div class="h-1.5"></div>{/if}
+			{#if (pinned.length || running.length) && shownGroups.length}{@render heading('Projects')}{:else}<div class="h-1.5"></div>{/if}
 			{#each shownGroups as g (g.repo)}{@render project(g)}{/each}
 			<button type="button" class="mt-1 flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] text-faint hover:text-muted-foreground" onclick={() => (fleet.newProjectOpen = true)}>
 				<Plus class="size-3" />New project
@@ -405,9 +527,9 @@
 				</button>
 			{/if}
 		{:else}
-			{#if active.length}
-				{@render heading('Active', active.length)}
-				{#each active as r (r.id)}{@render row(r, true)}{/each}
+			{#if upcoming.length}
+				{@render heading('Scheduled')}
+				{#each upcoming as r (r.id)}{@render row(r, true)}{/each}
 			{/if}
 			{#each groups as g (g.label)}
 				{@render heading(g.label)}

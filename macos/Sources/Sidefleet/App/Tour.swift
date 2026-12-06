@@ -48,8 +48,8 @@ enum Tour {
                 // The review at an edited markdown file, shown as the document with its edits marked. After
                 // another screen, so the thread opens fresh rather than under the pull request sheet's dimming.
                 ("review-markdown", .thread("demo-checkout")),
-                // The sidebar By project, then the icon picker over it.
-                ("sidebar-projects", .overview),
+                // The sidebar By project, scrolled to a task in a group, then the icon picker over it.
+                ("sidebar-projects", .thread("demo-coupons")),
                 ("machines", .machines),
                 // Signing Claude Code in on a machine, at the step that asks for the code.
                 ("sign-in", .machines),

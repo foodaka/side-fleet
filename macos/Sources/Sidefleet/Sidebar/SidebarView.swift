@@ -7,6 +7,7 @@ struct SidebarView: View {
     @State private var query = ""
     @State private var showSnoozed = false
     @State private var showArchived = false
+    @State private var showAllNeeds = false
     @State private var picking: RunSummary?
     @AppStorage("sidefleet_runs_scope") private var scope = "mine"
     @FocusState private var searchFocused: Bool
@@ -20,8 +21,8 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        // As on the web: places you go often sit above the tasks; the org and everything you set up
-        // rather than visit live in the account menu at the foot.
+        // As on the web: tasks get the room, with what needs you first. The pages sit at the foot, above
+        // the account menu that holds the org and everything you set up rather than visit.
         VStack(spacing: 0) {
             header
             VStack(spacing: 8) {
@@ -29,12 +30,13 @@ struct SidebarView: View {
                 searchField
             }
             .padding(.horizontal, 12)
-            nav
             list
             Divider()
-            AccountMenu()
-                .padding(.horizontal, 8)
-                .padding(.vertical, 8)
+            VStack(spacing: 4) {
+                nav
+                AccountMenu()
+            }
+            .padding(8)
         }
         .frame(minWidth: 220)
         // The page's ground, not the system's sidebar material: that material picks up the wallpaper,
@@ -170,7 +172,11 @@ struct SidebarView: View {
     }
 
     @ViewBuilder private var sections: some View {
-        let s = SidebarSections(runs: fleet.runs, userID: fleet.userID, teamScope: scope == "team", filtering: filtering, now: fleet.now)
+        let s = SidebarSections(
+            runs: fleet.runs, inbox: stores.inbox.items, opened: stores.inbox.opened,
+            userID: fleet.userID, teamScope: scope == "team", filtering: filtering, now: fleet.now
+        )
+        if stores.inbox.loaded, !fleet.runs.isEmpty || !s.needs.isEmpty || fleet.updateNotice { needsYou(s) }
         listTabs(theirs: s.theirs)
         if s.isEmpty {
             Text(filtering && scope == "mine" && !fleet.runs.isEmpty
@@ -189,12 +195,16 @@ struct SidebarView: View {
                 SectionHeading("Pinned")
                 ForEach(s.pinned) { RunRow(run: $0, detail: $0.isLive, homeRepo: s.homeRepo, byProject: byProject, onPick: { picking = $0 }) }
             }
+            if !s.running.isEmpty {
+                SectionHeading("Running", count: s.running.count)
+                ForEach(s.running) { RunRow(run: $0, detail: true, homeRepo: s.homeRepo, byProject: byProject, onPick: { picking = $0 }) }
+            }
             if byProject {
                 projectGroups(s)
             } else {
-                if !s.active.isEmpty {
-                    SectionHeading("Active", count: s.active.count)
-                    ForEach(s.active) { RunRow(run: $0, detail: true, homeRepo: s.homeRepo, onPick: { picking = $0 }) }
+                if !s.upcoming.isEmpty {
+                    SectionHeading("Scheduled")
+                    ForEach(s.upcoming) { RunRow(run: $0, detail: true, homeRepo: s.homeRepo, onPick: { picking = $0 }) }
                 }
                 ForEach(s.groups) { group in
                     SectionHeading(group.label)
@@ -238,6 +248,62 @@ struct SidebarView: View {
                 }
             } else {
                 Text("Loading…").font(SF.font(12)).foregroundStyle(SF.muted).padding(.horizontal, 10).padding(.vertical, 4)
+            }
+        }
+    }
+
+    /// What waits on you, above everything else.
+    @ViewBuilder private func needsYou(_ s: SidebarSections) -> some View {
+        let shown = s.visibleNeeds(showAll: showAllNeeds, openID: stores.openThreadID)
+        NeedsYouHeading(count: s.needs.count + (fleet.updateNotice ? 1 : 0))
+        ForEach(shown) { need in
+            if let run = need.run {
+                RunRow(run: run, need: need.item, homeRepo: s.homeRepo, byProject: byProject, onPick: { picking = $0 })
+            } else {
+                // About a machine, or a task too old for the list.
+                PlainNeedRow(
+                    title: need.item.title,
+                    label: InboxStore.shortLabel(need.item),
+                    tone: need.item.reason.toneColor,
+                    ink: need.item.reason.toneInk,
+                    hint: need.item.needDetail
+                ) {
+                    if need.item.isMachine {
+                        Task { await stores.inbox.dismiss(need.item.id) }
+                        stores.route = .machines
+                    } else {
+                        stores.open(need.item.id)
+                    }
+                }
+            }
+            // Waiting on a signed-out agent: sign it in from here.
+            if let target = need.item.signIn,
+               SignInRules.canStart(fleet.workers.first { $0.id == target.workerID }, agent: target.agent, isOrgOwner: fleet.isOwner) {
+                Button("Sign in to \(Format.agentName(target.agent))") { stores.signInTarget = target }
+                    .buttonStyle(SecondaryButtonStyle(height: 26))
+                    .help(SignInRules.button(target))
+                    .padding(.leading, 28)
+                    .padding(.bottom, 6)
+            }
+        }
+        if s.needs.count > SidebarSections.needsShown {
+            Button {
+                showAllNeeds.toggle()
+            } label: {
+                Text(showAllNeeds ? "Show fewer" : "Show \(s.needs.count - shown.count) more")
+                    .font(SF.font(11.5))
+                    .foregroundStyle(SF.faint)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        if fleet.updateNotice {
+            PlainNeedRow(title: fleet.updateLabel, label: "Open Machines to update", tone: SF.queue, ink: SF.muted, hint: fleet.updateLabel) {
+                fleet.cleared()
+                stores.route = .machines
             }
         }
     }
@@ -292,22 +358,33 @@ struct SidebarView: View {
             .joined(separator: " · ")
     }
 
-    /// By project: one group per repo, the ones waiting on you or busy first; hidden ones come back from the foot.
+    /// By project: one group per repo, the latest first; hidden ones come back from the foot.
     @ViewBuilder private func projectGroups(_ s: SidebarSections) -> some View {
         let projects = fleet.projects
         let shown = s.projects.filter { !projects.hidden.contains($0.repo) }
         let hiddenCount = s.projects.count - shown.count
-        if !s.pinned.isEmpty, !shown.isEmpty {
+        if !s.pinned.isEmpty || !s.running.isEmpty, !shown.isEmpty {
             SectionHeading("Projects")
         } else {
             Color.clear.frame(height: 6)
         }
         ForEach(shown) { group in
             ProjectGroupHeader(group: group)
-            if !projects.folded.contains(group.repo) {
-                let all = projects.showAll.contains(group.repo)
-                let rows = group.visible(showAll: all, openID: stores.openThreadID)
-                ForEach(rows) { RunRow(run: $0, detail: $0.isLive, grouped: true, byProject: true, onPick: { picking = $0 }).inProjectGroup() }
+            // Folded, a group still shows the task you have open.
+            let folded = projects.folded.contains(group.repo)
+            let all = projects.showAll.contains(group.repo)
+            let rows = group.visible(showAll: all, folded: folded, openID: stores.openThreadID)
+            ForEach(rows) { RunRow(run: $0, detail: $0.isLive, grouped: true, byProject: true, onPick: { picking = $0 }).inProjectGroup() }
+            if !folded {
+                if group.runs.isEmpty {
+                    Text(group.all.count == 1 ? "Its task is listed above" : "Its tasks are listed above")
+                        .font(SF.font(11.5))
+                        .foregroundStyle(SF.faint)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .inProjectGroup()
+                }
                 if group.runs.count > ProjectGroup.shown {
                     Button {
                         projects.toggleShowAll(group.repo)
@@ -343,69 +420,39 @@ struct SidebarView: View {
 
     // MARK: Nav
 
-    /// The places you go often, in the web's order. Team, Chat apps and Settings are in the account menu.
+    /// The pages, in the web's order. Team, Chat apps and Settings are in the account menu.
     private var nav: some View {
-        VStack(spacing: 2) {
-            InboxRow()
+        VStack(spacing: 0) {
             NavRow(title: "Overview", symbol: "square.grid.2x2", active: stores.route == .overview) { stores.route = .overview }
             NavRow(title: "Pull requests", symbol: "arrow.triangle.pull", active: stores.route == .pullRequests) { stores.route = .pullRequests }
             NavRow(title: "Rooms", symbol: "shippingbox", active: inRooms) { stores.route = .rooms }
             NavRow(title: "Machines", symbol: "server.rack", active: stores.route == .machines) { stores.route = .machines } trailing: { machineStatus }
             // Not shown by a control plane from before it.
-            if fleet.control != nil { controlPlane }
+            if fleet.control != nil {
+                NavRow(title: "Control plane", symbol: "checkmark.shield", active: inControl) { stores.route = .control(.dashboard) } trailing: { controlStatus }
+                    .help(fleet.enforcement == .off ? "What the control plane does, and turning it on" : "Agents, approvals, policies and the audit log")
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 4)
+        .padding(.horizontal, 4)
     }
 
-    private var controlPage: ControlPage? {
-        if case .control(let p) = stores.route { return p }
-        return nil
+    private var inControl: Bool {
+        if case .control = stores.route { return true }
+        return false
     }
 
-    private var onAgents: Bool {
-        switch controlPage {
-        case .agents, .agent: true
-        default: false
-        }
-    }
-
-    /// The control plane: one row (to what it does while it's off, else the dashboard) until there's
-    /// something in it, then the whole section under its safety level.
-    @ViewBuilder private var controlPlane: some View {
-        if fleet.enforcement == .off || !stores.control.hasActivity {
-            NavRow(title: "Control plane", symbol: "checkmark.shield", active: controlPage != nil) { stores.route = .control(.dashboard) } trailing: { modeChip }
-                .help(fleet.enforcement == .off ? "What the control plane does, and turning it on" : "Agents, approvals, policies and the audit log")
+    /// Beside Control plane: the commands waiting for an OK, else the org's safety level.
+    @ViewBuilder private var controlStatus: some View {
+        if fleet.enforcement != .off, let n = fleet.control?.pendingApprovals, n > 0 {
+            Text("\(n)")
+                .font(SF.font(11, .semibold))
+                .foregroundStyle(SF.queueInk)
+                .padding(.horizontal, 6)
+                .frame(minWidth: 20, minHeight: 18)
+                .background(SF.queueSoft, in: Capsule())
+                .accessibilityLabel("\(n) waiting for approval")
         } else {
-            HStack {
-                Text("CONTROL PLANE").font(SF.font(11, .semibold)).tracking(0.4).foregroundStyle(SF.muted)
-                Spacer()
-                modeChip
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 10)
-            .padding(.bottom, 4)
-            NavRow(title: "Dashboard", symbol: "gauge.with.dots.needle.33percent", active: controlPage == .dashboard) { stores.route = .control(.dashboard) }
-            NavRow(title: "Agents", symbol: "cpu", active: onAgents) {
-                stores.route = .control(.agents)
-            } trailing: {
-                if let n = stores.control.agents?.count { Text("\(n)").font(SF.font(11.5)).foregroundStyle(SF.muted).monospacedDigit() }
-            }
-            NavRow(title: "Activity", symbol: "waveform.path.ecg", active: controlPage == .activity) { stores.route = .control(.activity) }
-            NavRow(title: "Approvals", symbol: "checkmark.shield", active: controlPage == .approvals) { stores.route = .control(.approvals) } trailing: {
-                if let n = fleet.control?.pendingApprovals, n > 0 {
-                    Text("\(n)")
-                        .font(SF.font(11, .semibold))
-                        .foregroundStyle(SF.queueInk)
-                        .padding(.horizontal, 6)
-                        .frame(minWidth: 20, minHeight: 18)
-                        .background(SF.queueSoft, in: Capsule())
-                        .accessibilityLabel("\(n) waiting")
-                }
-            }
-            NavRow(title: "Policies", symbol: "slider.horizontal.3", active: controlPage == .policies) { stores.route = .control(.policies) }
-            NavRow(title: "Audit log", symbol: "list.bullet.rectangle", active: controlPage == .audit) { stores.route = .control(.audit) }
-                .padding(.bottom, 6)
+            modeChip
         }
     }
 
@@ -483,7 +530,7 @@ private struct NavRow<Trailing: View>: View {
             }
             .foregroundStyle(active ? SF.ink : SF.muted)
             .padding(.horizontal, 10)
-            .frame(height: 32)
+            .frame(height: 30)
             .hoverBackground(active: active)
         }
         .buttonStyle(.plain)
@@ -552,11 +599,99 @@ private struct Disclosure: View {
     }
 }
 
+// MARK: Needs you
+
+/// "Needs you" and how many, in amber (red means a task failed), with a menu to clear them and turn
+/// notifications on.
+private struct NeedsYouHeading: View {
+    var count: Int
+    @Environment(Stores.self) private var stores
+
+    private var nothingToClear: Bool { !stores.fleet.updateNotice && stores.inbox.items.allSatisfy(\.isHeld) }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Needs you").font(SF.font(11, .medium)).foregroundStyle(count > 0 ? SF.ink : SF.faint)
+            if count > 0 {
+                Text(count > 99 ? "99+" : "\(count)")
+                    .font(SF.font(10.5, .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(SF.queueInk)
+                    .padding(.horizontal, 5)
+                    .frame(minWidth: 16, minHeight: 16)
+                    .background(SF.queueSoft, in: Capsule())
+            } else {
+                Text("Nothing right now").font(SF.font(11)).foregroundStyle(SF.faint)
+            }
+            Spacer(minLength: 4)
+            Menu {
+                Button("Clear All") {
+                    stores.fleet.cleared()
+                    Task { await stores.inbox.clearAll() }
+                }
+                .disabled(nothingToClear)
+                Divider()
+                Toggle(isOn: Binding(get: { stores.prefs.notifications }, set: { on in
+                    stores.prefs.set(\.notifications, on)
+                    if on { stores.notifier.requestPermission() }
+                })) {
+                    // A second line of text is a menu item's subtitle.
+                    Text("Notify Me")
+                    Text("On this Mac when a task starts waiting, while the app is running")
+                }
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 11, weight: .medium)).frame(width: 22, height: 22)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .foregroundStyle(SF.muted)
+            .accessibilityLabel("Needs you: notifications and clearing")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .padding(.top, 8)
+        .animation(.easeOut(duration: 0.15), value: count)
+    }
+}
+
+/// A row in Needs you with no task in the list to show.
+private struct PlainNeedRow: View {
+    var title: String
+    var label: String
+    var tone: Color
+    var ink: Color
+    var hint: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 10) {
+                Circle().fill(tone).frame(width: 6, height: 6).frame(width: 8, height: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(SF.font(13, .medium)).foregroundStyle(SF.ink)
+                    Text(label).font(SF.font(11.5)).foregroundStyle(ink)
+                }
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .hoverBackground()
+        }
+        .buttonStyle(.plain)
+        .help(hint)
+    }
+}
+
 // MARK: A row
 
 struct RunRow: View {
     var run: RunSummary
-    /// In Active: says where it runs and for how long.
+    /// In Needs you: why, in place of what it runs on.
+    var need: InboxItem?
+    /// In Running: says where it runs and for how long.
     var detail = false
     var asleep = false
     var homeRepo = ""
@@ -574,8 +709,8 @@ struct RunRow: View {
 
     private var fleet: FleetStore { stores.fleet }
     private var isOpen: Bool { stores.openThreadID == run.id }
-    private var waiting: InboxItem? { isOpen ? nil : stores.inbox.item(for: run.id) }
-    private var unread: Bool { !isOpen && (waiting != nil || stores.seen.isUnread(run)) }
+    private var waiting: InboxItem? { isOpen || need != nil ? nil : stores.inbox.item(for: run.id) }
+    private var unread: Bool { !isOpen && (waiting != nil || need != nil || stores.seen.isUnread(run)) }
     private var asking: Bool { run.pendingApprovals > 0 && run.isLive }
     private var otherRepo: Bool { !grouped && (byProject || run.run.repo != homeRepo) }
     private var filtering: Bool { fleet.multi && fleet.userID != nil }
@@ -586,7 +721,9 @@ struct RunRow: View {
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 Group {
-                    if asking {
+                    if let need, !need.isHeld {
+                        Circle().fill(need.reason.toneColor).frame(width: 6, height: 6)
+                    } else if asking || need != nil {
                         StatusDot(status: .waiting)
                     } else {
                         StatusDot(status: .run(run.threadStatus), dimmed: run.threadStatus == .succeeded && !unread)
@@ -603,8 +740,9 @@ struct RunRow: View {
             .hoverBackground(active: isOpen)
         }
         .buttonStyle(.plain)
-        .id(run.id)
-        .help(run.run.task)
+        // No `.id` of its own: `scrollTo` finds it by its `ForEach`, and with one the lazy stack kept a
+        // row as it was drawn in its old section when the task moved to another (Running to Needs you).
+        .help(need.map { "\(run.run.task)\n\($0.needDetail)" } ?? run.run.task)
         .contextMenu { menu }
         // The same menu, for those who don't think to right-click.
         .overlay(alignment: .topTrailing) {
@@ -657,6 +795,12 @@ struct RunRow: View {
                 .frame(width: 8, height: 8)
                 .help(waiting.label)
                 .accessibilityLabel("Waiting on you: \(waiting.label)")
+        } else if let need {
+            Text(Format.ago(need.since, now: fleet.now))
+                .font(SF.font(11))
+                .monospacedDigit()
+                .foregroundStyle(SF.faint)
+                .help("Waiting since \(need.since.formatted(date: .abbreviated, time: .shortened))")
         } else if unread {
             Circle().fill(SF.ink).frame(width: 6, height: 6).accessibilityLabel("New")
         } else if !detail, !asleep {
@@ -682,6 +826,15 @@ struct RunRow: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            // The project's short name in either view, so the reason keeps its room.
+            if need != nil { repoTag(short: true).lineLimit(1) } else { model }
+        }
+        .font(SF.font(11.5))
+        .foregroundStyle(SF.muted)
+    }
+
+    private var model: some View {
+        HStack(spacing: 6) {
             // The effort shows whatever the model, the machine's default included.
             let effort = run.latestEffort.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
             if !asking {
@@ -695,12 +848,21 @@ struct RunRow: View {
                 .foregroundStyle(SF.faint)
                 .help(Format.agentModel(run.latestAgent, run.latestModel) + effort)
         }
-        .font(SF.font(11.5))
-        .foregroundStyle(SF.muted)
+    }
+
+    private func repoTag(short: Bool) -> some View {
+        HStack(spacing: 4) {
+            ProjectIconView(repo: run.run.repo, icon: fleet.projects.icon(run.run.repo), size: 11)
+            Text(short ? ProjectIcon.name(run.run.repo) : Format.repoLabel(run.run.repo))
+        }
     }
 
     @ViewBuilder private var detailText: some View {
-        if asking {
+        if let need {
+            Text(InboxStore.shortLabel(need))
+                .font(SF.font(11.5, .medium))
+                .foregroundStyle(need.reason.toneInk)
+        } else if asking {
             Text("Waiting on you" + (run.pendingApprovals > 1 ? " · \(run.pendingApprovals) tool calls" : ""))
                 .font(SF.font(11.5, .medium))
                 .foregroundStyle(SF.queueInk)
@@ -709,18 +871,27 @@ struct RunRow: View {
                 LiveText { now in
                     // Running, but the machine's first word hasn't arrived: there's no start to count from yet.
                     let took = Format.duration(start: run.run.startedAt, now: now)
-                    Text("\(run.latestWorkerID.map(fleet.workerName) ?? "Starting") · \(took.isEmpty ? "starting" : took)").monospacedDigit()
+                    let time = took.isEmpty ? "starting" : took
+                    if otherRepo {
+                        HStack(spacing: 4) {
+                            repoTag(short: true)
+                            Text("· \(time)").monospacedDigit().fixedSize()
+                        }
+                        .help(run.latestWorkerID.map { "On \(fleet.workerName($0))" } ?? "")
+                    } else {
+                        Text("\(run.latestWorkerID.map(fleet.workerName) ?? "Starting") · \(time)").monospacedDigit()
+                    }
                 }
             } else if let start = run.run.startAt, run.run.isScheduled(now: fleet.now) {
                 withRepo("Scheduled · \(Format.startTime(start, now: fleet.now))")
             } else if let busy = run.busy {
-                withRepo(busy.short).help(busy.note)
+                withRepo(nil, then: busy.short).help(busy.note)
             } else if let block = run.blocked {
                 withRepo(block.short)
                     .foregroundStyle(SF.errInk)
                     .help(block.detail ?? block.note)
             } else {
-                withRepo("Waiting for a machine")
+                withRepo(nil, then: "Waiting for a machine")
             }
         } else if asleep, let until = run.run.snoozedUntil {
             withRepo("Back \(Format.wakeLabel(until, now: fleet.now))")
@@ -735,14 +906,17 @@ struct RunRow: View {
             if let text { Text(text) }
             if otherRepo {
                 if text != nil { Text("·") }
-                ProjectIconView(repo: run.run.repo, icon: fleet.projects.icon(run.run.repo), size: 11)
-                Text(byProject ? ProjectIcon.name(run.run.repo) : Format.repoLabel(run.run.repo))
+                repoTag(short: byProject)
             }
             if let then { Text((otherRepo ? "· " : "") + then) }
         }
     }
 
     @ViewBuilder private var menu: some View {
+        if let need, !need.isHeld, stores.inbox.item(for: run.id) != nil {
+            Button("Clear from Needs You") { Task { await stores.inbox.dismiss(run.id) } }
+            Divider()
+        }
         Button("Open in New Window") { openWindow(value: ThreadWindowID(id: run.id)) }
         Divider()
         let theirs = fleet.othersRun(run.run.createdBy)
@@ -797,6 +971,23 @@ extension String {
         case .err: SF.err
         }
     }
+
+    /// Words in the colour of an inbox reason.
+    var toneInk: Color {
+        switch InboxStore.inkTone(self) {
+        case .ok: SF.okInk
+        case .queue: SF.queueInk
+        case .run: SF.runInk
+        case .err: SF.errInk
+        }
+    }
+}
+
+extension InboxItem {
+    /// Why it needs you, in full, for a tooltip.
+    var needDetail: String {
+        [label, InboxStore.detail(detail)].filter { !$0.isEmpty }.joined(separator: ": ")
+    }
 }
 
 private struct SnoozePickSheet: View {
@@ -839,160 +1030,3 @@ private struct SnoozePickSheet: View {
 }
 
 // The account menu at the foot is in SidebarMenus.swift.
-
-// MARK: Inbox
-
-/// The first nav row: what's waiting on you, counted in amber (red means a task failed).
-struct InboxRow: View {
-    @Environment(Stores.self) private var stores
-    @State private var open = false
-
-    private var count: Int { stores.inbox.items.count + (stores.fleet.updateNotice ? 1 : 0) }
-
-    var body: some View {
-        Button {
-            open.toggle()
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "tray").font(.system(size: 12)).frame(width: 16)
-                Text("Inbox").font(SF.font(13, open ? .medium : .regular))
-                Spacer()
-                if count > 0 {
-                    Text(count > 99 ? "99+" : "\(count)")
-                        .font(SF.font(10.5, .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(SF.queueInk)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 16, minHeight: 16)
-                        .background(SF.queueSoft, in: Capsule())
-                        .transition(.scale.combined(with: .opacity))
-                }
-            }
-            .foregroundStyle(open || count > 0 ? SF.ink : SF.muted)
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .hoverBackground(active: open)
-            .animation(.easeOut(duration: 0.15), value: count)
-        }
-        .buttonStyle(.plain)
-        .help("Waiting on you")
-        .keyboardShortcut("i", modifiers: [.command, .shift])
-        .accessibilityLabel(count > 0 ? "Inbox: \(count) waiting on you" : "Inbox: nothing waiting on you")
-        .popover(isPresented: $open, arrowEdge: .trailing) {
-            InboxList { open = false }
-        }
-    }
-}
-
-struct InboxList: View {
-    var onOpen: () -> Void
-    @Environment(Stores.self) private var stores
-
-    private var fleet: FleetStore { stores.fleet }
-    private var inbox: InboxStore { stores.inbox }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Waiting on you").font(SF.font(13, .medium))
-                Spacer()
-                if !inbox.items.isEmpty || fleet.updateNotice {
-                    Button {
-                        fleet.cleared()
-                        Task { await inbox.clearAll() }
-                    } label: {
-                        Text("Clear all").font(SF.font(12)).padding(.horizontal, 6).padding(.vertical, 2)
-                    }
-                    .buttonStyle(QuietButtonStyle(cornerRadius: 4))
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            Divider()
-            ScrollView {
-                VStack(spacing: 1) {
-                    if fleet.updateNotice {
-                        Button {
-                            onOpen()
-                            fleet.cleared()
-                            stores.route = .machines
-                        } label: {
-                            row(tone: SF.queue, title: fleet.updatable.count == 1 ? "\(fleet.updatable[0].displayName) can update" : "\(fleet.updatable.count) machines can update", detail: "Open Machines to update", repo: nil, age: nil)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    ForEach(inbox.items) { item in
-                        Button {
-                            onOpen()
-                            Task { await inbox.dismiss(item.id) }
-                            if item.isMachine { stores.route = .machines } else { stores.open(item.id) }
-                        } label: {
-                            let extra = InboxStore.detail(item.detail)
-                            row(tone: item.reason.toneColor, title: item.title, detail: item.label + (extra.isEmpty ? "" : " · \(extra)"), repo: Format.repoLabel(item.repo), age: item.since)
-                        }
-                        .buttonStyle(.plain)
-                        // Waiting on a signed-out agent: sign it in from here.
-                        if let target = item.signIn,
-                           SignInRules.canStart(fleet.workers.first { $0.id == target.workerID }, agent: target.agent, isOrgOwner: fleet.isOwner) {
-                            Button(SignInRules.button(target)) {
-                                onOpen()
-                                stores.signInTarget = target
-                            }
-                            .buttonStyle(SecondaryButtonStyle(height: 26))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.leading, 28)
-                            .padding(.bottom, 6)
-                        }
-                    }
-                    if inbox.items.isEmpty, !fleet.updateNotice {
-                        Text(inbox.loaded ? "Nothing is waiting on you." : "Loading…")
-                            .font(SF.font(12))
-                            .foregroundStyle(SF.muted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 24)
-                    }
-                }
-                .padding(4)
-            }
-            .frame(maxHeight: 420)
-            .fixedSize(horizontal: false, vertical: true)
-            Divider()
-            Toggle(isOn: Binding(get: { stores.prefs.notifications }, set: { on in
-                stores.prefs.set(\.notifications, on)
-                if on { stores.notifier.requestPermission() }
-            })) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Notify me").font(SF.font(13))
-                    Text("A notification on this Mac when a task starts waiting, while the app is running")
-                        .font(SF.font(12))
-                        .foregroundStyle(SF.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-        }
-        .frame(width: 320)
-    }
-
-    private func row(tone: Color, title: String, detail: String, repo: String?, age: Date?) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Circle().fill(tone).frame(width: 8, height: 8).padding(.top, 5)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(SF.font(13)).lineLimit(1)
-                Text(detail).font(SF.font(11.5)).foregroundStyle(SF.muted).lineLimit(1)
-                if let repo { Text(repo).font(SF.mono(10.5)).foregroundStyle(SF.faint).lineLimit(1) }
-            }
-            Spacer(minLength: 4)
-            if let age {
-                Text(Format.ago(age, now: fleet.now)).font(SF.font(11)).monospacedDigit().foregroundStyle(SF.faint)
-                    .help("Waiting since \(age.formatted(date: .abbreviated, time: .shortened))")
-            }
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .hoverBackground()
-    }
-}

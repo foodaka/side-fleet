@@ -7,6 +7,8 @@ import Observation
 public final class InboxStore {
     public private(set) var items: [InboxItem] = []
     public private(set) var loaded = false
+    /// The item whose task you have open: its row stays put in "Needs you" until you go elsewhere.
+    public private(set) var opened: InboxItem?
 
     @ObservationIgnored public var onChange: (@MainActor ([InboxItem]) -> Void)?
     @ObservationIgnored private let api: API
@@ -21,6 +23,7 @@ public final class InboxStore {
     public func connect() {
         task?.cancel()
         items = []
+        opened = nil
         loaded = false
         let api = api
         task = Task { [weak self] in
@@ -36,6 +39,19 @@ public final class InboxStore {
         task?.cancel()
         task = nil
         items = []
+        opened = nil
+    }
+
+    /// You opened this task: seen, though its row stays where you clicked it until `leave`.
+    public func open(_ id: String) {
+        guard let item = item(for: id), !item.isHeld else { return }
+        opened = item
+        Task { await dismiss(id) }
+    }
+
+    /// The window shows this task now (or none): let go of the one you had open.
+    public func leave(_ id: String?) {
+        if let opened, opened.id != id, opened.runID != id { self.opened = nil }
     }
 
     /// Seen: out of your inbox until it needs you again. Any run id of the task works. A task
@@ -48,6 +64,7 @@ public final class InboxStore {
     }
 
     public func clearAll() async {
+        opened = nil
         items.removeAll { !$0.isHeld }
         try? await api.dismissAllInbox()
     }
@@ -61,6 +78,27 @@ public final class InboxStore {
         case "usage_limit", "signed_out", "approval_expired": .queue
         case "approval_needed": .run
         default: .err
+        }
+    }
+
+    /// Colour of the words that say why it needs you: one held for approval reads as waiting, not running.
+    public nonisolated static func inkTone(_ reason: String) -> Tone {
+        reason == "approval_needed" ? .queue : tone(reason)
+    }
+
+    /// How soon an item wants you: it holds an agent up, something went wrong, or it's finished.
+    nonisolated static func urgency(_ item: InboxItem) -> Int {
+        item.isHeld ? 0 : item.reason == "finished" ? 2 : 1
+    }
+
+    /// A few words on why it needs you: the longer labels don't fit beside the project.
+    public nonisolated static func shortLabel(_ item: InboxItem) -> String {
+        switch item.reason {
+        case "finished": "Finished"
+        case "signed_out": "Signed out"
+        case "usage_limit": "Usage limit"
+        case "approval_expired": "Approval expired"
+        default: item.label
         }
     }
 

@@ -18,12 +18,8 @@ class ControlCounts {
 	agentsFilter = $state('');
 	/** Whether the org has been through the onboarding's safety step. */
 	chosen = $state(true);
-	/** Tool calls checked so far. */
-	decisions = $state(0);
 	/** Whether the control plane answers these routes at all (an older one doesn't). */
 	available = $state(true);
-	/** Something has happened worth the full section: checked calls or approvals. */
-	active = $derived(this.mode !== null && this.mode !== 'off' && (this.decisions > 0 || this.pending > 0));
 	#users = 0;
 	#timer: ReturnType<typeof setInterval> | null = null;
 	#org = '';
@@ -47,7 +43,6 @@ class ControlCounts {
 	#apply(m: ModeState) {
 		this.mode = m.mode;
 		this.chosen = m.chosen;
-		this.decisions = m.decisions ?? 0;
 		this.pending = m.pending_approvals ?? this.pending;
 	}
 
@@ -60,7 +55,6 @@ class ControlCounts {
 			this.agents = null;
 			this.suspended = [];
 			this.mode = null;
-			this.decisions = 0;
 			this.chosen = true;
 		}
 		try {

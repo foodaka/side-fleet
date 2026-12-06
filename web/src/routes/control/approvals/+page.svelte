@@ -61,7 +61,7 @@
 
 <svelte:head><title>Approvals · Sidefleet</title></svelte:head>
 
-<section class="mx-auto flex w-full max-w-5xl flex-col gap-4.5 px-4 pt-8 pb-[calc(3rem+env(safe-area-inset-bottom))] md:px-8">
+<section class="mx-auto flex w-full max-w-6xl flex-col gap-4.5 px-4 pt-8 pb-[calc(3rem+env(safe-area-inset-bottom))] md:px-8">
 	<PageHead title="Approvals" sub="Actions held at the execution boundary until someone allowed to approve decides. Nothing runs while it waits." />
 	<Tabs {tabs} bind:value={tab} label="Approvals" />
 

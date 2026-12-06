@@ -108,7 +108,11 @@
 	$effect(() => {
 		const id = /^\/runs\/([^/?#]+)/.exec(path)?.[1];
 		const item = id ? inbox.byId.get(id) : undefined;
-		if (id && item && !held(item) && inbox.visible) untrack(() => void inbox.dismiss(id));
+		if (id && item && !held(item) && inbox.visible) untrack(() => inbox.open(id));
+	});
+	$effect(() => {
+		const id = /^\/runs\/([^/?#]+)/.exec(path)?.[1];
+		untrack(() => inbox.leave(id));
 	});
 
 	// Desktop: the sidebar can be tucked away to a slim rail; the choice sticks.

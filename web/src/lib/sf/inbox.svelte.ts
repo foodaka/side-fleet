@@ -27,6 +27,16 @@ class Inbox {
 	pushBusy = $state(false);
 	pushError = $state('');
 
+	/** The item whose task you have open: its row stays put in "Needs you" until you go elsewhere. */
+	opened = $state<InboxItem | null>(null);
+
+	/** What "Needs you" lists: an agent waiting for an answer, then one that's stuck, then finished work; newest first. */
+	needs = $derived.by(() => {
+		const o = this.opened;
+		const list = o && !this.items.some((i) => i.id === o.id) ? [...this.items, o] : [...this.items];
+		return list.sort((a, b) => urgency(a) - urgency(b) || b.since.localeCompare(a.since));
+	});
+
 	/** Task id or run id -> its inbox item. */
 	byId = $derived(new Map(this.items.flatMap((i) => [[i.id, i] as const, [i.run_id, i] as const])));
 
@@ -44,6 +54,7 @@ class Inbox {
 		this.#abort?.abort();
 		const abort = (this.#abort = new AbortController());
 		this.items = [];
+		this.opened = null;
 		this.loaded = false;
 		void this.#follow(abort.signal);
 		if (!this.#wired) {
@@ -61,6 +72,7 @@ class Inbox {
 		this.#abort?.abort();
 		this.#abort = null;
 		this.items = [];
+		this.opened = null;
 	}
 
 	async #follow(signal: AbortSignal) {
@@ -100,6 +112,19 @@ class Inbox {
 		}
 	}
 
+	/** You opened this task: seen, though its row stays where you clicked it until `leave`. */
+	open(id: string) {
+		const item = this.byId.get(id);
+		if (!item) return;
+		if (!held(item)) this.opened = item;
+		void this.dismiss(id);
+	}
+
+	/** The page shows this task now (or none): let go of the one you had open. */
+	leave(id: string | undefined) {
+		if (this.opened && this.opened.id !== id && this.opened.run_id !== id) this.opened = null;
+	}
+
 	/** Seen: out of your inbox until it needs you again. Any run id of the task works. A task
 	 *  holding a command for approval stays until someone answers it, as the control plane keeps it. */
 	async dismiss(id: string) {
@@ -113,6 +138,7 @@ class Inbox {
 	}
 
 	async clearAll() {
+		this.opened = null;
 		this.items = this.items.filter(held);
 		try {
 			await api('/v1/inbox/dismiss-all', { method: 'POST' });
@@ -197,7 +223,36 @@ class Inbox {
 /** Waits for a command to be approved: in the inbox until it's answered, seen or not. */
 export const held = (i: InboxItem) => i.reason === 'approval_needed';
 
+/** How soon an item wants you: it holds an agent up, something went wrong, or it's finished. */
+const urgency = (i: InboxItem) => (held(i) ? 0 : i.reason === 'finished' ? 2 : 1);
+
 export const inbox = new Inbox();
+
+/** A few words on why it needs you, for the sidebar: the longer labels don't fit beside the project. */
+const SHORT: Record<string, string> = { finished: 'Finished', signed_out: 'Signed out', usage_limit: 'Usage limit', approval_expired: 'Approval expired' };
+export const shortLabel = (i: InboxItem) => SHORT[i.reason] ?? i.label;
+
+/** "resets <time>" from a usage limit reads better as a local time. */
+export function inboxDetail(d?: string): string {
+	const m = d && /^resets (.+)$/.exec(d);
+	if (m) return 'resets ' + new Date(m[1]).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+	return d ?? '';
+}
+
+/** Text in the colour of a reason's marker. */
+export function reasonInk(reason: string): string {
+	switch (reason) {
+		case 'finished':
+			return 'text-ok-ink';
+		case 'usage_limit':
+		case 'signed_out':
+		case 'approval_expired':
+		case 'approval_needed':
+			return 'text-queue-ink';
+		default:
+			return 'text-err-ink';
+	}
+}
 
 /** Colour of a reason's marker (the status palette). */
 export function reasonTone(reason: string): string {

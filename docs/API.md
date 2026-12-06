@@ -12,6 +12,7 @@
    - `codex`: `codex exec [resume] --json --skip-git-repo-check -c sandbox_mode=… [-m <m>] -- [<session>] <task>`
    - `opencode`: `opencode run --format json [--model <provider/model>] [--session <id>]`, task on stdin
    - `antigravity`: `agy -p <task> --output-format stream-json [--model <m>] [--conversation <id>] [--mode accept-edits|plan | --dangerously-skip-permissions]`
+     (for `ask`: `--mode accept-edits`, plus a `PreToolUse` hook in the workspace's `.agents/hooks.json`, see [Antigravity](#antigravity-ask-me-and-policies))
 
    Each agent's output is mapped to the same events: `agent_init` (session id), `assistant_text`,
    `assistant_thinking`, `tool_use` (a Claude Code tool name such as `Bash` or `Edit`, plus a
@@ -160,7 +161,7 @@ go into a path.
 
 | Method | Path | |
 |---|---|---|
-| `POST` | `/v1/runs` `{task, agent?, model, effort?, repo, permission_mode?, isolation?, worker_id?, failover?, images?, files?, start_at?}` | `202 {id, status}`; agent is `claude` (default), `codex`, `opencode` or `antigravity`; for `claude` the model is one of `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, for the others any model id the machine offers, or empty for its default; `effort` (reasoning) is for `claude` one of `low`, `medium`, `high`, `xhigh`, `max` (its `--effort`), `ultrathink` or `ultracode` (keywords added to the message; ultracode also runs at `xhigh`), for `codex` one of `minimal`, `low`, `medium`, `high`, `xhigh` (its `model_reasoning_effort`), absent for the agent's default, and not accepted for `opencode`; mode one of `acceptEdits`, `bypassPermissions`, `plan`, `ask` (Claude Code only; `400` with another agent), `default`, `dontAsk`; isolation `worktree` (default) or `checkout`; `worker_id` pins the run to that machine (any machine with the repo when omitted); `failover: true` moves the run to another machine if its machine drops, pushing checkpoints of its branch to `origin` (see step 4; default false; follow-ups inherit it); `images` is up to 8 `{media_type, data}` (base64 PNG, JPEG, GIF or WebP, 10 MB each) for the agent to look at; the run lists them as `images: [{id, media_type, bytes}]`; `files` is up to 8 `{name, media_type?, data}` (base64, any type such as markdown, text, code or PDF, 10 MB each) for the agent to read; the name keeps only its last path part, and the run lists them as `files: [{id, name, media_type, bytes}]`; `start_at` (RFC 3339) starts the task later: it stays `queued` and no machine claims it before then (at most 30 days ahead, `400` past that or in a room; a time already past means now), and the run lists it as `start_at` |
+| `POST` | `/v1/runs` `{task, agent?, model, effort?, repo, permission_mode?, isolation?, worker_id?, failover?, images?, files?, start_at?}` | `202 {id, status}`; agent is `claude` (default), `codex`, `opencode` or `antigravity`; for `claude` the model is one of `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, for the others any model id the machine offers, or empty for its default; `effort` (reasoning) is for `claude` one of `low`, `medium`, `high`, `xhigh`, `max` (its `--effort`), `ultrathink` or `ultracode` (keywords added to the message; ultracode also runs at `xhigh`), for `codex` one of `minimal`, `low`, `medium`, `high`, `xhigh` (its `model_reasoning_effort`), absent for the agent's default, and not accepted for `opencode`; mode one of `acceptEdits`, `bypassPermissions`, `plan`, `ask` (Claude Code and Antigravity; `400` with another agent), `default`, `dontAsk`; isolation `worktree` (default) or `checkout`; `worker_id` pins the run to that machine (any machine with the repo when omitted); `failover: true` moves the run to another machine if its machine drops, pushing checkpoints of its branch to `origin` (see step 4; default false; follow-ups inherit it); `images` is up to 8 `{media_type, data}` (base64 PNG, JPEG, GIF or WebP, 10 MB each) for the agent to look at; the run lists them as `images: [{id, media_type, bytes}]`; `files` is up to 8 `{name, media_type?, data}` (base64, any type such as markdown, text, code or PDF, 10 MB each) for the agent to read; the name keeps only its last path part, and the run lists them as `files: [{id, name, media_type, bytes}]`; `start_at` (RFC 3339) starts the task later: it stays `queued` and no machine claims it before then (at most 30 days ahead, `400` past that or in a room; a time already past means now), and the run lists it as `start_at` |
 | `GET` | `/v1/runs?limit=50` | threads (root runs) with `thread_status`, `follow_ups`, `last_activity_at`; pinned threads first, then by `last_activity_at`. A queued thread that can't start now has `blocked`: every online machine that could run it has the agent suspended (`{reason: "agent_suspended", agent_id, agent, agent_name, machine, worker_id, by, why, at}`), or has all its task slots taken (`{reason: "busy", machine, worker_id, busy, slots, machines, holders: [{task_id, title, waiting_on_you}]}`, the tasks waiting for your approval first) |
 | `GET` | `/v1/runs/:id` | the run |
 | `GET` | `/v1/runs/:id/thread` | all runs in the thread, root first |
@@ -227,8 +228,10 @@ polling with its secret).
 
 ## Tool approvals ("Ask me")
 
-A run with `permission_mode: "ask"` (Claude Code only) asks the person on the page before a tool
-call that `acceptEdits` would refuse, instead of refusing it:
+A run with `permission_mode: "ask"` (Claude Code and Antigravity; `400` with another agent) asks the person on the page before a tool
+call that `acceptEdits` would refuse, instead of refusing it. The steps below are Claude Code's; for
+Antigravity see [Antigravity](#antigravity-ask-me-and-policies).
+
 
 1. The worker starts Claude Code with `--permission-mode acceptEdits`,
    `--permission-prompt-tool mcp__sidefleet__approve` and an `--mcp-config` that runs
@@ -251,6 +254,33 @@ decided within `timeout_secs`, 15 minutes by default, at most 24 hours (and at m
 `SIDEFLEET_APPROVAL_TIMEOUT` seconds when the control plane sets it, see below); a late approve answers
 `410`), or `cancelled` (the run finished, was stopped or was lost first). Anything that goes wrong
 on the way, such as the control plane being unreachable, denies the tool call.
+
+### Antigravity: Ask me and policies
+
+`agy -p` is headless: a tool call its mode would ask about is refused and the run carries on (and
+exits 0). It takes no permission-prompt tool and no control messages on its stream, so Sidefleet
+uses what it does have, hooks. When a run needs it (permission mode `ask`, or an org in `watch`,
+`balanced` or `strict`), the worker adds an entry named `sidefleet-approvals` to
+`<workspace>/.agents/hooks.json`, keeping the repo's own hooks, and puts it back as it was when the
+run ends. A file the worker made is also kept out of git through `info/exclude`, so it never shows
+in the run's diff or a checkpoint. The entry runs `sidefleet policy-hook --agy --socket <path>
+[--ask] [--no-policy] [--watch]` before every tool call. The hook asks the worker over the run's
+socket, as Claude Code's does, and answers Antigravity with a decision:
+
+- `deny` when a policy denies the call, nobody approves it in time, the worker can't be reached
+  (an enforcing org; with `watch` the call goes ahead), or the call edits the hook file or
+  `~/.gemini/antigravity-cli/settings.json`.
+- `auto_approve` when a policy hold or "Ask me" was approved on the page. Antigravity's own `deny`
+  rules still win.
+- `allow` otherwise: Antigravity's own rules decide. With "Ask me" the hook asks about commands,
+  fetches, MCP tools, edits outside the workspace and reads outside it. Edits inside the workspace,
+  the agent's own bookkeeping and tools Sidefleet has no name for are left to `--mode accept-edits`.
+
+If the hook can't be written, a run for an enforcing org does not start; otherwise it starts and
+calls that need approval are refused. In every permission mode, a run where Antigravity refused a
+tool and ended with no answer is `failed` with a message saying which permission and what to
+change, not `succeeded`; a run that did answer keeps its result, with `permission_denials` listing
+what was refused.
 
 **How long approvals wait.** `SIDEFLEET_APPROVAL_TIMEOUT` (seconds) on `sidefleet serve` (and
 `sidefleet up`) caps every approval's wait, whatever the asker's `timeout_secs`: Ask me,
@@ -497,7 +527,8 @@ tool_name, tool_use_id, command, policy, guidance}` instead.
 
 If the control plane cannot be reached, or the answer is unreadable, an enforcing mode lets only
 reads (`fs.read`) and agent housekeeping (`agent.*`) go ahead: everything else is denied. In
-`watch` the call goes ahead. Codex, opencode and Antigravity have no
+`watch` the call goes ahead. Antigravity is checked the same way, through its hook (see
+[Antigravity](#antigravity-ask-me-and-policies)). Codex and opencode have no
 hook Sidefleet can use yet, so their tool calls are not checked; a suspension still stops their
 new tasks and running ones.
 

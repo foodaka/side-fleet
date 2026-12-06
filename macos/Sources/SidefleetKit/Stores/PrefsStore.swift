@@ -131,14 +131,14 @@ public final class PrefsStore {
         if let data = try? JSONEncoder().encode(stored) { defaults.set(data, forKey: Self.key) }
     }
 
-    /// The mode a new task starts with for this agent: only Claude Code can ask you, so the others edit files instead.
+    /// The mode a new task starts with for this agent: Codex and opencode can't ask you, so they edit files instead.
     public func permission(for agent: AgentID) -> String {
-        permission == "ask" && agent != .claude ? "acceptEdits" : permission
+        permission == "ask" && !Format.canAsk(agent) ? "acceptEdits" : permission
     }
 
     /// The same for a task in a room, which starts narrower: room tasks read teammates' notes.
     public func roomPermission(for agent: AgentID) -> String {
-        roomPermission == "ask" && agent != .claude ? "acceptEdits" : roomPermission
+        roomPermission == "ask" && !Format.canAsk(agent) ? "acceptEdits" : roomPermission
     }
 
     /// Whether plain Return sends from a box of this kind.

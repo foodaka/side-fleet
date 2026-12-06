@@ -501,10 +501,11 @@ fn check_full_access(caller: &Caller, mode: Option<&str>) -> Result<(), ApiError
 }
 const FULL_ACCESS_MODE: &str = "bypassPermissions";
 
-/// "Ask me" relays Claude Code's permission prompts; the other agents have no such hook yet.
+/// "Ask me" relays Claude Code's permission prompts and Antigravity's (through its hook);
+/// Codex and opencode have no such hook yet.
 fn check_ask_agent(mode: Option<&str>, agent: Agent) -> Result<(), ApiError> {
-    if mode == Some(sidefleet_core::ASK_MODE) && agent != Agent::Claude {
-        return Err(ApiError(StatusCode::BAD_REQUEST, format!("\"Ask me\" works with Claude Code only for now, not {}", agent.display_name())));
+    if mode == Some(sidefleet_core::ASK_MODE) && !matches!(agent, Agent::Claude | Agent::Antigravity) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, format!("\"Ask me\" works with Claude Code and Antigravity only for now, not {}", agent.display_name())));
     }
     Ok(())
 }

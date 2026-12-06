@@ -319,8 +319,8 @@ public final class ReplyModel {
 
     public var threadAgent: AgentID? { thread.latest?.agent }
     public var switching: Bool { threadAgent.map { $0 != agent } ?? false }
-    /// Only Claude Code can ask you about tool calls; the others fall back to editing files.
-    public var replyPerm: String { perm == "ask" && agent != .claude ? "acceptEdits" : perm }
+    /// Codex and opencode can't ask you about tool calls; they fall back to editing files.
+    public var replyPerm: String { perm == "ask" && !Format.canAsk(agent) ? "acceptEdits" : perm }
     /// A new agent starts a session of its own, so a thread without one can carry on that way.
     public var canReply: Bool { thread.hasSession || thread.live || switching }
     public var canSend: Bool {

@@ -86,7 +86,7 @@ fn tools() -> Vec<(Scope, Value)> {
                     "agent": { "type": "string", "enum": ["claude", "codex", "opencode", "antigravity"], "description": "Which coding agent (default claude)." },
                     "model": { "type": "string", "description": "Model for that agent: for claude one of sonnet (default), opus, fable, haiku." },
                     "access": { "type": "string", "enum": ["edit", "ask", "read_only", "full"],
-                        "description": "edit (default): reads and edits files, refuses shell commands. ask: edits files and asks for approval before commands (claude only). read_only: looks and answers, changes nothing. full: also runs commands without asking." },
+                        "description": "edit (default): reads and edits files, refuses shell commands. ask: edits files and asks for approval before commands (claude and antigravity only). read_only: looks and answers, changes nothing. full: also runs commands without asking." },
                     "start_at": { "type": "string", "description": "Start later, once, at this time: RFC 3339 with the user's UTC offset, e.g. 2026-11-03T07:00:00+01:00. At most 30 days ahead. Optional: starts now." }
                 } }
             }),

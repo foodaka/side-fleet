@@ -86,7 +86,7 @@ private struct NewTaskSettings: View {
                 Text("What every new task starts with, wherever you start it. The composer’s options menu can change them for one task without changing these.")
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Ask me works with Claude Code only; other agents start with Read & edit files instead. A reply keeps the mode its task was using, and a fork keeps its message’s.")
+                    Text("Ask me works with Claude Code and Antigravity; Codex and opencode start with Read & edit files instead. A reply keeps the mode its task was using, and a fork keeps its message’s.")
                     Text(kept)
                 }
                 .font(SF.font(12))

@@ -295,7 +295,7 @@ pub async fn check_policy(
 
 // ---- the PreToolUse hook Claude Code runs ----
 
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
@@ -339,9 +339,15 @@ pub fn run_hook(input: &str, socket: &Path, watch: bool) -> HookReply {
         kind: Some(POLICY_KIND.into()),
     };
     let cwd = v.get("cwd").and_then(Value::as_str);
+    relay_policy(&ask, cwd, socket, watch)
+}
+
+/// Ask the worker on `socket` about a tool call (a `policy` ask checks it against the org's
+/// policies and may wait for an approval). Fails closed unless the org only watches.
+pub(crate) fn relay_policy(ask: &Ask, cwd: Option<&str>, socket: &Path, watch: bool) -> HookReply {
     let asked = (|| -> std::io::Result<Value> {
         let mut s = std::os::unix::net::UnixStream::connect(socket)?;
-        writeln!(s, "{}", serde_json::to_string(&ask)?)?;
+        writeln!(s, "{}", serde_json::to_string(ask)?)?;
         let mut line = String::new();
         std::io::BufReader::new(s).read_line(&mut line)?;
         Ok(serde_json::from_str(&line)?)
@@ -350,7 +356,7 @@ pub fn run_hook(input: &str, socket: &Path, watch: bool) -> HookReply {
         Ok(r) => r,
         Err(_) if watch => return HookReply::Defer,
         Err(e) => {
-            return match fail_closed(&ask, cwd, &format!("its worker could not be reached: {e}")) {
+            return match fail_closed(ask, cwd, &format!("its worker could not be reached: {e}")) {
                 Decision::Deny(m) => HookReply::Deny(m),
                 _ => HookReply::Defer,
             };
@@ -465,7 +471,7 @@ pub fn serve_mcp(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, sock
 }
 
 /// One question to the worker; a deny when it cannot be asked.
-fn relay(socket: &Path, args: &Value) -> Value {
+pub(crate) fn relay(socket: &Path, args: &Value) -> Value {
     let ask: Ask = match serde_json::from_value(args.clone()) {
         Ok(a) => a,
         Err(e) => return json!({"behavior": "deny", "message": format!("Sidefleet could not read the permission request: {e}")}),

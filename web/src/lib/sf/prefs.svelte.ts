@@ -158,10 +158,10 @@ class Prefs {
 		if (this.account && Object.keys(synced(p)).length) this.#push();
 	}
 
-	/** The mode a new task starts with for this agent: only Claude Code can ask you, so the others edit files instead. */
+	/** The mode a new task starts with for this agent: Codex and opencode can't ask you, so they edit files instead. */
 	permissionFor(agent: string, room = false) {
 		const p = room ? this.roomPermission : this.permission;
-		return p === 'ask' && agent !== 'claude' ? 'acceptEdits' : p;
+		return p === 'ask' && agent !== 'claude' && agent !== 'antigravity' ? 'acceptEdits' : p;
 	}
 
 	/** Whether plain Enter sends from a box of this kind, here and now. */

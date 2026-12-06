@@ -978,14 +978,16 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
     // The org's enforcement mode, from the claim. A control plane that doesn't say (one
     // from before the control plane) checks nothing: the same as `off`.
     let enforcement = run.enforcement.as_deref().unwrap_or("off");
-    let checked = run.agent == Agent::Claude && matches!(enforcement, "watch" | "balanced" | "strict");
+    // Claude Code and Antigravity both run a hook before each tool call; Codex and opencode have none.
+    let hooked = matches!(run.agent, Agent::Claude | Agent::Antigravity);
+    let checked = hooked && matches!(enforcement, "watch" | "balanced" | "strict");
     let watch_only = enforcement == "watch";
 
-    // Claude Code's tool calls come to us over a socket: each one from the policy hook (the
+    // The agent's tool calls come to us over a socket: each one from the policy hook (the
     // org's policies, checked with the control plane) and, with "Ask me", its permission
-    // prompts, which go to the page.
+    // prompts, which go to the page (for Antigravity, from the same hook).
     let mut bridge = None;
-    if run.agent == Agent::Claude && cfg.approval_exe.is_some() && (checked || permission_mode == ASK_MODE) {
+    if hooked && cfg.approval_exe.is_some() && (checked || permission_mode == ASK_MODE) {
         match start_approvals(client, cfg, run_id, &stop_tx, &cwd, !watch_only) {
             Ok(b) => bridge = Some(b),
             Err(e) => {

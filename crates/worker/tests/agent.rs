@@ -389,7 +389,7 @@ fn antigravity_args_map_permissions_onto_its_modes() {
     let mut s = agent_spec(Agent::Antigravity, "do it");
     assert_eq!(s.args(), vec!["-p", "do it", "--output-format", "stream-json", "--mode", "accept-edits"]);
     s.permission_mode = "ask".into();
-    assert!(s.args().windows(2).any(|w| w == ["--mode", "accept-edits"]), "nothing relays its questions yet");
+    assert!(s.args().windows(2).any(|w| w == ["--mode", "accept-edits"]), "Ask me still edits files on its own");
     s.permission_mode = "plan".into();
     assert!(s.args().windows(2).any(|w| w == ["--mode", "plan"]));
     s.permission_mode = "bypassPermissions".into();
@@ -503,4 +503,123 @@ fn claude_code_can_show_html_pages_in_every_mode() {
     assert!(!args.iter().any(|a| a == "--mcp-config" || a == "--allowedTools"));
     let hint = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
     assert!(!hint.contains("show_html"));
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+fn repo() -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    git(d.path(), &["init", "-q"]);
+    d
+}
+
+fn hook(timeout: u64, watch: bool) -> sidefleet_worker::agent::ApprovalHook {
+    sidefleet_worker::agent::ApprovalHook { exe: "/opt/side fleet/sidefleet".into(), socket: "/tmp/sf-ask-1/a.sock".into(), timeout: Duration::from_secs(timeout), watch }
+}
+
+/// Headless Antigravity refuses a command it can't ask about and still says "success" with
+/// nothing to show. That is a failed run, with the reason.
+#[tokio::test]
+async fn antigravity_refused_with_no_answer_is_a_failed_run() {
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (outcome, events) = tokio::join!(execute(agent_spec(Agent::Antigravity, "run the tests, refused"), tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Failed, "{outcome:?}");
+    let msg = outcome.result["error"].as_str().unwrap();
+    assert!(msg.contains("(command)") && msg.contains("Read & edit files refuses commands") && msg.contains("Ask me"), "{msg}");
+    assert_eq!(outcome.result["permission_denials"], serde_json::json!(["command"]));
+    assert!(events.iter().any(|e| e.kind == "error" && e.payload["message"] == msg), "the page is told why");
+
+    // In a mode that is meant to ask, the message is about the hook.
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let mut s = agent_spec(Agent::Antigravity, "run the tests, refused");
+    s.permission_mode = "ask".into();
+    s.approval = Some(hook(60, false));
+    let dir = repo();
+    s.cwd = dir.path().to_path_buf();
+    let (outcome, _) = tokio::join!(execute(s, tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Failed);
+    assert!(outcome.result["error"].as_str().unwrap().contains("approval hook was set up"), "{outcome:?}");
+}
+
+/// A run that did answer keeps its answer; what was refused is listed beside it.
+#[tokio::test]
+async fn antigravity_refused_but_answered_still_succeeds() {
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (outcome, _) = tokio::join!(execute(agent_spec(Agent::Antigravity, "refused, then answered"), tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Succeeded, "{outcome:?}");
+    assert_eq!(outcome.result["result"], "I could not run the tests, here is the patch.");
+    assert_eq!(outcome.result["permission_denials"], serde_json::json!(["command"]));
+    // Other agents say nothing like this, so nothing is read into their output.
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let (outcome, _) = tokio::join!(execute(agent_spec(Agent::Antigravity, "all fine"), tx, stop_rx), drain(rx));
+    assert!(outcome.result.get("permission_denials").is_none());
+}
+
+/// "Ask me" gives Antigravity a hook for the length of the run, and takes it out again.
+#[tokio::test]
+async fn antigravity_ask_me_installs_its_hook_for_the_run_only() {
+    let dir = repo();
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let mut s = agent_spec(Agent::Antigravity, "show hooks");
+    s.permission_mode = "ask".into();
+    s.approval = Some(hook(600, false));
+    s.cwd = dir.path().to_path_buf();
+    let (outcome, _) = tokio::join!(execute(s, tx, stop_rx), drain(rx));
+    assert_eq!(outcome.status, RunStatus::Succeeded, "{outcome:?}");
+    let seen = outcome.result["result"].as_str().unwrap();
+    let json: serde_json::Value = serde_json::from_str(seen).unwrap();
+    let command = json["sidefleet-approvals"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
+    assert_eq!(command, "'/opt/side fleet/sidefleet' policy-hook --agy --socket '/tmp/sf-ask-1/a.sock' --ask --no-policy");
+    assert_eq!(json["sidefleet-approvals"]["PreToolUse"][0]["hooks"][0]["timeout"], 660);
+    assert!(!dir.path().join(".agents").exists(), "the hook is gone after the run");
+    assert_eq!(git(dir.path(), &["status", "--porcelain", "-uall"]), "", "and it never showed in git");
+    assert!(!std::fs::read_to_string(dir.path().join(".git/info/exclude")).unwrap().contains("hooks.json"));
+}
+
+/// A repo's own hooks stay, and come back exactly as they were.
+#[tokio::test]
+async fn antigravity_hook_keeps_the_repos_own_hooks() {
+    let dir = repo();
+    std::fs::create_dir(dir.path().join(".agents")).unwrap();
+    let own = "{ \"fmt\": { \"PostToolUse\": [] } }\n";
+    std::fs::write(dir.path().join(".agents/hooks.json"), own).unwrap();
+    let (tx, rx) = mpsc::channel(64);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let mut s = agent_spec(Agent::Antigravity, "show hooks");
+    s.policy_hook = Some(hook(60, true));
+    s.cwd = dir.path().to_path_buf();
+    let (outcome, _) = tokio::join!(execute(s, tx, stop_rx), drain(rx));
+    let json: serde_json::Value = serde_json::from_str(outcome.result["result"].as_str().unwrap()).unwrap();
+    assert!(json["fmt"].is_object() && json["sidefleet-approvals"].is_object(), "{json}");
+    let command = json["sidefleet-approvals"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(command.ends_with("--agy --socket '/tmp/sf-ask-1/a.sock' --watch"), "{command}");
+    assert_eq!(std::fs::read_to_string(dir.path().join(".agents/hooks.json")).unwrap(), own);
+}
+
+/// An org that enforces its policies doesn't get a run it can't check.
+#[tokio::test]
+async fn antigravity_does_not_start_unchecked_when_the_org_enforces() {
+    let dir = repo();
+    std::fs::create_dir(dir.path().join(".agents")).unwrap();
+    std::fs::write(dir.path().join(".agents/hooks.json"), "not json").unwrap();
+    for (watch, status) in [(false, RunStatus::Failed), (true, RunStatus::Succeeded)] {
+        let (tx, rx) = mpsc::channel(64);
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        let mut s = agent_spec(Agent::Antigravity, "show hooks");
+        s.policy_hook = Some(hook(60, watch));
+        s.cwd = dir.path().to_path_buf();
+        let (outcome, events) = tokio::join!(execute(s, tx, stop_rx), drain(rx));
+        assert_eq!(outcome.status, status, "{outcome:?}");
+        assert!(events.iter().any(|e| e.kind == "error"));
+        assert_eq!(events.iter().any(|e| e.kind == "started"), watch, "enforcing: the agent never starts");
+    }
 }

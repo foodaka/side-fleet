@@ -15,8 +15,10 @@ use crate::review::{Verdict, VerdictCheck};
 use crate::routes::{check_full_access, check_run_limit, not_found, own_thread, tag_run, ApiError};
 use crate::AppState;
 
-/// A reason longer than this is cut, as `review::parse_verdict` does.
-const MAX_REASON_CHARS: usize = 500;
+/// A reason or a check's note longer than this is cut, as `review::parse_verdict` does.
+const MAX_LINE_CHARS: usize = 500;
+/// Failed checks listed in the message, at most.
+const MAX_FAILED_CHECKS: usize = 20;
 
 /// Developer routes, behind developer auth.
 pub fn router() -> Router<AppState> {

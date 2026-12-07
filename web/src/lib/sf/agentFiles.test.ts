@@ -139,6 +139,38 @@ describe('writeTask', () => {
 		assert.match(task, /Do not invent/i);
 		assert.match(task, /git commit/i);
 	});
+
+	it('gives the same starting files as a new project, and the conflicts the survey found', () => {
+		const opts = { project: 'Clip', slug: 'clip', date: '2026-12-07' };
+		const files = (task: string) => task.match(/### `[^`]+`\n\n```markdown\n[\s\S]*?\n```/g);
+		const task = writeTask({}, { ...opts, conflicts: ['README.md says npm test, ci.yml runs pnpm test'] });
+
+		assert.equal(files(task)?.length, 12);
+		assert.deepEqual(files(task), files(newProjectTask({}, opts)));
+		assert.match(task, /## Conflicts you found\n\n- README\.md says npm test/);
+	});
+});
+
+describe('prStep', () => {
+	const run = (id: string, status: string, kind = 'agent') => ({ id, status, kind });
+
+	it('opens once the run succeeded and the thread is idle', () => {
+		assert.equal(prStep([run('a', 'succeeded')], 'a'), 'open');
+		assert.equal(prStep([run('a', 'running')], 'a'), 'wait');
+		// The follow-up that writes the files, behind a survey that's done.
+		assert.equal(prStep([run('a', 'succeeded'), run('b', 'queued')], 'b'), 'wait');
+		assert.equal(prStep([run('a', 'succeeded'), run('b', 'succeeded')], 'b'), 'open');
+		// They replied since.
+		assert.equal(prStep([run('a', 'succeeded'), run('b', 'running')], 'a'), 'wait');
+	});
+
+	it('never asks twice, or for a run that did not succeed', () => {
+		assert.equal(prStep([run('a', 'succeeded'), run('p', 'queued', 'pr')], 'a'), 'drop');
+		assert.equal(prStep([run('a', 'succeeded'), run('p', 'failed', 'pr')], 'a'), 'drop');
+		assert.equal(prStep([run('a', 'failed')], 'a'), 'drop');
+		assert.equal(prStep([run('a', 'stopped')], 'a'), 'drop');
+		assert.equal(prStep([run('a', 'succeeded')], 'gone'), 'drop');
+	});
 });
 
 describe('parseSurvey', () => {

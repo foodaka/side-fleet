@@ -153,6 +153,7 @@
 			step = 'interview';
 		} catch (err) {
 			error = (err as Error).message;
+			if (!fleet.newProjectOpen) toast.error(`Could not ${mode === 'clone' ? 'clone' : 'create'} ${target}`, { description: error });
 		} finally {
 			busy = false;
 			phase = '';

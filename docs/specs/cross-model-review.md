@@ -256,7 +256,7 @@ All copy short, plain, sentence case, no em dashes.
    `PUT /v1/project-settings`.
 5. **Pure helpers** in `web/src/lib/sf/review.ts` (no imports, so `node --test` can load it):
    `defaultPairing`, `reviewerFor(workAgent, setting, pairing)`, `verdictLabel`, `verdictTone`,
-   `fixMessage(verdict, reviewerName)`, `reviewState(summary)`; tests in `review.test.ts`.
+   `reviewState(summary)`, `reviewButtonLabel`, `canFix`, `fixLabel`; tests in `review.test.ts`.
 6. Types in `types.ts`: `ReviewSetting`, `Verdict`, `ReviewState`, the new `Run` and
    `RunSummary` fields.
 
@@ -290,7 +290,7 @@ first-class button and closes its gaps.
 - **Same checks as other run actions.** The server checks, in this order: the caller owns the
   thread (`own_thread`), the run limit (`check_run_limit`), and full access on the work run's
   permission mode for API tokens (`check_full_access`). The token scope is `tasks`. Errors: 404
-  (not your thread), 409 (running, no successful work run, cap reached, run limit), 400 (bad agent,
+  (not your thread), 409 (running, no successful work run, cap reached), 402 (the plan's run limit), 400 (bad agent,
   or one not on the machine), 403 (token without full access).
 
 ### Fix this
@@ -301,9 +301,9 @@ work, with the reviewer's findings as the message.
 
 - **What it needs.** The review run succeeded and its stored verdict is `fix` or `start_over`.
   Otherwise 409 ("the review found nothing to fix", or "the review has no verdict").
-- **Only on the latest review.** The review must be of the thread's latest work run and no run of
-  the thread may have been created after it (queued, running or finished: a reply, a fix, another
-  review). Otherwise 409 ("something already ran after this review"). This also makes a double tap
+- **Only on the latest review.** The review must be of the thread's latest work run and no agent
+  run of the thread may have been created after it (queued, running or finished: a reply, a fix,
+  another review). Runs of other kinds, such as opening a pull request, do not count. Otherwise 409 ("something already ran after this review"). This also makes a double tap
   safe. The check and the insert run under the lock on the thread's root run, as for reviews.
 - **Who runs it.** The latest work run's agent, model, effort, permission mode and failover, on
   the same machine and the same worktree and branch (follow-ups are pinned there, with the work

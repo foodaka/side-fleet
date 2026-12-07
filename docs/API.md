@@ -649,7 +649,7 @@ a review that says `fix` again waits for the next press.
 
 | Status | When |
 |---|---|
-| `409` | the thread has no review, or the review has no verdict or says `ship`; anything else ran in the thread after it, including an earlier fix; or there is no session to resume |
+| `409` | the thread has no review, or the review has no verdict or says `ship`; another agent run (a reply, a fix or a review) came after it; or there is no session to resume |
 | `403` | a teammate's thread, or an API token without the `full` scope on a full-access (`bypassPermissions`) thread |
 | `402` | the plan's limit on runs at once |
 | `400` | the thread's machine no longer has the agent |

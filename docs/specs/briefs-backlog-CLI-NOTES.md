@@ -81,3 +81,7 @@ When the latest run for the brief already succeeded and `again` is `false`, the 
 2. **Duplicate guard error text for succeeded briefs:** The spec gives `"this brief is already queued"` for active (`queued`/`running`) briefs and says to return 409 for succeeded briefs too unless `again: true`. Active conflicts return `"this brief is already queued"` and succeeded conflicts return `"this brief already succeeded"`, both with `"run_id"`. Active conflicts return 409 even when `again: true`.
 3. **API token scope for `GET /v1/briefs`:** Added `["v1", "briefs"]` to `Scope::Read` in `crates/server/src/auth.rs` because `sidefleet brief list` and `sidefleet brief queue` authenticate with `SIDEFLEET_API_TOKEN` (`sfa_...`), which would otherwise receive `403`.
 4. **Uncompiled environment:** Shell commands (`cargo`, `git`) were unavailable in this environment, so `cargo clippy` and `cargo test` have not been executed here. Also note `crates/cli/src/init.rs` expects `feat/sidefleet-init` (its template files under `crates/cli/templates/init/` and `pub` visibility on `sidefleet_worker::detect::SKIP_DIRS`).
+
+Review round is done.
+Check fixes done: clippy and the URL credentials auth header.
+API test fixed: seeded the agent session before the follow-up.

@@ -38,7 +38,7 @@ use uuid::Uuid;
 use crate::approvals::{DecideOutcome, RequestOutcome};
 use crate::auth::{self, Caller, Identity, WorkerAuth};
 use crate::events::Update;
-use crate::db::{self, AppendOutcome, FinishOutcome, FollowUpOutcome, ForkOutcome, PrOutcome, RestoreOutcome};
+use crate::db::{self, AppendOutcome, CreateRunOutcome, FinishOutcome, FollowUpOutcome, ForkOutcome, PrOutcome, RestoreOutcome};
 use crate::oauth::{self, public_base};
 use crate::tenancy::{self, Decide, NewEnrollment, Poll, DEFAULT_ORG};
 use crate::AppState;
@@ -348,15 +348,6 @@ async fn start_run(
         Some(b) => Some(crate::briefs::validate(b).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?),
         None => None,
     };
-    let conflict = match run_brief.as_ref().and_then(|b| b["path"].as_str()) {
-        Some(path) => crate::briefs::find_conflict(&state.pool, caller.org_id(), repo, path, req.again).await?,
-        None => None,
-    };
-    if let Some((existing_id, msg)) = conflict {
-        let mut res = (StatusCode::CONFLICT, Json(json!({ "error": msg, "run_id": existing_id }))).into_response();
-        res.extensions_mut().insert(crate::request_log::ErrorMessage(msg.to_string()));
-        return Ok(res);
-    }
     let (brief, from_branch) = match &room {
         Some(r) => (Some(crate::rooms::brief_for(&state.pool, r, None, true).await?), r.integrated_at.map(|_| r.branch.clone())),
         None => (None, None),
@@ -379,9 +370,17 @@ async fn start_run(
         resume_from_branch: from_branch.as_deref(),
         start_at,
         brief: run_brief,
+        again: req.again,
     };
     check_run_limit(state, caller).await?;
-    let (run, ev) = db::create_run(&state.pool, caller.org_id(), new).await?;
+    let (run, ev) = match db::create_run(&state.pool, caller.org_id(), new).await? {
+        CreateRunOutcome::Created(created) => *created,
+        CreateRunOutcome::BriefConflict { run_id, message } => {
+            let mut res = (StatusCode::CONFLICT, Json(json!({ "error": message, "run_id": run_id }))).into_response();
+            res.extensions_mut().insert(crate::request_log::ErrorMessage(message.to_string()));
+            return Ok(res);
+        }
+    };
     tag_run(state, caller, run.id).await?;
     state.events.publish(ev);
     tracing::info!(run_id = %run.id, agent = %run.agent, model = %run.model, repo = %run.repo, start_at = ?run.start_at, "run queued");

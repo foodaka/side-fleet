@@ -206,7 +206,12 @@ export class Thread {
 	reviewCount = $derived(this.runs.filter((r) => !!r.review_of).length);
 	/** The latest non-review agent run in the thread. */
 	latestWork = $derived(this.runs.findLast((r) => r.kind === 'agent' && !r.review_of) ?? null);
-	/** Whether "Review now" is allowed: latest run finished, latest work run succeeded, under cap. */
+	/** The latest review of the latest work run; null when that run has none. */
+	latestReview = $derived.by((): Run | null => {
+		const work = this.latestWork;
+		return work ? (this.runs.findLast((r) => r.review_of === work.id) ?? null) : null;
+	});
+	/** Whether the Review button is offered: latest run finished, latest work run succeeded, under cap. */
 	canReviewNow = $derived(
 		!this.live &&
 			!!this.latest &&
@@ -339,6 +344,14 @@ export class Thread {
 	async startReview(opts?: { agent?: AgentId; model?: string; effort?: string | null }) {
 		const body = opts && Object.keys(opts).length ? opts : {};
 		await this.#action(`/v1/runs/${this.root!.id}/review`, body);
+		void fleet.refresh();
+	}
+
+	/** Send the latest review's findings to the agent that did the work; the server writes the message. */
+	async fix() {
+		const review = this.latestReview;
+		if (!review) throw new Error('There is no review of the latest work.');
+		await this.#action(`/v1/runs/${review.id}/fix`);
 		void fleet.refresh();
 	}
 

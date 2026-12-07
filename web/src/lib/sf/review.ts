@@ -43,7 +43,7 @@ export interface ParsedReviewState {
 /** Maximum automatic reviews per thread before skipping. */
 export const MAX_AUTO_REVIEWS = 3;
 
-/** Maximum total reviews per thread (automatic plus manual "Review now"). */
+/** Maximum total reviews per thread (automatic plus the Review button). */
 export const MAX_REVIEWS = 6;
 
 /** Fallback order when the chosen reviewer is missing or signed out on a machine. */

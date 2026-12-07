@@ -35,6 +35,7 @@
 	import ProjectIconPicker from './ProjectIconPicker.svelte';
 	import ReviewSettings from './ReviewSettings.svelte';
 	import SquarePen from '@lucide/svelte/icons/square-pen';
+	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import Smile from '@lucide/svelte/icons/smile';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
@@ -382,6 +383,9 @@
 				{/if}
 				<DropdownMenu.Item disabled={!myRepos.has(g.repo)} onclick={() => newTaskIn(g.repo)}>
 					<SquarePen class="size-3.5" /><span class="flex flex-col"><span>New task in {projectName(g.repo)}</span>{#if !myRepos.has(g.repo)}<span class="text-xs text-muted-foreground">None of your machines online has it</span>{/if}</span>
+				</DropdownMenu.Item>
+				<DropdownMenu.Item disabled={!myRepos.has(g.repo)} onclick={() => (fleet.agentFilesRepo = g.repo)}>
+					<Sparkles class="size-3.5" /><span class="flex flex-col"><span>Add agent files…</span>{#if !myRepos.has(g.repo)}<span class="text-xs text-muted-foreground">None of your machines online has it</span>{/if}</span>
 				</DropdownMenu.Item>
 				<DropdownMenu.Separator />
 				<DropdownMenu.Item onclick={() => projects.toggleFolded(g.repo)}>

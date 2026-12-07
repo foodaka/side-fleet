@@ -39,9 +39,12 @@
 	let busy = $state(false);
 	let phase = $state<'' | 'waiting' | 'making'>('');
 	let error = $state('');
-	let created = $state<{ repo: string; project: string; machine: Worker } | null>(null);
+	let created = $state<{ repo: string; project: string; slug: string; machine: Worker; org: string } | null>(null);
 	let answers = $state<Record<string, string>>({});
 	let firstBrief = $state('');
+	/** The interview isn't done with: opening the dialog again goes back to it. */
+	let unfinished = false;
+	let content: HTMLElement | null = $state(null);
 	let nameBox: HTMLInputElement | null = $state(null);
 	let urlBox: HTMLInputElement | null = $state(null);
 	let briefBox: HTMLElement | null = $state(null);
@@ -68,11 +71,12 @@
 	const taken = $derived(!!target && !!machine?.capabilities.repos?.some((r) => r.name.toLowerCase() === target.toLowerCase()));
 	const canSubmit = $derived(!!machine && !!target && !taken && (mode === 'empty' || !!url.trim()) && !busy);
 
-	// Fresh each time it opens, on the machine used last.
+	// Fresh each time it opens, on the machine used last; or back at an interview left part way.
 	$effect(() => {
 		if (!fleet.newProjectOpen) return;
 		untrack(() => {
-			if (busy) return;
+			if (busy || (unfinished && created?.org === fleet.orgId)) return;
+			unfinished = false;
 			step = 'create';
 			name = '';
 			url = '';
@@ -86,9 +90,20 @@
 		});
 	});
 
+	// A step's buttons go away with it; keep keyboard focus in the dialog.
+	$effect(() => {
+		void step;
+		untrack(() => { if (content && !content.contains(document.activeElement)) content.focus(); });
+	});
+
+	/** Closed by hand: only an interview with something typed in it is worth coming back to. */
+	function closed() {
+		if (!busy) unfinished = step !== 'create' && [firstBrief, ...Object.values(answers)].some((a) => a.trim());
+	}
+
 	function pickMode(m: Mode) {
+		if (m !== mode) setupAgentFiles = m === 'empty';
 		mode = m;
-		setupAgentFiles = m === 'empty';
 		error = '';
 		queueMicrotask(() => (m === 'clone' ? urlBox : nameBox)?.focus());
 	}
@@ -118,7 +133,12 @@
 			}
 			if (s.status !== 'done' || !s.repo) throw new Error(s.error || 'The machine didn’t say how it went.');
 			await fleet.refresh();
-			toast.success(mode === 'clone' ? `Cloned ${target} on ${on.display_name}` : `Created ${target} on ${on.display_name}`, { description: s.path });
+			// Closed while it was being made: the questions wait behind the toast, or the next New project.
+			const away = setupAgentFiles && !fleet.newProjectOpen;
+			toast.success(mode === 'clone' ? `Cloned ${target} on ${on.display_name}` : `Created ${target} on ${on.display_name}`, {
+				description: s.path,
+				...(away ? { action: { label: 'Set up agent files', onClick: () => (fleet.newProjectOpen = true) }, duration: 15_000 } : {})
+			});
 			if (s.warning) toast.warning(s.warning);
 			if (!setupAgentFiles) {
 				fleet.newProjectOpen = false;
@@ -126,9 +146,10 @@
 				await goto('#/');
 				return;
 			}
-			created = { repo: s.repo, project: name.trim() || target, machine: on };
+			created = { repo: s.repo, project: name.trim() || target, slug: slug(target), machine: on, org: fleet.orgId };
 			answers = {};
 			firstBrief = '';
+			unfinished = true;
 			step = 'interview';
 		} catch (err) {
 			error = (err as Error).message;
@@ -140,16 +161,16 @@
 
 	async function skipSetup() {
 		if (!created || busy) return;
-		const repo = created.repo;
+		unfinished = false;
 		fleet.newProjectOpen = false;
-		projects.composeIn = repo;
+		projects.composeIn = created.repo;
 		await goto('#/');
 	}
 
 	function toBrief() {
 		error = '';
 		step = 'brief';
-		queueMicrotask(() => briefBox?.focus());
+		void tick().then(() => briefBox?.focus());
 	}
 
 	async function startSetup(e: SubmitEvent) {
@@ -162,7 +183,7 @@
 			const brief = firstBrief.trim();
 			const setupPrompt = newProjectTask(answers, {
 				project: created.project,
-				slug: slug(created.project),
+				slug: created.slug,
 				date,
 				firstBrief: brief || undefined
 			});
@@ -206,6 +227,7 @@
 					});
 				}
 			}
+			unfinished = false;
 			void fleet.refresh();
 			fleet.newProjectOpen = false;
 			await goto('#/runs/' + openRunId);
@@ -217,9 +239,12 @@
 	}
 </script>
 
-<Dialog.Root bind:open={fleet.newProjectOpen}>
+<Dialog.Root bind:open={fleet.newProjectOpen} onOpenChange={(v) => { if (!v) closed(); }}>
 	<Dialog.Content
-		class={step === 'interview' ? 'flex max-h-[85vh] flex-col sm:max-w-[36rem]' : 'sm:max-w-[30rem]'}
+		bind:ref={content}
+		tabindex={-1}
+		class={step === 'interview' ? 'flex max-h-[85dvh] flex-col sm:max-w-[36rem]' : 'max-h-[95dvh] overflow-y-auto sm:max-w-[30rem]'}
+		showCloseButton={!busy || step === 'create'}
 		interactOutsideBehavior={busy ? 'ignore' : 'close'}
 		escapeKeydownBehavior={busy ? 'ignore' : 'close'}
 		onOpenAutoFocus={(e) => { if (step === 'create') { e.preventDefault(); (mode === 'clone' ? urlBox : nameBox)?.focus(); } }}
@@ -229,7 +254,8 @@
 				<Dialog.Title>Set up agent files for {created.project}</Dialog.Title>
 				<Dialog.Description>Every question is optional. Skip any you’d rather leave blank; nothing is invented.</Dialog.Description>
 			</Dialog.Header>
-			<div class="min-h-0 flex-1 overflow-y-auto pr-1 [scrollbar-width:thin]">
+			<!-- Room for the boxes' focus rings, which the scroller would cut off. -->
+			<div class="-m-1 min-h-0 flex-1 overflow-y-auto p-1 [scrollbar-width:thin]">
 				<AgentFilesInterview questions={NEW_PROJECT_QUESTIONS} bind:answers disabled={busy} />
 			</div>
 			<div class="flex items-center justify-between gap-3 pt-1">
@@ -262,7 +288,7 @@
 					{#if error}
 						<span class="text-err-ink">{error}</span>
 					{:else if !picked}
-						<span class="text-err-ink">No signed-in agent is available on {created.machine.display_name}.</span> Sign one in from Machines, then start from the repo.
+						<span class="text-err-ink">No signed-in agent is available on {created.machine.display_name}.</span> Sign one in from Machines, or go back and skip setup.
 					{:else if firstBrief.trim()}
 						Runs the setup and this task with {agentName(picked.agent)} on <span class="text-foreground">{created.machine.display_name}</span>, then opens your task.{canOpenPr(created.repo) ? ' A pull request opens once setup finishes.' : ''}
 					{:else}

@@ -68,7 +68,7 @@
 			reset();
 			repo = r;
 			const s = surveys.find(r);
-			if (s) void watchSurvey(s.runId, s.machine);
+			if (s) void watchSurvey(s.runId, s.machine, true);
 		});
 	});
 
@@ -81,7 +81,7 @@
 	// A step's buttons go away with it; keep keyboard focus in the dialog.
 	$effect(() => {
 		void step;
-		if (content && !content.contains(document.activeElement)) content.focus();
+		untrack(() => { if (content && !content.contains(document.activeElement)) content.focus(); });
 	});
 
 	function reset() {
@@ -141,7 +141,7 @@
 		}
 	}
 
-	async function watchSurvey(runId: string, machineName: string) {
+	async function watchSurvey(runId: string, machineName: string, kept = false) {
 		abort?.abort();
 		const ac = new AbortController();
 		abort = ac;
@@ -159,9 +159,11 @@
 		let failReason = '';
 
 		// One kept from earlier may be deleted by now, and the event stream would retry it forever.
-		const gone = await api<Run>(`/v1/runs/${runId}`).then(() => false, (e) => e instanceof ApiError && e.status === 404);
-		if (ac.signal.aborted) return;
-		if (gone) return again();
+		if (kept) {
+			const gone = await api<Run>(`/v1/runs/${runId}`).then(() => false, (e) => e instanceof ApiError && e.status === 404);
+			if (ac.signal.aborted) return;
+			if (gone) return again();
+		}
 
 		await followRun(
 			runId,
@@ -375,7 +377,7 @@
 							<p class="text-[13px] leading-relaxed text-foreground">{survey.summary}</p>
 						{:else if survey.fallback}
 							<p class="rounded-lg border bg-muted/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-								Couldn’t read a structured summary from the scan, so here are four general questions.
+								The agent’s notes didn’t come back in a form Sidefleet can show, so here are four general questions. It still has what it read.
 							</p>
 						{/if}
 
@@ -405,14 +407,14 @@
 						{/if}
 
 						<AgentFilesInterview questions={survey.questions} bind:answers disabled={busy} />
-
-						{#if error}
-							<p class="rounded-lg bg-err-soft px-3 py-2 text-xs text-err-ink" role="alert">{error}</p>
-						{/if}
 					</div>
 
+					{#if error}
+						<p class="rounded-lg bg-err-soft px-3 py-2 text-xs text-err-ink" role="alert">{error}</p>
+					{/if}
+
 					<Dialog.Footer>
-						<Button type="button" variant="ghost" class="h-9 rounded-full" disabled={busy} onclick={close}>Cancel</Button>
+						<Button type="button" variant="ghost" class="h-9 rounded-full" disabled={busy} onclick={again}>Start over</Button>
 						<Button type="submit" class="h-9 rounded-full px-4" disabled={busy}>
 							{#if busy}<LoaderCircle class="size-4 animate-spin" />{/if}
 							{busy ? 'Sending…' : 'Write agent files'}

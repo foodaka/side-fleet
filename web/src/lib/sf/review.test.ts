@@ -7,12 +7,15 @@ import {
 	canFix,
 	defaultPairing,
 	fixLabel,
+	focusNoteFromTask,
 	hasReviewOfLatestWork,
 	isReviewEnabled,
 	likelyReviewer,
+	matchLocalCommands,
 	parseReviewCommand,
 	reviewButtonLabel,
 	reviewChoiceFor,
+	reviewForRequest,
 	reviewOffReason,
 	reviewPillLabel,
 	reviewState,
@@ -399,39 +402,106 @@ describe('stripVerdictBlock', () => {
 
 describe('reviewChoiceFor', () => {
 	it('returns off when the setting is off or absent', () => {
-		assert.equal(reviewChoiceFor('off', 'claude', ['claude', 'codex']), 'off');
-		assert.equal(reviewChoiceFor(null, 'claude', ['claude', 'codex']), 'off');
-		assert.equal(reviewChoiceFor(undefined, 'claude', ['claude', 'codex']), 'off');
-	});
-
-	it('returns off when no other agent is ready on the machine', () => {
-		assert.equal(reviewChoiceFor('auto', 'claude', []), 'off');
-		assert.equal(reviewChoiceFor('auto', 'claude', ['claude']), 'off');
-		assert.equal(reviewChoiceFor({ agent: 'codex' }, 'claude', ['claude']), 'off');
+		assert.equal(reviewChoiceFor('off', 'claude'), 'off');
+		assert.equal(reviewChoiceFor(null, 'claude'), 'off');
+		assert.equal(reviewChoiceFor(undefined, 'claude'), 'off');
 	});
 
 	it('returns auto for auto, stored auto, or a setting naming the work agent', () => {
-		assert.equal(reviewChoiceFor('auto', 'claude', ['claude', 'codex']), 'auto');
-		assert.equal(reviewChoiceFor({ agent: null }, 'claude', ['codex']), 'auto');
-		assert.equal(reviewChoiceFor({ agent: 'claude' }, 'claude', ['claude', 'codex']), 'auto');
+		assert.equal(reviewChoiceFor('auto', 'claude'), 'auto');
+		assert.equal(reviewChoiceFor({ agent: null }, 'claude'), 'auto');
+		assert.equal(reviewChoiceFor({ agent: 'claude' }, 'claude'), 'auto');
 	});
 
-	it('keeps a named reviewer when ready and falls back to auto when unavailable', () => {
-		assert.equal(reviewChoiceFor({ agent: 'codex' }, 'claude', ['codex', 'opencode']), 'codex');
-		assert.equal(reviewChoiceFor({ agent: 'opencode' }, 'claude', ['codex']), 'auto');
+	it('returns a named reviewer as it is when different from the work agent', () => {
+		assert.equal(reviewChoiceFor({ agent: 'codex' }, 'claude'), 'codex');
+		assert.equal(reviewChoiceFor({ agent: 'opencode' }, 'claude'), 'opencode');
+	});
+});
+
+describe('reviewForRequest', () => {
+	it('returns undefined when there is no override', () => {
+		assert.equal(reviewForRequest(null, 'claude'), undefined);
+		assert.equal(reviewForRequest(undefined, 'claude'), undefined);
+	});
+
+	it('returns the setting as it is, turning only the work agent into auto', () => {
+		assert.equal(reviewForRequest('off', 'claude'), 'off');
+		assert.equal(reviewForRequest('auto', 'claude'), 'auto');
+		assert.equal(reviewForRequest({ agent: null }, 'claude'), 'auto');
+		assert.equal(reviewForRequest({ agent: 'claude' }, 'claude'), 'auto');
+		assert.deepEqual(reviewForRequest({ agent: 'codex' }, 'claude'), {
+			agent: 'codex',
+			model: '',
+			effort: null
+		});
 	});
 });
 
 describe('reviewPillLabel', () => {
 	it('formats off, auto, and specific agents for the composer pill', () => {
-		assert.equal(reviewPillLabel('off', 'codex'), 'Review: Off');
-		assert.equal(reviewPillLabel('auto', 'codex'), 'Review: Auto');
-		assert.equal(reviewPillLabel('auto', undefined), 'Review: Auto');
-		assert.equal(reviewPillLabel('auto', null), 'Review: Off');
-		assert.equal(reviewPillLabel('codex', 'codex'), 'Review: Codex');
-		assert.equal(reviewPillLabel('claude', 'claude'), 'Review: Claude Code');
-		assert.equal(reviewPillLabel('opencode', 'codex'), 'Review: opencode');
-		assert.equal(reviewPillLabel('antigravity', 'codex'), 'Review: Antigravity');
+		assert.equal(reviewPillLabel('off'), 'Review: Off');
+		assert.equal(reviewPillLabel('auto'), 'Review: Auto');
+		assert.equal(reviewPillLabel('codex'), 'Review: Codex');
+		assert.equal(reviewPillLabel('claude'), 'Review: Claude Code');
+		assert.equal(reviewPillLabel('opencode'), 'Review: opencode');
+		assert.equal(reviewPillLabel('antigravity'), 'Review: Antigravity');
+	});
+});
+
+describe('matchLocalCommands', () => {
+	const local = [{ name: 'review', description: 'Review the latest work with another agent' }];
+
+	it('matches by name prefix only and ignores descriptions', () => {
+		assert.deepEqual(matchLocalCommands(local, ''), local);
+		assert.deepEqual(matchLocalCommands(local, 'r'), local);
+		assert.deepEqual(matchLocalCommands(local, 'REV'), local);
+		assert.deepEqual(matchLocalCommands(local, 'review'), local);
+		assert.deepEqual(matchLocalCommands(local, 'test'), []);
+		assert.deepEqual(matchLocalCommands(local, 'latest'), []);
+		assert.deepEqual(matchLocalCommands(local, 'view'), []);
+	});
+});
+
+describe('focusNoteFromTask', () => {
+	it('returns null when there is no focus paragraph', () => {
+		assert.equal(focusNoteFromTask(''), null);
+		assert.equal(focusNoteFromTask(null), null);
+		assert.equal(focusNoteFromTask('Review the diff and run checks.'), null);
+		assert.equal(
+			focusNoteFromTask('The person who asked for this review wants you to focus on:\n\nStill check the criteria.'),
+			null
+		);
+	});
+
+	it('reads the quoted focus note following the focus intro paragraph', () => {
+		const task = [
+			'You are reviewing work Claude Code just did.',
+			'',
+			'The person who asked for this review wants you to focus on:',
+			'',
+			'> check the migration and rollback safety',
+			'',
+			'Still check the criteria, but look hardest there.'
+		].join('\n');
+		assert.equal(focusNoteFromTask(task), 'check the migration and rollback safety');
+	});
+
+	it('preserves > characters inside the focus note', () => {
+		const task = [
+			'The person who asked for this review wants you to focus on:',
+			'> verify count > 0 and x >= 10 -> ok',
+			'',
+			'Still check the criteria.'
+		].join('\n');
+		assert.equal(focusNoteFromTask(task), 'verify count > 0 and x >= 10 -> ok');
+
+		const leadingGt = [
+			'The person who asked for this review wants you to focus on:',
+			'',
+			'> > quoted snippet'
+		].join('\n');
+		assert.equal(focusNoteFromTask(leadingGt), '> quoted snippet');
 	});
 });
 

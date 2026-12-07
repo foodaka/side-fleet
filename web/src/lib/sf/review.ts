@@ -312,40 +312,87 @@ const AGENT_NAMES: Record<ReviewAgent, string> = {
 	antigravity: 'Antigravity'
 };
 
-const DEFAULT_KNOWN_AGENTS: readonly KnownReviewAgent[] = [
-	{ id: 'claude', name: 'Claude Code' },
-	{ id: 'codex', name: 'Codex' },
-	{ id: 'opencode', name: 'opencode' },
-	{ id: 'antigravity', name: 'Antigravity' }
-];
+const DEFAULT_KNOWN_AGENTS: readonly KnownReviewAgent[] = (Object.keys(AGENT_NAMES) as ReviewAgent[]).map((id) => ({
+	id,
+	name: AGENT_NAMES[id]
+}));
+
+const FOCUS_INTRO = 'The person who asked for this review wants you to focus on:';
 
 function escapeRegex(s: string): string {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**
- * Effective choice shown in the composer's Review picker for `setting` and `workAgent`,
- * given the agents ready to review on the target machine(s).
- * Naming `workAgent` or an unavailable agent falls back to `'auto'` (or `'off'` when none is ready).
+ * Effective choice shown in the composer's Review picker for `setting` and `workAgent`.
+ * Returns the setting as it is, except naming `workAgent` itself turns into `'auto'`.
  */
 export function reviewChoiceFor(
 	setting: ReviewSettingValue | null | undefined,
-	workAgent: ReviewAgent,
-	installedAgents: readonly ReviewAgent[]
+	workAgent: ReviewAgent
 ): ReviewChoice {
 	const choice = settingChoice(setting);
 	if (choice === 'off') return 'off';
-	const ready = installedAgents.filter((id) => id !== workAgent);
-	if (!ready.length) return 'off';
 	if (choice === 'auto' || choice === workAgent) return 'auto';
-	return ready.includes(choice) ? choice : 'auto';
+	return choice;
+}
+
+/**
+ * Build the `review` value for `POST /v1/runs` from a per-task override, or `undefined` when
+ * using the project default. Only a choice naming `workAgent` itself turns into `'auto'`;
+ * availability and usage-limit fallback happen on the server.
+ */
+export function reviewForRequest(
+	override: ReviewSettingValue | null | undefined,
+	workAgent: ReviewAgent
+): 'off' | 'auto' | { agent: ReviewAgent; model: string; effort: string | null } | undefined {
+	if (override === null || override === undefined) return undefined;
+	const apiVal = toApiReview(override);
+	if (typeof apiVal === 'object' && apiVal.agent === workAgent) return 'auto';
+	return apiVal;
 }
 
 /** Short label on the composer's Review pill: "Review: Off", "Review: Auto", or "Review: Codex". */
-export function reviewPillLabel(choice: ReviewChoice, autoReviewer?: ReviewAgent | null): string {
+export function reviewPillLabel(choice: ReviewChoice): string {
 	if (choice === 'off') return 'Review: Off';
-	if (choice === 'auto') return autoReviewer === null ? 'Review: Off' : 'Review: Auto';
+	if (choice === 'auto') return 'Review: Auto';
 	return `Review: ${AGENT_NAMES[choice]}`;
+}
+
+/** Filter local slash commands by name prefix (case-insensitive), never by description. */
+export function matchLocalCommands<T extends { name: string }>(commands: readonly T[], query: string): T[] {
+	const q = query.toLowerCase();
+	if (!q) return [...commands];
+	return commands.filter((c) => c.name.toLowerCase().startsWith(q));
+}
+
+/**
+ * Extract the on-demand review focus note from a review run's task prompt.
+ * Reads the quoted lines (`> ...`) that follow the focus intro paragraph, or returns `null`.
+ */
+export function focusNoteFromTask(task: string | null | undefined): string | null {
+	if (!task) return null;
+	const lines = task.replace(/\r\n/g, '\n').split('\n');
+	let introIdx = -1;
+	for (let k = lines.length - 1; k >= 0; k--) {
+		if (lines[k].trim() === FOCUS_INTRO) {
+			introIdx = k;
+			break;
+		}
+	}
+	if (introIdx < 0) return null;
+
+	let i = introIdx + 1;
+	while (i < lines.length && !lines[i].trim()) i++;
+	if (i >= lines.length || !lines[i].startsWith('>')) return null;
+
+	const quoted: string[] = [];
+	while (i < lines.length && lines[i].startsWith('>')) {
+		quoted.push(lines[i].replace(/^> ?/, ''));
+		i++;
+	}
+	const note = quoted.join('\n').trim();
+	return note || null;
 }
 
 /**

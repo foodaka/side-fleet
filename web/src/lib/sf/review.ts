@@ -151,34 +151,67 @@ export function verdictTone(verdict: VerdictValue | ReviewVerdict | string | nul
 	}
 }
 
+/** What the Review button says: "Review again" once the latest work run has a review. */
+export function reviewButtonLabel(hasReviewOfLatestWork: boolean): string {
+	return hasReviewOfLatestWork ? 'Review again' : 'Review';
+}
+
+/** What the page knows about an agent on the thread's machine. */
+export interface ReviewerStatus {
+	installed: boolean;
+	signedOut?: boolean;
+	/** When its usage limit resets, if it hit one. */
+	limitedUntil?: string | null;
+	suspended?: boolean;
+}
+
+/** Why an agent can't review on `machine` now, in a few words; empty when it can. */
+export function reviewerBlocked(status: ReviewerStatus, machine: string, now: number = Date.now()): string {
+	if (!status.installed) return `Not on ${machine}`;
+	if (status.signedOut) return `Signed out on ${machine}`;
+	if (status.limitedUntil && !(Date.parse(status.limitedUntil) <= now)) return `At its usage limit on ${machine}`;
+	if (status.suspended) return `Suspended on ${machine}`;
+	return '';
+}
+
+/** The agents to offer as reviewers: all but the work agent, each with why it can't review now (empty when it can). */
+export function reviewerChoices<T extends { id: ReviewAgent }>(
+	agents: readonly T[],
+	workAgent: ReviewAgent,
+	blocked: (agent: ReviewAgent) => string
+): (T & { why: string })[] {
+	return agents.filter((a) => a.id !== workAgent).map((a) => ({ ...a, why: blocked(a.id) }));
+}
+
 /**
- * Follow-up prompt sent back to the work agent when the person clicks "Send to <agent>"
- * on a `fix` or `start_over` verdict.
+ * Who reviews when no reviewer is picked: the pairing's agent, or when it can't, the first that can
+ * in the server's fallback order. `null` when none can.
  */
-export function fixMessage(verdict: ReviewVerdict, reviewerName: string): string {
-	const who = reviewerName.trim() || 'another agent';
-	const reasons = (verdict.reasons ?? []).map((r) => r.trim()).filter(Boolean);
-	const summary = (verdict.summary ?? '').trim();
+export function likelyReviewer(
+	preferred: ReviewAgent | null,
+	choices: readonly { id: ReviewAgent; why: string }[]
+): ReviewAgent | null {
+	const free = (id: ReviewAgent) => choices.some((c) => c.id === id && !c.why);
+	if (preferred && free(preferred)) return preferred;
+	return FALLBACK_ORDER.find(free) ?? null;
+}
 
-	if (verdict.verdict === 'start_over') {
-		if (reasons.length) {
-			const list = reasons.map((r) => `- ${r}`).join('\n');
-			return `A review by ${who} recommended starting over for these reasons. Rethink the approach, fix them, then run the checks again:\n\n${list}`;
-		}
-		if (summary) {
-			return `A review by ${who} recommended starting over: ${summary}\n\nRethink the approach, then run the checks again.`;
-		}
-		return `A review by ${who} recommended starting over. Rethink the approach based on the review above, then run the checks again.`;
-	}
+/**
+ * Whether a verdict card offers "Fix this" or "Start over": the verdict asks for changes, it is the
+ * thread's latest review, and the person can act (their thread, nothing running or queued).
+ */
+export function canFix(
+	verdict: VerdictValue | ReviewVerdict | string | null | undefined,
+	isLatestReview: boolean,
+	canAct: boolean
+): boolean {
+	const v = verdictValueOf(verdict);
+	return (v === 'fix' || v === 'start_over') && isLatestReview && canAct;
+}
 
-	if (reasons.length) {
-		const list = reasons.map((r) => `- ${r}`).join('\n');
-		return `A review by ${who} found these. Fix them, then run the checks again:\n\n${list}`;
-	}
-	if (summary) {
-		return `A review by ${who} asked for fixes: ${summary}\n\nFix these, then run the checks again.`;
-	}
-	return `A review by ${who} asked for fixes. Address the review above, then run the checks again.`;
+/** What the button that sends a review's findings back to the work agent says. */
+export function fixLabel(verdict: VerdictValue | ReviewVerdict | string | null | undefined): string {
+	return verdictValueOf(verdict) === 'start_over' ? 'Start over' : 'Fix this';
 }
 
 /**

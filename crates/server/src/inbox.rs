@@ -221,7 +221,7 @@ async fn expired_approvals(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap<Uui
 /// an approval first, then newest first.
 async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<Vec<InboxItem>> {
     let rows = sqlx::query(
-        "SELECT root.id AS root_id, root.task AS title, root.repo, root.created_by, root.snoozed_until, root.snoozed_at, l.id AS run_id, l.agent, l.status, l.kind,
+        "SELECT root.id AS root_id, COALESCE(NULLIF(root.brief->>'title', ''), root.task) AS title, root.repo, root.created_by, root.snoozed_until, root.snoozed_at, l.id AS run_id, l.agent, l.status, l.kind,
                 (l.moved_from IS NOT NULL) AS moved,
                 se.payload->>'reason' AS status_reason, coalesce(se.at, l.created_at) AS status_at,
                 se.payload->>'machine' AS so_machine, se.payload->>'worker_id' AS so_worker,

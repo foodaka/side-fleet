@@ -265,12 +265,27 @@ pub struct NewRun<'a> {
     pub start_at: Option<DateTime<Utc>>,
     /// Brief file metadata (`{path, title, sha256}`), root runs only.
     pub brief: Option<Value>,
+    /// Queue a brief again even when its latest task succeeded.
+    pub again: bool,
 }
 
-pub async fn create_run(pool: &PgPool, org: Uuid, new: NewRun<'_>) -> sqlx::Result<(Run, RunEvent)> {
-    let NewRun { task, agent, model, effort, repo, permission_mode, isolation, pinned_worker_id, failover, images, files, created_by, room_id, context, resume_from_branch, start_at, brief } = new;
+pub enum CreateRunOutcome {
+    Created(Run, RunEvent),
+    BriefConflict { run_id: Uuid, message: &'static str },
+}
+
+pub async fn create_run(pool: &PgPool, org: Uuid, new: NewRun<'_>) -> sqlx::Result<CreateRunOutcome> {
+    let NewRun { task, agent, model, effort, repo, permission_mode, isolation, pinned_worker_id, failover, images, files, created_by, room_id, context, resume_from_branch, start_at, brief, again } = new;
     let id = Uuid::new_v4();
     let mut tx = pool.begin().await?;
+    let conflict = match brief.as_ref().and_then(|b| b["path"].as_str()) {
+        Some(path) => crate::briefs::lock_and_find_conflict(&mut tx, org, repo, path, again).await?,
+        None => None,
+    };
+    if let Some((run_id, message)) = conflict {
+        tx.commit().await?;
+        return Ok(CreateRunOutcome::BriefConflict { run_id, message });
+    }
     let row = sqlx::query(&format!(
         "INSERT INTO runs (id, task, model, repo, status, permission_mode, isolation, pinned_worker_id, agent, failover, images, org_id, effort,
                            created_by, room_id, context, resume_from_branch, start_at, brief)
@@ -305,7 +320,7 @@ pub async fn create_run(pool: &PgPool, org: Uuid, new: NewRun<'_>) -> sqlx::Resu
     }
     let ev = append_event_locked(&mut tx, id, "status", &payload).await?;
     tx.commit().await?;
-    Ok((run, ev))
+    Ok(CreateRunOutcome::Created(run, ev))
 }
 
 /// Start a scheduled task now instead of at its time. Returns the run (unchanged

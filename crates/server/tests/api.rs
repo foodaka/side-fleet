@@ -2716,3 +2716,240 @@ async fn a_machine_makes_a_new_project_and_lists_it_at_once() {
     let s = api.dev(reqwest::Method::GET, &format!("/v1/new-repos/{clone_id}")).send().await.unwrap().json::<Value>().await.unwrap();
     assert_eq!((s["status"].clone(), s["error"].clone()), (json!("failed"), json!("Permission denied (publickey).")));
 }
+
+// ---- briefs backlog ----
+
+#[tokio::test]
+async fn brief_stored_on_run_returned_in_list_and_thread_and_validated() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    let sha = "a".repeat(64);
+
+    // Validation errors for bad brief fields.
+    for bad in [
+        json!({"path": "/briefs/a.md", "title": "A", "sha256": ""}),
+        json!({"path": "briefs/../a.md", "title": "A", "sha256": ""}),
+        json!({"path": "docs/a.md", "title": "A", "sha256": ""}),
+        json!({"path": "briefs/a.txt", "title": "A", "sha256": ""}),
+        json!({"path": "briefs/.md", "title": "A", "sha256": ""}),
+        json!({"path": format!("briefs/{}.md", "a".repeat(300)), "title": "A", "sha256": ""}),
+        json!({"path": "briefs/a.md", "title": "x".repeat(301), "sha256": ""}),
+        json!({"path": "briefs/a.md", "title": "A", "sha256": "not-hex"}),
+    ] {
+        let r = api
+            .dev(reqwest::Method::POST, "/v1/runs")
+            .json(&json!({"task": "do it", "model": "sonnet", "repo": "github.com/acme/app", "brief": bad}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    // Not allowed on a room task.
+    let room: Value = api
+        .dev(reqwest::Method::POST, "/v1/rooms")
+        .json(&json!({"name": "Sprint", "goal": "Ship it", "repo": "github.com/acme/app"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room_id = room["id"].as_str().unwrap();
+    let r = api
+        .dev(reqwest::Method::POST, &format!("/v1/rooms/{room_id}/tasks"))
+        .json(&json!({
+            "task": "do it",
+            "model": "sonnet",
+            "brief": {"path": "briefs/2026-12-07-fix.md", "title": "Fix", "sha256": sha},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    // Valid brief is stored and returned on the run, list and thread.
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({
+            "task": "Work on brief",
+            "model": "sonnet",
+            "repo": "github.com/acme/app",
+            "brief": {"path": "briefs/2026-12-07-fix-login.md", "title": "Fix login", "sha256": sha},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let body: Value = r.json().await.unwrap();
+    let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+
+    let want = json!({"path": "briefs/2026-12-07-fix-login.md", "title": "Fix login", "sha256": sha});
+    let run = api.get_run(id).await;
+    assert_eq!(run.brief, Some(want.clone()));
+
+    let list: Vec<RunSummary> = api.dev(reqwest::Method::GET, "/v1/runs").send().await.unwrap().json().await.unwrap();
+    assert_eq!(list.iter().find(|s| s.run.id == id).unwrap().run.brief, Some(want.clone()));
+
+    let thread: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{id}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(thread[0].brief, Some(want));
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn brief_duplicate_guard_and_list_endpoint() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    let repo_a = "github.com/acme/app";
+    let repo_b = "github.com/acme/other";
+    let sha = "b".repeat(64);
+    api.register("w1", &[repo_a, repo_b]).await;
+
+    let queue = |repo: &str, path: &str, title: &str, again: bool| {
+        api.dev(reqwest::Method::POST, "/v1/runs")
+            .json(&json!({
+                "task": format!("Work on {path}"),
+                "model": "sonnet",
+                "repo": repo,
+                "brief": {"path": path, "title": title, "sha256": sha},
+                "again": again,
+            }))
+            .send()
+    };
+
+    // 1. Queued: duplicate returns 409 with run_id (even with again: true).
+    let r = queue(repo_a, "briefs/2026-12-07-login.md", "Fix login", false).await.unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let id1: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+
+    let dup = queue(repo_a, "briefs/2026-12-07-login.md", "Fix login", false).await.unwrap();
+    assert_eq!(dup.status(), StatusCode::CONFLICT);
+    let dup_body: Value = dup.json().await.unwrap();
+    assert_eq!(dup_body["error"], "this brief is already queued");
+    assert_eq!(dup_body["run_id"], id1.to_string());
+
+    let dup_again = queue(repo_a, "briefs/2026-12-07-login.md", "Fix login", true).await.unwrap();
+    assert_eq!(dup_again.status(), StatusCode::CONFLICT);
+
+    // Same path in another repo is allowed.
+    let other = queue(repo_b, "briefs/2026-12-07-login.md", "Other login", false).await.unwrap();
+    assert_eq!(other.status(), StatusCode::ACCEPTED);
+    let other_id: Uuid = other.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+
+    // 2. Running: still 409.
+    let claimed = api.claim("w1", &[repo_a]).await.expect("claimed id1");
+    assert_eq!(claimed.id, id1);
+    let dup_running = queue(repo_a, "briefs/2026-12-07-login.md", "Fix login", true).await.unwrap();
+    assert_eq!(dup_running.status(), StatusCode::CONFLICT);
+    let dup_running_body: Value = dup_running.json().await.unwrap();
+    assert_eq!(dup_running_body["error"], "this brief is already queued");
+    assert_eq!(dup_running_body["run_id"], id1.to_string());
+
+    // 3. Succeeded + PR reported: 409 unless again: true.
+    let (s, _) = api.finish("w1", id1, "succeeded", json!({})).await;
+    assert_eq!(s, StatusCode::OK);
+    let pr_resp = api
+        .worker(reqwest::Method::POST, "/v1/worker/prs")
+        .json(&json!({
+            "worker_id": "w1",
+            "prs": [{"thread": id1, "pr": {"url": "https://github.com/acme/app/pull/42", "number": 42, "state": "open"}}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pr_resp.status(), StatusCode::NO_CONTENT);
+
+    let after_ok = queue(repo_a, "briefs/2026-12-07-login.md", "Fix login", false).await.unwrap();
+    assert_eq!(after_ok.status(), StatusCode::CONFLICT);
+    let after_ok_body: Value = after_ok.json().await.unwrap();
+    assert_eq!(after_ok_body["run_id"], id1.to_string());
+
+    // GET /v1/briefs filtered by repo returns id1 with PR {url, state}.
+    let briefs_a: Vec<Value> = api
+        .dev(reqwest::Method::GET, "/v1/briefs")
+        .query(&[("repo", repo_a)])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(briefs_a.len(), 1);
+    assert_eq!(briefs_a[0]["repo"], repo_a);
+    assert_eq!(briefs_a[0]["path"], "briefs/2026-12-07-login.md");
+    assert_eq!(briefs_a[0]["title"], "Fix login");
+    assert_eq!(briefs_a[0]["sha256"], sha);
+    assert_eq!(briefs_a[0]["run_id"], id1.to_string());
+    assert_eq!(briefs_a[0]["state"], "succeeded");
+    assert_eq!(briefs_a[0]["agent"], "claude");
+    assert_eq!(briefs_a[0]["model"], "sonnet");
+    assert_eq!(briefs_a[0]["worker_id"], "w1");
+    assert!(briefs_a[0]["created_at"].is_string());
+    assert!(briefs_a[0]["finished_at"].is_string());
+    assert_eq!(briefs_a[0]["pr"], json!({"url": "https://github.com/acme/app/pull/42", "state": "open"}));
+
+    // Unfiltered GET /v1/briefs returns both repos, newest first.
+    let all_briefs: Vec<Value> = api
+        .dev(reqwest::Method::GET, "/v1/briefs")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(all_briefs.len(), 2);
+    assert_eq!(all_briefs[0]["run_id"], other_id.to_string());
+    assert!(all_briefs[0]["pr"].is_null());
+    assert_eq!(all_briefs[1]["run_id"], id1.to_string());
+
+    // A read-scoped API token can call GET /v1/briefs.
+    let tok: Value = api
+        .dev(reqwest::Method::POST, "/v1/api-tokens")
+        .json(&json!({"name": "briefs-cli", "scope": "read"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let api_token = tok["token"].as_str().unwrap();
+    let r = api
+        .c
+        .get(format!("{}/v1/briefs", env.base_url))
+        .bearer_auth(api_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // 4. again: true succeeds after success, and GET /v1/briefs switches to the latest run.
+    let rerun = queue(repo_a, "briefs/2026-12-07-login.md", "Fix login v2", true).await.unwrap();
+    assert_eq!(rerun.status(), StatusCode::ACCEPTED);
+    let id2: Uuid = rerun.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+
+    let briefs_a2: Vec<Value> = api
+        .dev(reqwest::Method::GET, "/v1/briefs")
+        .query(&[("repo", repo_a)])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(briefs_a2.len(), 1);
+    assert_eq!(briefs_a2[0]["run_id"], id2.to_string());
+    assert_eq!(briefs_a2[0]["title"], "Fix login v2");
+    assert_eq!(briefs_a2[0]["state"], "queued");
+    assert!(briefs_a2[0]["pr"].is_null());
+
+    // 5. After failure, re-queuing works without again: true.
+    let claimed2 = api.claim("w1", &[repo_a]).await.expect("claimed id2");
+    assert_eq!(claimed2.id, id2);
+    api.finish("w1", id2, "failed", json!({"error": "tests failed"})).await;
+
+    let retry = queue(repo_a, "briefs/2026-12-07-login.md", "Fix login v3", false).await.unwrap();
+    assert_eq!(retry.status(), StatusCode::ACCEPTED);
+
+    env.teardown().await;
+}

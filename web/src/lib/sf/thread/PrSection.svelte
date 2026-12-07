@@ -19,9 +19,11 @@
 	import { toast } from 'svelte-sonner';
 	import { cn } from '#lib/utils';
 	import GitMerge from '@lucide/svelte/icons/git-merge';
-	import type { MergeMethod, PullRequest } from '../types';
+	import type { AgentId, MergeMethod, PullRequest } from '../types';
 	import { copyText } from '../copy';
+	import { agentName } from '../format';
 	import PrIcon from '../ui/PrIcon.svelte';
+	import ReviewButton from '../ui/ReviewButton.svelte';
 	import DiffStat from '../diff/DiffStat.svelte';
 
 	let {
@@ -41,7 +43,11 @@
 		oncheck,
 		onreview,
 		onask,
-		onmerge
+		onmerge,
+		reviewable = false,
+		reviewer = null,
+		reviewing = false,
+		onreviewwith
 	}: {
 		pr: PullRequest | null;
 		branch: string;
@@ -63,13 +69,24 @@
 		changes: { file_count: number; additions: number; deletions: number } | null;
 		onpush: () => void;
 		oncheck: () => void;
+		/** Look at the changes yourself, in the diff panel. */
 		onreview: () => void;
 		/** Put a request to the agent in the reply box. */
 		onask?: (text: string) => void;
 		onmerge?: (method: MergeMethod) => void;
+		/** Another agent can review the thread's work now. */
+		reviewable?: boolean;
+		/** The agent that would review it. */
+		reviewer?: AgentId | null;
+		/** A review is being started. */
+		reviewing?: boolean;
+		/** Have another agent review the thread's work. Throws what the server said. */
+		onreviewwith?: () => Promise<void>;
 	} = $props();
 
 	const open = $derived(pr?.state === 'open');
+	/** Offer the review by another agent. */
+	const offerReview = $derived(open && !theirs && reviewable && !!onreviewwith);
 	const base = $derived(pr?.base ?? 'the default branch');
 	const stateLabel = $derived(!pr ? '' : pr.state === 'open' ? (pr.draft ? 'Draft' : 'Open') : pr.state === 'merged' ? 'Merged' : 'Closed');
 	const checks = $derived(open ? pr?.checks : undefined);
@@ -155,6 +172,12 @@
 </script>
 
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape') confirming = false; }} />
+
+{#snippet reviewAction()}
+	{#if offerReview && onreviewwith}
+		<ReviewButton variant="text" label={reviewer ? `Review with ${agentName(reviewer)}` : 'Review'} {reviewer} busy={reviewing} onstart={() => onreviewwith()} class="ml-auto" />
+	{/if}
+{/snippet}
 
 <section aria-label="Pull request" class="overflow-hidden rounded-xl border bg-card text-xs text-muted-foreground">
 	<div class="flex items-center gap-3 px-3.5 py-3 max-sm:flex-col max-sm:items-stretch">
@@ -243,7 +266,7 @@
 		{/if}
 	</div>
 
-	{#if checks || (open && (pr?.review || pr?.conflicts)) || (!pr && changes)}
+	{#if checks || offerReview || (open && (pr?.review || pr?.conflicts)) || (!pr && changes)}
 		<ul class="divide-y border-t">
 			{#if !pr && changes}
 				<li class="flex items-center gap-2 px-3.5 py-2">
@@ -276,6 +299,13 @@
 						<CircleCheck class="mt-px size-3.5 shrink-0 text-ok-ink" />
 						<span class="text-foreground/80">{total === 1 ? 'The check passed' : `All ${total} checks passed`}</span>
 					{/if}
+					{@render reviewAction()}
+				</li>
+			{:else if offerReview}
+				<li class="flex items-center gap-2 px-3.5 py-2">
+					<Eye class="size-3.5 shrink-0" />
+					<span>Have another agent check the work</span>
+					{@render reviewAction()}
 				</li>
 			{/if}
 			{#if open && pr?.review}

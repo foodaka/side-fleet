@@ -2871,10 +2871,12 @@ async fn cross_model_review_auto_runs_codex_and_notifies_with_verdict() {
     assert_eq!(items[0]["reason"], "review_ship");
     assert_eq!(items[0]["label"], "Reviewed: ready to ship");
 
-    // List summary shows done + verdict.
+    // List summary shows done + verdict, review_of, and stale = false.
     let list: Vec<RunSummary> = api.dev(reqwest::Method::GET, "/v1/runs").send().await.unwrap().json().await.unwrap();
     assert_eq!(list[0].review.as_ref().unwrap()["state"], "done");
     assert_eq!(list[0].review.as_ref().unwrap()["verdict"]["verdict"], "ship");
+    assert_eq!(list[0].review.as_ref().unwrap()["review_of"], json!(root_id));
+    assert_eq!(list[0].review.as_ref().unwrap()["stale"], false);
 
     // Check fix and start_over verdicts too.
     for (verdict, expected_reason) in [("fix", "review_fix"), ("start_over", "review_start_over")] {
@@ -2885,11 +2887,17 @@ async fn cross_model_review_auto_runs_codex_and_notifies_with_verdict() {
             .await
             .unwrap();
         assert_eq!(r.status(), StatusCode::ACCEPTED);
+        // A newer work run makes the previous verdict stale until a fresh review replaces it.
+        let list: Vec<RunSummary> = api.dev(reqwest::Method::GET, "/v1/runs").send().await.unwrap().json().await.unwrap();
+        assert_eq!(list[0].review.as_ref().unwrap()["stale"], true);
         let w = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
         api.finish("w1", w.id, "succeeded", json!({"result": "updated"})).await;
         let rv = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
         assert_eq!(rv.review_of, Some(w.id));
         api.finish("w1", rv.id, "succeeded", verdict_reply(verdict, "needs work")).await;
+        let list: Vec<RunSummary> = api.dev(reqwest::Method::GET, "/v1/runs").send().await.unwrap().json().await.unwrap();
+        assert_eq!(list[0].review.as_ref().unwrap()["review_of"], json!(w.id));
+        assert_eq!(list[0].review.as_ref().unwrap()["stale"], false);
         let items = inbox_items(&api).await;
         let item = items.iter().find(|i| i["id"] == json!(root_id)).expect("thread in inbox");
         assert_eq!(item["reason"], expected_reason);

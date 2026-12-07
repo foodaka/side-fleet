@@ -11,16 +11,19 @@
 		worker,
 		repo,
 		enabled = true,
+		extra = [],
 		placement = 'below',
 		id = 'slash-menu'
 	}: {
 		value: string;
 		box?: HTMLTextAreaElement;
-		/** The machine the message runs on; none, no menu. */
+		/** The machine the message runs on; none, no remote skills menu. */
 		worker?: string;
 		repo: string;
-		/** Only Claude Code's commands are listed. */
+		/** Only Claude Code's commands are fetched from the machine. */
 		enabled?: boolean;
+		/** Local commands shown first, even when `enabled` is false or no machine list is loaded. */
+		extra?: { name: string; description?: string; usage?: string }[];
 		placement?: 'above' | 'below';
 		id?: string;
 	} = $props();
@@ -34,12 +37,31 @@
 	// The machine and repo `list` is for.
 	let shown = '';
 
-	const query = $derived(enabled && worker ? slashQuery(value) : null);
-	const open = $derived(query !== null && dismissed !== value);
-	const matches = $derived(list && query !== null ? matchCommands(list, query).slice(0, 60) : []);
+	const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const hasRemote = $derived(enabled && !!worker);
+	const hasExtra = $derived(extra.length > 0);
+	const query = $derived(hasRemote || hasExtra ? slashQuery(value) : null);
+	const extraCommands = $derived<SlashCommand[]>(
+		extra.map((c) => {
+			const hint = c.usage ? c.usage.replace(new RegExp(`^/${escapeRegex(c.name)}\\s*`, 'i'), '') : '';
+			return { name: c.name, description: c.description, argument_hint: hint || undefined };
+		})
+	);
+	const extraNames = $derived(new Set(extra.map((c) => c.name.toLowerCase())));
+	const extraMatches = $derived(query !== null ? matchCommands(extraCommands, query) : []);
+	const remoteMatches = $derived(
+		hasRemote && list && query !== null
+			? matchCommands(
+					list.filter((c) => !extraNames.has(c.name.toLowerCase())),
+					query
+				)
+			: []
+	);
+	const matches = $derived([...extraMatches, ...remoteMatches].slice(0, 60));
+	const open = $derived(query !== null && dismissed !== value && (hasRemote || extraMatches.length > 0));
 
 	$effect(() => {
-		if (!open || !worker) return;
+		if (!open || !hasRemote || !worker) return;
 		const w = worker;
 		const r = repo;
 		let gone = false;
@@ -53,6 +75,7 @@
 	});
 	// A new query starts at the top.
 	$effect(() => { void query; active = 0; });
+	$effect(() => { if (active >= matches.length) active = 0; });
 	$effect(() => {
 		void active;
 		menu?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -99,15 +122,7 @@
 		aria-label="Skills and commands"
 		class="absolute inset-x-0 z-20 max-h-72 overflow-y-auto overscroll-contain rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg {placement === 'above' ? 'bottom-full mb-2' : 'top-full mt-2'}"
 	>
-		{#if list === null}
-			<p class="px-3 py-2 text-[13px] text-muted-foreground">Loading skills…</p>
-		{:else if failed}
-			<p class="px-3 py-2 text-[13px] text-muted-foreground">Couldn't load this machine's skills.</p>
-		{:else if !list.length}
-			<p class="px-3 py-2 text-[13px] text-muted-foreground">This machine hasn't listed its skills yet. Update Sidefleet there to see them here.</p>
-		{:else if !matches.length}
-			<p class="px-3 py-2 text-[13px] text-muted-foreground">No skill or command matches <span class="font-mono text-foreground">/{query}</span>.</p>
-		{:else}
+		{#if matches.length}
 			{#each matches as c, i (c.name)}
 				<button
 					type="button"
@@ -124,6 +139,17 @@
 					{#if c.description}<span class="min-w-0 flex-1 truncate text-[12.5px] text-muted-foreground">{c.description}</span>{/if}
 				</button>
 			{/each}
+			{#if hasRemote && list === null}
+				<p class="px-3 py-1.5 text-xs text-muted-foreground">Loading skills…</p>
+			{/if}
+		{:else if hasRemote && list === null}
+			<p class="px-3 py-2 text-[13px] text-muted-foreground">Loading skills…</p>
+		{:else if hasRemote && failed}
+			<p class="px-3 py-2 text-[13px] text-muted-foreground">Couldn't load this machine's skills.</p>
+		{:else if hasRemote && !list?.length}
+			<p class="px-3 py-2 text-[13px] text-muted-foreground">This machine hasn't listed its skills yet. Update Sidefleet there to see them here.</p>
+		{:else}
+			<p class="px-3 py-2 text-[13px] text-muted-foreground">No skill or command matches <span class="font-mono text-foreground">/{query}</span>.</p>
 		{/if}
 	</div>
 {/if}

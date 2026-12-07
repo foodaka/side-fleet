@@ -1375,6 +1375,7 @@ mod tests {
 
             let posts = state.posts.lock().unwrap().clone();
             assert_eq!(posts.len(), 2);
+            assert!(state.auth_headers.lock().unwrap().iter().all(|h| h == &format!("Bearer {secret_token}")));
             // First post: failed_brief uses defaults (claude, sonnet).
             assert_eq!(posts[0]["agent"], "claude");
             assert_eq!(posts[0]["model"], "sonnet");

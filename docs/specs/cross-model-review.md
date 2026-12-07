@@ -327,6 +327,60 @@ owner, and only when nothing is running or queued. The page no longer builds the
 (`fixMessage` goes away). After the press the card shows "Sent to Claude Code" and the new run's
 turn appears in the thread. "Review" and "Fix this" errors show as a toast with the server's text.
 
+## Review setting in the new task composer, and `/review`
+
+Two more ways to ask for a review. Neither adds a new kind of run.
+
+### Review setting in the new task composer
+
+The new task composer shows a "Review" picker in its toolbar, next to the agent, model and effort
+picker (it used to sit inside the options menu; it moves out of it). It reads "Review: Off",
+"Review: Auto" or "Review: Codex" and opens a small menu: Off, Auto (with the reviewer the pairing
+gives for the chosen agent, "Codex reviews Claude Code"), and each other agent installed and signed
+in on the machine the task will run on, with the reason for any that isn't ready. It starts at the
+project's setting (Project settings) and changes with the chosen agent: the work agent is never
+offered, and a choice that names the work agent falls back to Auto. What it picks is sent as
+`review` in `POST /v1/runs`, the same value as the thread's "Review when it finishes" toggle and
+stored on the thread's root run, so the two always agree. The picker is hidden when the control
+plane doesn't know about review. `POST /v1/runs` already accepts `review`, so the server needs no
+change for this.
+
+Briefs are not on this branch, so the briefs queue does not get a review setting here. A brief task
+simply uses the project's setting like any other task that doesn't say.
+
+### `/review` in the reply composer
+
+Typing `/review` as the first word of a reply starts the on-demand reviewer on the latest work
+instead of sending a message. The text after it is read as:
+
+- `/review`: the default reviewer for the thread's work agent (the pairing).
+- `/review codex`: that agent reviews. The word is matched to an agent id or its display name
+  ("claude", "codex", "opencode", "antigravity", "claude code"), ignoring case.
+- `/review codex focus on the migration`: whatever follows the agent word is the **focus note**.
+- `/review focus on the migration`: when the first word isn't an agent, the whole rest is the
+  focus note and the reviewer is the default.
+
+The command appears in the composer's command hints (the `/` menu) on any thread that can be
+reviewed now, whichever agent the reply goes to, with the line "Review the latest work with
+another agent" and the usage `/review [agent] [focus note]`. Pressing send runs it: it calls
+`POST /v1/runs/:id/review`, shows the server's error as a toast if there is one, clears the box
+only when the review started, and never queues a message to the work agent. When the thread can't
+be reviewed now (still running, work failed, cap reached, review not supported) the text is sent
+as a normal message and the hint isn't offered.
+
+`POST /v1/runs/:id/review` gains an optional `focus` string in its body: `{agent?, model?, effort?,
+focus?}`. It is trimmed, an empty one counts as none, and one over 1000 characters is a 400. It
+goes into the reviewer's prompt as its own paragraph after the task and before the instructions
+for the verdict: "The person who asked for this review wants you to focus on: <note>. Still check
+the criteria, but look hardest there." (`review::prompt` takes `focus: Option<&str>`, and
+`review::clean_focus` does the trimming and the limit.) It is only for on-demand reviews: automatic
+reviews have no focus. The focus is part of the review run's task, so the thread shows it.
+
+Tests: `prompt` with and without a focus; `clean_focus` (empty, trimmed, too long); the endpoint
+accepting a focus and the review run's task containing it; 400 for a note over the limit; web
+`parseReviewCommand` cases ("/review", agent only, agent and note, note only, unknown first word,
+extra spaces, `/reviewer` is not the command).
+
 ## Docs
 
 A "Cross-model review" section in `docs/API.md`: the setting, the endpoints (including `POST /v1/runs/:id/fix`), the events

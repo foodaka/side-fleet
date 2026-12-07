@@ -15,8 +15,10 @@ use crate::review::{Verdict, VerdictCheck};
 use crate::routes::{check_full_access, check_run_limit, not_found, own_thread, tag_run, ApiError};
 use crate::AppState;
 
-/// A reason longer than this is cut, as `review::parse_verdict` does.
-const MAX_REASON_CHARS: usize = 500;
+/// A reason or a check's note longer than this is cut, as `review::parse_verdict` does.
+const MAX_LINE_CHARS: usize = 500;
+/// Failed checks listed in the message, at most.
+const MAX_FAILED_CHECKS: usize = 20;
 
 /// Developer routes, behind developer auth.
 pub fn router() -> Router<AppState> {
@@ -31,6 +33,8 @@ async fn fix_run(
     Path(id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<CreateRunResponse>), ApiError> {
     let root = own_thread(&state, &caller, id).await?;
+    // Both use a connection of their own, so they come before the transaction takes one.
+    check_run_limit(&state, &caller).await?;
     let org = caller.org_id();
     let update = room_update(&state, org, &root).await?;
 
@@ -42,10 +46,10 @@ async fn fix_run(
     let thread = db::thread_runs_tx(&mut tx, org, root.id).await?;
     let fix = what_to_fix(&thread, id)?;
     check_full_access(&caller, fix.work.permission_mode.as_deref())?;
-    check_run_limit(&state, &caller).await?;
 
     let message = fix_message(fix.review.agent, &fix.verdict);
-    // No agent, model, effort or mode: a follow-up takes them from the latest work run.
+    // No agent, model, effort or mode: a follow-up takes them, and failover, from the latest
+    // work run (an `agent` run that isn't a review, so never a pull request run).
     let outcome = db::create_follow_up_tx(
         &mut tx,
         org,
@@ -101,9 +105,10 @@ fn what_to_fix(thread: &[Run], id: Uuid) -> Result<Fix<'_>, ApiError> {
     if !matches!(verdict.verdict.as_str(), "fix" | "start_over") {
         return Err(conflict("the review found nothing to fix"));
     }
-    let is_last = thread.last().is_some_and(|r| r.id == review.id);
-    let latest_work = thread.iter().rev().find(|r| r.kind == "agent" && r.review_of.is_none());
-    match latest_work {
+    // Only agent runs count: a pull request, merge or restore after the review doesn't.
+    let mut agent_runs = thread.iter().rev().filter(|r| r.kind == "agent");
+    let is_last = agent_runs.next().is_some_and(|r| r.id == review.id);
+    match agent_runs.find(|r| r.review_of.is_none()) {
         Some(work) if is_last && review.review_of == Some(work.id) => Ok(Fix { review, work, verdict }),
         _ => Err(conflict("something already ran after this review")),
     }
@@ -155,7 +160,7 @@ pub fn fix_message(reviewer: Agent, verdict: &Verdict) -> String {
         parts.push(reasons.join("\n"));
     }
     // A reviewer also reports a check it couldn't run as not ok.
-    let failed: Vec<String> = verdict.checks.iter().filter(|c| !c.ok).map(check_line).collect();
+    let failed: Vec<String> = verdict.checks.iter().filter(|c| !c.ok).take(MAX_FAILED_CHECKS).map(check_line).collect();
     if !failed.is_empty() {
         parts.push(format!("Checks that did not pass:\n{}", failed.join("\n")));
     }
@@ -163,14 +168,18 @@ pub fn fix_message(reviewer: Agent, verdict: &Verdict) -> String {
 }
 
 fn reason_line(reason: &str) -> String {
-    format!("- {}", reason.chars().take(MAX_REASON_CHARS).collect::<String>())
+    format!("- {}", cut(reason))
 }
 
 fn check_line(check: &VerdictCheck) -> String {
     match check.note.trim() {
         "" => format!("- {}", check.name),
-        note => format!("- {}: {note}", check.name),
+        note => format!("- {}: {}", check.name, cut(note)),
     }
+}
+
+fn cut(s: &str) -> String {
+    s.chars().take(MAX_LINE_CHARS).collect()
 }
 
 #[cfg(test)]
@@ -232,6 +241,18 @@ mod tests {
 
         v.checks = vec![check("cargo clippy", true, "clean")];
         assert!(!fix_message(Agent::Codex, &v).contains("Checks that did not pass"));
+    }
+
+    #[test]
+    fn many_failed_checks_and_long_notes_are_cut() {
+        let mut v = verdict("fix");
+        v.reasons = vec![];
+        v.checks = vec![check("passed", true, "")];
+        v.checks.extend((0..25).map(|i| check(&format!("check {i}"), false, &"é".repeat(600))));
+        let text = fix_message(Agent::Codex, &v);
+        let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("- ")).collect();
+        let expected: Vec<String> = (0..20).map(|i| format!("- check {i}: {}", "é".repeat(500))).collect();
+        assert_eq!(lines, expected);
     }
 
     #[test]

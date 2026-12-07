@@ -124,7 +124,7 @@ impl Api {
     async fn claim(&self) -> Option<Run> {
         let r = self
             .worker("/v1/worker/claim")
-            .json(&json!({"worker_id": "w1", "repos": ["r"], "busy_repos": [], "agents": ["claude", "codex"], "kinds": ["agent", "fork"]}))
+            .json(&json!({"worker_id": "w1", "repos": ["r"], "busy_repos": [], "agents": ["claude", "codex"], "kinds": ["agent", "fork", "pr"]}))
             .send()
             .await
             .unwrap();
@@ -168,6 +168,14 @@ impl Api {
         self.finish(run.id, "succeeded", verdict_reply(verdict)).await
     }
 
+    /// The thread's pull request run, queued and done.
+    async fn pull_request(&self, root: Uuid) {
+        let queued = self.accepted(root, "pr").await;
+        let run = self.claim().await.expect("a pull request run to claim");
+        assert_eq!((run.id, run.kind.as_str()), (queued.id, "pr"));
+        self.finish(run.id, "succeeded", json!({"result": "opened"})).await;
+    }
+
     /// A Claude Code task (`extra` on top of the plain one) that did its work: its id.
     async fn worked(&self, extra: Value) -> Uuid {
         let mut body = json!({"task": "add login", "agent": "claude", "model": "sonnet", "repo": "r"});
@@ -203,23 +211,34 @@ fn verdict_reply(verdict: &str) -> Value {
     json!({"result": format!("Reviewed the diff.\n```json\n{block}\n```")})
 }
 
+/// A task with nothing left at its default. A Codex review of it runs with `plan`, since
+/// only Claude Code can ask.
+fn particular() -> Value {
+    json!({"model": "opus", "effort": "high", "permission_mode": "ask", "failover": true})
+}
+
+/// A fix of a [`particular`] task runs as that task did, in its session.
+fn assert_runs_like_the_work(fix: &Run) {
+    assert_eq!((fix.kind.as_str(), fix.review_of), ("agent", None), "a fix is a work run");
+    assert_eq!((fix.agent, fix.model.as_str(), fix.effort.as_deref()), (Agent::Claude, "opus", Some("high")));
+    assert_eq!(fix.permission_mode.as_deref(), Some("ask"));
+    assert!(fix.failover);
+    assert_eq!(fix.pinned_worker_id.as_deref(), Some("w1"));
+    assert_eq!(fix.resume_session_id.as_deref(), Some("s-claude"));
+}
+
 #[tokio::test]
 async fn fix_sends_the_findings_back_to_the_agent_that_did_the_work() {
     let env = TestEnv::start().await;
     let api = Api::new(&env);
     api.register().await;
-    let extra = json!({"model": "opus", "effort": "high", "permission_mode": "acceptEdits", "failover": true});
-    let (root, review) = api.reviewed(extra, "fix").await;
+    let (root, review) = api.reviewed(particular(), "fix").await;
+    assert_eq!(api.get_run(review).await.permission_mode.as_deref(), Some("plan"), "not the mode the fix should get");
 
     let fix = api.accepted(review, "fix").await;
     assert_eq!(fix.status, RunStatus::Queued);
     assert_eq!(fix.parent_id, Some(root));
-    assert_eq!((fix.kind.as_str(), fix.review_of), ("agent", None), "a fix is a work run");
-    assert_eq!((fix.agent, fix.model.as_str(), fix.effort.as_deref()), (Agent::Claude, "opus", Some("high")));
-    assert_eq!(fix.permission_mode.as_deref(), Some("acceptEdits"));
-    assert!(fix.failover);
-    assert_eq!(fix.pinned_worker_id.as_deref(), Some("w1"));
-    assert_eq!(fix.resume_session_id.as_deref(), Some("s-claude"));
+    assert_runs_like_the_work(&fix);
     assert_eq!(fix.created_by, None);
     assert_eq!(
         fix.task,
@@ -324,6 +343,45 @@ async fn fix_is_refused_once_anything_else_ran() {
     api.cannot_fix(older, ALREADY_RAN).await;
     api.accepted(newer.id, "fix").await;
     assert_eq!(api.thread(root).await.len(), 4);
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn a_pull_request_after_the_review_does_not_block_a_fix_but_a_reply_does() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env);
+    api.register().await;
+
+    let (root, review) = api.reviewed(json!({}), "fix").await;
+    api.pull_request(root).await;
+    let fix = api.accepted(review, "fix").await;
+    assert_eq!((fix.agent, fix.review_of), (Agent::Claude, None));
+    api.cannot_fix(review, ALREADY_RAN).await;
+    assert_eq!(api.work().await.id, fix.id);
+
+    let (root, review) = api.reviewed(json!({}), "fix").await;
+    api.pull_request(root).await;
+    let (s, reply) = api.post(&format!("/v1/runs/{root}/messages"), json!({"task": "leave it"})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{reply}");
+    api.cannot_fix(review, ALREADY_RAN).await;
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn a_pull_request_before_the_review_does_not_change_how_the_fix_runs() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env);
+    api.register().await;
+
+    let root = api.worked(particular()).await;
+    api.pull_request(root).await;
+    let review = api.accepted(root, "review").await;
+    assert_eq!(review.review_of, Some(root));
+    api.review("fix").await;
+
+    assert_runs_like_the_work(&api.accepted(review.id, "fix").await);
 
     env.teardown().await;
 }

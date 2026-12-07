@@ -1,11 +1,13 @@
 // Agent files onboarding: interview questions, tree preview, task prompts, survey JSON
-// parsing, and remote-repo checks. Plain TypeScript with no imports so `node --test`
-// runs it directly.
+// parsing, and when to open the pull request. Plain TypeScript with no imports so
+// `node --test` runs it directly.
 
 export interface InterviewQuestion {
 	id: string;
 	question: string;
 	placeholder: string;
+	/** Where the agent puts the answer; a question the survey came up with leaves it to the agent. */
+	goesIn?: string;
 }
 
 export interface NewProjectTaskOptions {
@@ -20,6 +22,8 @@ export interface WriteTaskOptions {
 	slug: string;
 	date: string;
 	questions?: readonly InterviewQuestion[];
+	/** What the survey found that disagrees. */
+	conflicts?: readonly string[];
 }
 
 export interface SurveyResult {
@@ -30,56 +34,70 @@ export interface SurveyResult {
 	fallback: boolean;
 }
 
+const AUDIENCE = '`## Who it’s for` on the project page.';
+const FOCUS = '`## Current focus` on the project page, and `## What I’m working on` in `brain/me.md`.';
+const NEVER = '`## Things I never want` in `brain/me.md`, and one line each at the end of `## Rules` in `AGENTS.md`.';
+
 export const NEW_PROJECT_QUESTIONS: readonly InterviewQuestion[] = [
 	{
 		id: 'what',
 		question: 'What is this project, in a sentence or two?',
-		placeholder: 'A small invoicing tool for freelancers that turns time logs into PDFs.'
+		placeholder: 'A small invoicing tool for freelancers that turns time logs into PDFs.',
+		goesIn: '`## What it is` on the project page.'
 	},
 	{
 		id: 'audience',
 		question: 'Who is it for?',
-		placeholder: 'Solo consultants and small studios who bill hourly.'
+		placeholder: 'Solo consultants and small studios who bill hourly.',
+		goesIn: AUDIENCE
 	},
 	{
 		id: 'focus',
 		question: 'What does it need to do well right now?',
-		placeholder: 'Import CSV time logs cleanly and export a printable invoice without manual fixes.'
+		placeholder: 'Import CSV time logs cleanly and export a printable invoice without manual fixes.',
+		goesIn: FOCUS
 	},
 	{
 		id: 'me',
 		question: 'What’s your name, and what do you do?',
-		placeholder: 'Sam, independent developer building tools for small teams.'
+		placeholder: 'Sam, independent developer building tools for small teams.',
+		goesIn: '`Name:` in `brain/me.md`, with what they do on the line below it.'
 	},
 	{
 		id: 'work_style',
 		question: 'How do you like to work with agents (ask first, or get on with it)?',
-		placeholder: 'Get on with small fixes; ask before changing the schema or adding dependencies.'
+		placeholder: 'Get on with small fixes; ask before changing the schema or adding dependencies.',
+		goesIn: '`## How I like to work` in `brain/me.md`. Anything to ask about first is also a line at the end of `## Rules` in `AGENTS.md`.'
 	},
 	{
 		id: 'voice',
 		question: 'How do you write? Paste a sentence or two that sounds like you.',
-		placeholder: 'Short, plain sentences. Example: "We moved the export button so it’s harder to miss."'
+		placeholder: 'Short, plain sentences. Example: "We moved the export button so it’s harder to miss."',
+		goesIn: '`## How I write` in `brain/voice.md`. A pasted sample goes under `## Examples`, word for word.'
 	},
 	{
 		id: 'avoid_words',
 		question: 'Words or phrases you never want in anything written for you?',
-		placeholder: 'No em dashes, no "delve", "leverage", "seamless", or "excited to announce".'
+		placeholder: 'No em dashes, no "delve", "leverage", "seamless", or "excited to announce".',
+		goesIn: '`## Words and phrases I never use` in `brain/voice.md`, one per line.'
 	},
 	{
 		id: 'never_do',
 		question: 'What must agents never do here? (for example push to main, touch production, send email)',
-		placeholder: 'Never push to main, touch production databases, or send messages to customers.'
+		placeholder: 'Never push to main, touch production databases, or send messages to customers.',
+		goesIn: NEVER
 	},
 	{
 		id: 'facts',
 		question: 'Facts every agent should know (stack, where it runs, accounts, links)?',
-		placeholder: 'TypeScript and Postgres on Fly.io; tests run with pnpm test.'
+		placeholder: 'TypeScript and Postgres on Fly.io; tests run with pnpm test.',
+		goesIn: '`brain/facts.md`, one dated line per fact. Links also go under `## Links` on the project page, and commands that check the work under `## Checks` in `AGENTS.md`.'
 	},
 	{
 		id: 'other',
 		question: 'Anything else an agent would get wrong without being told?',
-		placeholder: 'Migrations live in db/migrations and must never be edited once merged.'
+		placeholder: 'Migrations live in db/migrations and must never be edited once merged.',
+		goesIn: '`## Rules` in `AGENTS.md`, at the end, if it says what to do or not do. Otherwise a dated line in `brain/facts.md`.'
 	}
 ];
 
@@ -87,22 +105,26 @@ export const FALLBACK_QUESTIONS: readonly InterviewQuestion[] = [
 	{
 		id: 'audience',
 		question: 'Who is this project for?',
-		placeholder: 'Solo developers, an internal ops team, paying customers…'
+		placeholder: 'Solo developers, an internal ops team, paying customers…',
+		goesIn: AUDIENCE
 	},
 	{
 		id: 'focus',
 		question: 'What’s the current focus for this project?',
-		placeholder: 'Getting the next release out, cutting build times, cleaning up auth…'
+		placeholder: 'Getting the next release out, cutting build times, cleaning up auth…',
+		goesIn: FOCUS
 	},
 	{
 		id: 'voice',
 		question: 'How do you write, and what words should agents avoid?',
-		placeholder: 'Plain, short sentences; no marketing buzzwords or em dashes.'
+		placeholder: 'Plain, short sentences; no marketing buzzwords or em dashes.',
+		goesIn: '`## How I write` and `## Words and phrases I never use` in `brain/voice.md`.'
 	},
 	{
 		id: 'never_do',
 		question: 'What must agents never do in this repo?',
-		placeholder: 'Never push to main, touch production, or commit secrets.'
+		placeholder: 'Never push to main, touch production, or commit secrets.',
+		goesIn: NEVER
 	}
 ];
 

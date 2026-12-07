@@ -2853,6 +2853,9 @@ async fn brief_duplicate_guard_and_list_endpoint() {
     assert_eq!(dup_running_body["error"], "this brief is already queued");
     assert_eq!(dup_running_body["run_id"], id1.to_string());
 
+    // Register the dev viewer in inbox_cleared before id1 finishes so id1 appears in /v1/inbox.
+    assert_eq!(api.dev(reqwest::Method::GET, "/v1/inbox").send().await.unwrap().status(), StatusCode::OK);
+
     // 3. Succeeded + PR reported: inbox uses brief.title, and 409 unless again: true.
     let (s, _) = api.finish("w1", id1, "succeeded", json!({"session_id": "s1"})).await;
     assert_eq!(s, StatusCode::OK);

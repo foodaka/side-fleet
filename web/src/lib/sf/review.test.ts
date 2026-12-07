@@ -10,6 +10,7 @@ import {
 	reviewState,
 	reviewerFor,
 	settingChoice,
+	stripVerdictBlock,
 	toApiReview,
 	verdictLabel,
 	verdictTone
@@ -188,5 +189,64 @@ describe('reviewState', () => {
 		assert.equal(asObject?.inReview, false);
 		assert.equal(asObject?.verdict, 'fix');
 		assert.equal(asObject?.summary, 'One test fails.');
+	});
+});
+
+describe('stripVerdictBlock', () => {
+	it('removes the trailing fenced json block and keeps preceding prose', () => {
+		const text = [
+			'Checked the diff and ran `pnpm check`.',
+			'',
+			'```json',
+			'{"verdict": "ship", "summary": "Looks good.", "reasons": []}',
+			'```'
+		].join('\n');
+		assert.equal(stripVerdictBlock(text), 'Checked the diff and ran `pnpm check`.');
+	});
+
+	it('returns empty string when the text is only the json block', () => {
+		const text = '```json\n{"verdict": "fix", "summary": "One bug."}\n```';
+		assert.equal(stripVerdictBlock(text), '');
+	});
+
+	it('keeps earlier code blocks and removes only the last fenced json block', () => {
+		const text = [
+			'Example payload:',
+			'',
+			'```json',
+			'{"example": true}',
+			'```',
+			'',
+			'And code:',
+			'',
+			'```ts',
+			'const x = 1;',
+			'```',
+			'',
+			'```JSON',
+			'{"verdict": "ship", "summary": "Ready."}',
+			'```'
+		].join('\n');
+		assert.equal(
+			stripVerdictBlock(text),
+			[
+				'Example payload:',
+				'',
+				'```json',
+				'{"example": true}',
+				'```',
+				'',
+				'And code:',
+				'',
+				'```ts',
+				'const x = 1;',
+				'```'
+			].join('\n')
+		);
+	});
+
+	it('leaves text untouched when there is no fenced json block', () => {
+		const text = 'Looks good.\n\n```ts\nconst ok = true;\n```';
+		assert.equal(stripVerdictBlock(text), text);
 	});
 });

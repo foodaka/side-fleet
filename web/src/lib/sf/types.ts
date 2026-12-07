@@ -59,6 +59,56 @@ export interface Run {
 	context?: string | null;
 	/** A task scheduled to start later: no machine picks it up before this time. */
 	start_at?: string | null;
+	/** On a review run: the work run it reviews. */
+	review_of?: string | null;
+	/** On a thread's root run: its cross-model review setting (null or 'off' = off). */
+	review?: ReviewSetting | null;
+	/** On a review run, once finished: the parsed verdict. */
+	verdict?: Verdict | null;
+}
+
+/** How a thread or project configures cross-model review: off, automatic pairing, or a specific reviewer. */
+export type ReviewSetting =
+	| 'off'
+	| 'auto'
+	| { agent: AgentId | null; model?: string; effort?: string | null };
+
+export type VerdictKind = 'ship' | 'fix' | 'start_over' | 'unknown';
+
+export interface VerdictCheck {
+	name: string;
+	ok: boolean;
+	note?: string;
+}
+
+/** What a review run concluded, stored in `runs.verdict` and sent as a `review_verdict` event. */
+export interface Verdict {
+	verdict: VerdictKind;
+	summary: string;
+	reasons?: string[];
+	checks?: VerdictCheck[];
+}
+
+export type ReviewStatus = 'running' | 'queued' | 'done' | 'failed' | 'skipped';
+
+/** Summary of a thread's review state in the task list (`RunSummary.review`). */
+export interface ReviewState {
+	setting?: ReviewSetting | null;
+	state?: ReviewStatus | null;
+	agent?: AgentId | null;
+	verdict?: Verdict | VerdictKind | null;
+	/** The work run this review belongs to, when reported by the control plane. */
+	review_of?: string | null;
+	/** True when newer work has run since this review. */
+	stale?: boolean;
+}
+
+/** Per-project cross-model review defaults (`GET /v1/project-settings`). */
+export interface ProjectSettings {
+	repo: string;
+	review?: ReviewSetting | null;
+	pairing?: Partial<Record<AgentId, AgentId>> | null;
+	updated_at?: string;
 }
 
 export interface PullRequest {
@@ -121,7 +171,7 @@ export interface PullRequestsPage {
 	prs: AuthoredPr[];
 }
 
-export interface RunSummary extends Run {
+export interface RunSummary extends Omit<Run, 'review'> {
 	follow_ups: number;
 	thread_status: RunStatus;
 	last_activity_at: string;
@@ -135,6 +185,10 @@ export interface RunSummary extends Run {
 	latest_worker_id: string | null;
 	/** Why a queued thread can't start now: its agent is suspended, or the machines that could run it are full. */
 	blocked?: SuspendedBlock | BusyBlock | null;
+	/** The latest non-review work run in the thread, when reported by the control plane. */
+	latest_work_id?: string | null;
+	/** Cross-model review state for the list; absent when off with no reviews or on older control planes. */
+	review?: ReviewState | null;
 }
 
 /** Every machine that could run a queued task has all its task slots taken. */
@@ -486,7 +540,7 @@ export interface Enrollment {
 }
 
 /** Why a task waits on you (crates/server/src/attention.rs). */
-export type InboxReason = 'finished' | 'failed' | 'usage_limit' | 'machine_lost' | 'approval_needed' | 'signed_out' | 'approval_expired';
+export type InboxReason = 'finished' | 'failed' | 'usage_limit' | 'machine_lost' | 'approval_needed' | 'signed_out' | 'approval_expired' | 'review_ship' | 'review_fix' | 'review_start_over';
 
 /** A task in the "waiting on you" inbox (`GET /v1/inbox`). */
 export interface InboxItem {

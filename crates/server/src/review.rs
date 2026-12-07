@@ -320,11 +320,9 @@ fn last_json_fence(text: &str) -> Option<String> {
     for line in text.lines() {
         let trimmed = line.trim();
         if !in_block {
-            if let Some(rest) = trimmed.strip_prefix("```") {
-                if rest.trim().eq_ignore_ascii_case("json") {
-                    in_block = true;
-                    buf.clear();
-                }
+            if trimmed.strip_prefix("```").is_some_and(|rest| rest.trim().eq_ignore_ascii_case("json")) {
+                in_block = true;
+                buf.clear();
             }
         } else if trimmed.starts_with("```") && trimmed.chars().all(|c| c == '`') {
             last = Some(buf.clone());

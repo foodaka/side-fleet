@@ -2,7 +2,7 @@
 
 Status: spec for phase 2 of [`sidefleet init`](sidefleet-init.md). Builds on the `briefs/` folder
 that `init` creates. Review by a second model is a separate feature
-([cross-model review](cross-model-review.md)) and is not part of this one.
+([cross-model review](https://github.com/foodaka/side-fleet/pull/151)) and is not part of this one.
 
 ## Why
 

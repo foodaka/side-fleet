@@ -448,7 +448,7 @@ These turn the folder into the loop: brief, run, review, score, learn. Each need
 add`, `list`, `queue` and `done`, the brief a task came from on the control plane, and a Briefs page.
 
 **Phase 3: a reviewer on a different model.** Its own feature, specified in
-[cross-model-review.md](cross-model-review.md) and built on `main`.
+[cross-model review (PR 151)](https://github.com/foodaka/side-fleet/pull/151) and built on `main`.
 
 **Phase 4: evals.** `sidefleet eval run <name>` runs each case through an agent on a machine,
 grades it against `grader.md` with a second model, and writes `evals/<name>/results/<date>.md`

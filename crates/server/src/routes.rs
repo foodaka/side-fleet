@@ -115,6 +115,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::machines::router())
         .merge(crate::prefs::router())
         .merge(crate::projects::router())
+        .merge(crate::briefs::router())
         .merge(crate::new_repos::router())
         .merge(crate::control::router())
         .merge(crate::signins::router())
@@ -276,7 +277,7 @@ async fn create_run(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
     Json(req): Json<CreateRunRequest>,
-) -> Result<(StatusCode, Json<CreateRunResponse>), ApiError> {
+) -> Result<Response, ApiError> {
     start_run(&state, &caller, req, None).await
 }
 
@@ -287,7 +288,7 @@ async fn create_room_task(
     Extension(caller): Extension<Caller>,
     Path(id): Path<Uuid>,
     Json(mut req): Json<serde_json::Value>,
-) -> Result<(StatusCode, Json<CreateRunResponse>), ApiError> {
+) -> Result<Response, ApiError> {
     let room = crate::rooms::get(&state.pool, caller.org_id(), id).await?.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "room not found".into()))?;
     if room.archived_at.is_some() {
         return Err(ApiError(StatusCode::CONFLICT, "this room is archived; bring it back to start tasks in it".into()));
@@ -305,7 +306,7 @@ async fn start_run(
     caller: &Caller,
     req: CreateRunRequest,
     room: Option<crate::rooms::Room>,
-) -> Result<(StatusCode, Json<CreateRunResponse>), ApiError> {
+) -> Result<Response, ApiError> {
     let task = req.task.trim();
     if task.is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "task must not be empty".into()));
@@ -340,6 +341,22 @@ async fn start_run(
     if room.is_some() && isolation != "worktree" {
         return Err(ApiError(StatusCode::BAD_REQUEST, "a room's tasks work in their own worktree, so they can be merged into the room branch".into()));
     }
+    let run_brief = match &req.brief {
+        Some(_) if room.is_some() => {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "brief is not allowed on a room task".into()));
+        }
+        Some(b) => Some(crate::briefs::validate(b).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?),
+        None => None,
+    };
+    let conflict = match run_brief.as_ref().and_then(|b| b["path"].as_str()) {
+        Some(path) => crate::briefs::find_conflict(&state.pool, caller.org_id(), repo, path, req.again).await?,
+        None => None,
+    };
+    if let Some((existing_id, msg)) = conflict {
+        let mut res = (StatusCode::CONFLICT, Json(json!({ "error": msg, "run_id": existing_id }))).into_response();
+        res.extensions_mut().insert(crate::request_log::ErrorMessage(msg.to_string()));
+        return Ok(res);
+    }
     let (brief, from_branch) = match &room {
         Some(r) => (Some(crate::rooms::brief_for(&state.pool, r, None, true).await?), r.integrated_at.map(|_| r.branch.clone())),
         None => (None, None),
@@ -361,13 +378,14 @@ async fn start_run(
         context: brief.as_deref(),
         resume_from_branch: from_branch.as_deref(),
         start_at,
+        brief: run_brief,
     };
     check_run_limit(state, caller).await?;
     let (run, ev) = db::create_run(&state.pool, caller.org_id(), new).await?;
     tag_run(state, caller, run.id).await?;
     state.events.publish(ev);
     tracing::info!(run_id = %run.id, agent = %run.agent, model = %run.model, repo = %run.repo, start_at = ?run.start_at, "run queued");
-    Ok((StatusCode::ACCEPTED, Json(CreateRunResponse { id: run.id, status: run.status })))
+    Ok((StatusCode::ACCEPTED, Json(CreateRunResponse { id: run.id, status: run.status })).into_response())
 }
 
 /// A start time for a new task: in the future and at most `MAX_START_DELAY_DAYS`

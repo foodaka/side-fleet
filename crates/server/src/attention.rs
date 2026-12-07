@@ -27,6 +27,12 @@ pub enum Reason {
     SignedOut,
     /// Nobody answered a held tool call in time: it was denied and the agent went on without it.
     ApprovalExpired,
+    /// A cross-model review finished: ready to ship.
+    ReviewShip,
+    /// A cross-model review finished: needs fixes.
+    ReviewFix,
+    /// A cross-model review finished: start over.
+    ReviewStartOver,
 }
 
 impl Reason {
@@ -40,6 +46,9 @@ impl Reason {
             Reason::ApprovalNeeded => "Needs your approval",
             Reason::SignedOut => "Waiting: its agent is signed out",
             Reason::ApprovalExpired => "Approval expired: it went on without it",
+            Reason::ReviewShip => "Reviewed: ready to ship",
+            Reason::ReviewFix => "Reviewed: needs fixes",
+            Reason::ReviewStartOver => "Reviewed: start over",
         }
     }
 }
@@ -64,6 +73,10 @@ pub struct ThreadFacts {
     pub expired: Option<(DateTime<Utc>, String)>,
     /// Queued because the agent's sign-in expired: the agent and the machine's name.
     pub signed_out: Option<(sidefleet_core::Agent, String)>,
+    /// True when the latest run is a cross-model review (`review_of IS NOT NULL`).
+    pub is_review: bool,
+    /// For a finished review run: its parsed verdict string (`ship`, `fix`, `start_over`, `unknown`).
+    pub review_verdict: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -104,11 +117,20 @@ pub fn compute(f: &ThreadFacts) -> Option<Attention> {
             )
         }
         RunStatus::Queued => None,
+        // A stopped or failed review still leaves the work run succeeded.
+        RunStatus::Stopped if f.is_review => at(Reason::Finished, None),
         // The developer stopped it themselves.
         RunStatus::Stopped => None,
         // Putting files back is quick and asked for; finishing it needs no reply.
         RunStatus::Succeeded if f.kind == "restore" => None,
+        RunStatus::Succeeded if f.is_review => match f.review_verdict.as_deref() {
+            Some("ship") => at(Reason::ReviewShip, None),
+            Some("fix") => at(Reason::ReviewFix, None),
+            Some("start_over") => at(Reason::ReviewStartOver, None),
+            _ => at(Reason::Finished, None),
+        },
         RunStatus::Succeeded => at(Reason::Finished, None),
+        RunStatus::Failed if f.is_review => at(Reason::Finished, None),
         RunStatus::Failed if f.usage_limit_until.is_some() => at(Reason::UsageLimit, limit),
         RunStatus::Failed if f.status_reason.as_deref().is_some_and(|r| LOST_REASONS.contains(&r)) => at(Reason::MachineLost, None),
         RunStatus::Failed => at(Reason::Failed, None),
@@ -137,6 +159,8 @@ mod tests {
             approval: None,
             expired: None,
             signed_out: None,
+            is_review: false,
+            review_verdict: None,
         }
     }
 
@@ -252,9 +276,53 @@ mod tests {
 
     #[test]
     fn reasons_serialise_as_snake_case() {
-        let all = [Reason::Finished, Reason::Failed, Reason::UsageLimit, Reason::MachineLost, Reason::ApprovalNeeded];
+        let all = [
+            Reason::Finished,
+            Reason::Failed,
+            Reason::UsageLimit,
+            Reason::MachineLost,
+            Reason::ApprovalNeeded,
+            Reason::ReviewShip,
+            Reason::ReviewFix,
+            Reason::ReviewStartOver,
+        ];
         let names: Vec<String> = all.iter().map(|r| serde_json::to_value(r).unwrap().as_str().unwrap().to_string()).collect();
-        assert_eq!(names, ["finished", "failed", "usage_limit", "machine_lost", "approval_needed"]);
+        assert_eq!(
+            names,
+            ["finished", "failed", "usage_limit", "machine_lost", "approval_needed", "review_ship", "review_fix", "review_start_over"]
+        );
+    }
+
+    #[test]
+    fn review_verdicts_map_to_review_reasons_and_fallback_to_finished() {
+        let mut f = facts(RunStatus::Queued);
+        f.is_review = true;
+        assert_eq!(reason(&f), None);
+        f.status = RunStatus::Running;
+        assert_eq!(reason(&f), None);
+
+        f.status = RunStatus::Succeeded;
+        f.review_verdict = Some("ship".into());
+        assert_eq!(reason(&f), Some(Reason::ReviewShip));
+        assert_eq!(Reason::ReviewShip.label(), "Reviewed: ready to ship");
+
+        f.review_verdict = Some("fix".into());
+        assert_eq!(reason(&f), Some(Reason::ReviewFix));
+        assert_eq!(Reason::ReviewFix.label(), "Reviewed: needs fixes");
+
+        f.review_verdict = Some("start_over".into());
+        assert_eq!(reason(&f), Some(Reason::ReviewStartOver));
+        assert_eq!(Reason::ReviewStartOver.label(), "Reviewed: start over");
+
+        f.review_verdict = Some("unknown".into());
+        assert_eq!(reason(&f), Some(Reason::Finished));
+        f.review_verdict = None;
+        assert_eq!(reason(&f), Some(Reason::Finished));
+
+        f.status = RunStatus::Failed;
+        assert_eq!(reason(&f), Some(Reason::Finished));
+        f.status = RunStatus::Stopped;
+        assert_eq!(reason(&f), Some(Reason::Finished));
     }
 
     #[test]

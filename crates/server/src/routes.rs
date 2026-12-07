@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use sidefleet_core::{
-    Agent, Approval, ApprovalRequest, ArchiveRequest, ClaimRequest, PinRequest, SnoozeRequest, DecideApprovalRequest, CreateRunRequest, CreateRunResponse, FinishRunRequest, FollowUpRequest, ForkRequest,
+    Agent, Approval, ApprovalRequest, ArchiveRequest, ClaimRequest, PinRequest, SetReviewRequest, SnoozeRequest, StartReviewRequest, DecideApprovalRequest, CreateRunRequest, CreateRunResponse, FinishRunRequest, FollowUpRequest, ForkRequest,
     HeartbeatRequest, HeartbeatResponse, FileUpload, ImageUpload, LiveTextRequest, WorktreeCleanupRequest, WorktreeCleanupResult, PostEventsRequest, RegisterWorkerRequest, Run, RunControl, RunEvent,
     RunStatus, RunSummary, ISOLATION_MODES, LIVE_TEXT, LIVE_TEXT_MAX_BYTES, MAX_ATTACHED_FILES, MAX_ATTACHED_IMAGES, MAX_START_DELAY_DAYS, PERMISSION_MODES,
 };
@@ -79,6 +79,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/runs/{id}/archive", post(archive_run))
         .route("/v1/runs/{id}/snooze", post(snooze_run))
         .route("/v1/runs/{id}/pin", post(pin_run))
+        .route("/v1/runs/{id}/review", axum::routing::put(set_run_review).post(start_run_review))
         .route("/v1/runs/{id}/approvals", get(list_approvals))
         .route("/v1/runs/{id}/approvals/{approval}/approve", post(approve_tool))
         .route("/v1/runs/{id}/approvals/{approval}/deny", post(deny_tool))
@@ -340,6 +341,12 @@ async fn start_run(
     if room.is_some() && isolation != "worktree" {
         return Err(ApiError(StatusCode::BAD_REQUEST, "a room's tasks work in their own worktree, so they can be merged into the room branch".into()));
     }
+    let review = match req.review.as_ref() {
+        Some(v) => crate::review::parse_setting(v)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?
+            .to_stored(),
+        None => crate::review::project_setting(&state.pool, caller.org_id(), repo).await?.0,
+    };
     let (brief, from_branch) = match &room {
         Some(r) => (Some(crate::rooms::brief_for(&state.pool, r, None, true).await?), r.integrated_at.map(|_| r.branch.clone())),
         None => (None, None),
@@ -361,6 +368,7 @@ async fn start_run(
         context: brief.as_deref(),
         resume_from_branch: from_branch.as_deref(),
         start_at,
+        review,
     };
     check_run_limit(state, caller).await?;
     let (run, ev) = db::create_run(&state.pool, caller.org_id(), new).await?;
@@ -583,6 +591,7 @@ async fn follow_up(
         &req.files,
         caller.user_id(),
         update.as_deref(),
+        None,
     )
     .await?
     {
@@ -1198,6 +1207,167 @@ async fn snooze_run(
     tracing::info!(run_id = %root.id, until = ?req.until, "thread snooze set");
     state.inbox.signal(caller.org_id()); // snoozed tasks leave the inbox until they wake
     Ok(Json(root))
+}
+
+/// Change a thread's automatic review setting. Any run of the thread may be named.
+/// Returns the thread's root run.
+async fn set_run_review(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<SetReviewRequest>,
+) -> Result<Json<Run>, ApiError> {
+    own_thread(&state, &caller, id).await?;
+    let setting = crate::review::parse_setting(&req.review).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    let root = db::set_review(&state.pool, caller.org_id(), id, setting.to_stored()).await?.ok_or_else(not_found)?;
+    tracing::info!(run_id = %root.id, review = ?root.review, "thread review setting set");
+    Ok(Json(root))
+}
+
+/// Start a cross-model review now on a finished thread whose latest work run succeeded.
+/// Works regardless of the thread's review setting and does not change it.
+async fn start_run_review(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<Uuid>,
+    body: axum::body::Bytes,
+) -> Result<(StatusCode, Json<CreateRunResponse>), ApiError> {
+    let req: StartReviewRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        StartReviewRequest::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("invalid body: {e}")))?
+    };
+    let root = own_thread(&state, &caller, id).await?;
+    let org = caller.org_id();
+    let thread = db::thread_runs(&state.pool, org, root.id).await?;
+    let Some(latest) = thread.last() else {
+        return Err(not_found());
+    };
+    if !latest.status.is_terminal() {
+        return Err(ApiError(StatusCode::CONFLICT, "the thread is still running; wait for it to finish or stop it".into()));
+    }
+    let Some(work_run) = thread.iter().rev().find(|r| r.kind == "agent" && r.review_of.is_none()) else {
+        return Err(ApiError(StatusCode::CONFLICT, "this thread has no work run to review".into()));
+    };
+    if work_run.status != RunStatus::Succeeded {
+        return Err(ApiError(StatusCode::CONFLICT, "the latest work run didn't succeed, so there is nothing to review".into()));
+    }
+    let review_count = thread.iter().filter(|r| r.review_of.is_some()).count();
+    if review_count >= crate::review::MAX_REVIEWS {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("this thread has already been reviewed {} times", crate::review::MAX_REVIEWS),
+        ));
+    }
+    let Some(worker_id) = work_run.worker_id.as_deref().or_else(|| thread.iter().rev().find_map(|r| r.worker_id.as_deref())) else {
+        return Err(ApiError(StatusCode::CONFLICT, "no machine has run this task yet".into()));
+    };
+    let (machine_name, caps) = crate::review::worker_info(&state.pool, org, worker_id)
+        .await?
+        .unwrap_or_else(|| (worker_id.to_string(), sidefleet_core::Capabilities::default()));
+    let available = crate::review::available_agents(&caps);
+
+    let picked = match req.agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw_agent) => {
+            let agent = parse_agent(Some(raw_agent))?;
+            if agent == work_run.agent {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("{} did the work; pick a different agent to review it", agent.display_name()),
+                ));
+            }
+            let model = match req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(m) => {
+                    agent.check_model(m).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+                    m.to_string()
+                }
+                None => db::default_model(agent).to_string(),
+            };
+            let effort = check_effort(agent, req.effort.as_deref())?.map(str::to_string);
+            if !available.contains(&agent) {
+                if caps.is_signed_out(agent) {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        format!("{} is signed out on {worker_id}; sign it in or pick another agent", agent.display_name()),
+                    ));
+                }
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("{worker_id} doesn't have {}; the thread's files are there, so pick an agent installed on it", agent.as_str()),
+                ));
+            }
+            crate::review::PickedReviewer {
+                agent,
+                model,
+                effort,
+                wanted: agent,
+                fell_back: false,
+            }
+        }
+        None => {
+            let (_, pairing) = crate::review::project_setting(&state.pool, org, &root.repo).await?;
+            let mut p = match crate::review::pick_reviewer(work_run.agent, &crate::review::ReviewSetting::Auto, pairing.as_ref(), &available) {
+                crate::review::PickOutcome::Picked(p) => p,
+                crate::review::PickOutcome::NoOtherAgent { .. } => {
+                    return Err(ApiError(StatusCode::BAD_REQUEST, format!("{machine_name} has no other agent to review with")));
+                }
+            };
+            if let Some(m) = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                p.agent.check_model(m).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+                p.model = m.to_string();
+            }
+            if let Some(e) = check_effort(p.agent, req.effort.as_deref())? {
+                p.effort = Some(e.to_string());
+            }
+            p
+        }
+    };
+
+    let effective_mode = crate::review::effective_permission_mode(latest.permission_mode.as_deref(), picked.agent);
+    check_full_access(&caller, effective_mode)?;
+    check_run_limit(&state, &caller).await?;
+
+    let base_ref = match root.room_id {
+        Some(room_id) => crate::rooms::get(&state.pool, org, room_id).await?.map(|r| r.branch),
+        None => None,
+    };
+    let reviewer_agent = picked.agent;
+    match crate::review::start_review(
+        &state.pool,
+        org,
+        crate::review::StartReview {
+            work_run: work_run.clone(),
+            reviewer: picked,
+            permission_mode: latest.permission_mode.clone(),
+            created_by: caller.user_id(),
+            machine_name,
+            base_ref,
+        },
+    )
+    .await?
+    {
+        crate::review::StartOutcome::Started(run, evs) => {
+            tag_run(&state, &caller, run.id).await?;
+            for ev in evs {
+                state.events.publish(ev);
+            }
+            tracing::info!(run_id = %run.id, review_of = %work_run.id, agent = %reviewer_agent, "manual review queued");
+            Ok((StatusCode::ACCEPTED, Json(CreateRunResponse { id: run.id, status: run.status })))
+        }
+        crate::review::StartOutcome::Rejected(FollowUpOutcome::NotFound) => Err(not_found()),
+        crate::review::StartOutcome::Rejected(FollowUpOutcome::QueueFull) => {
+            Err(ApiError(StatusCode::CONFLICT, format!("{} messages are already waiting; wait for them or stop some", db::MAX_QUEUED_MESSAGES)))
+        }
+        crate::review::StartOutcome::Rejected(FollowUpOutcome::NoSession(_)) => {
+            Err(ApiError(StatusCode::CONFLICT, "this thread has no agent session to resume; start a new task instead".into()))
+        }
+        crate::review::StartOutcome::Rejected(FollowUpOutcome::BadModel(e)) => Err(ApiError(StatusCode::BAD_REQUEST, e)),
+        crate::review::StartOutcome::Rejected(FollowUpOutcome::AgentMissing(w)) => Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("{w} doesn't have {}; the thread's files are there, so pick an agent installed on it", reviewer_agent.as_str()),
+        )),
+        crate::review::StartOutcome::Rejected(FollowUpOutcome::Created(..)) => unreachable!(),
+    }
 }
 
 // ---- tool approvals ("Ask me") ----
@@ -1947,14 +2117,22 @@ async fn finish_run(
     let org = run_org(&state, &auth, id).await?;
     match db::finish_run(&state.pool, org, id, &q.worker_id, req.status, req.result, req.usage_limit.as_ref(), req.signed_out.as_deref()).await? {
         FinishOutcome::Finished(run, evs) => {
+            // Queue any automatic review before publishing the work run's events so the
+            // inbox never sees the thread as "Finished, waiting for your reply" in between.
+            let after = crate::review::after_finish(&state, org, &run).await;
             for ev in evs {
+                state.events.publish(ev);
+            }
+            if let Some(ev) = after.skip_event {
                 state.events.publish(ev);
             }
             if req.usage_limit.is_some() {
                 tracing::warn!(run_id = %id, worker = %q.worker_id, agent = %run.agent, "usage limit hit; no other machine can take the run now");
             }
             tracing::info!(run_id = %id, status = run.status.as_str(), "run finished");
-            crate::chat_updates::run_finished(&state, org, &run);
+            if !after.queued_review {
+                crate::chat_updates::run_finished(&state, org, &run);
+            }
             run_ended(&state, org, &q.worker_id, &run).await;
             Ok(Json(run))
         }

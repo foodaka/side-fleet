@@ -1,0 +1,873 @@
+//! Cross-model review: when a work run finishes, a different coding agent reviews
+//! the diff on the same machine and worktree, runs the repo's checks, and returns a
+//! structured verdict (`ship`, `fix`, or `start_over`) before the person is notified.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sidefleet_core::{Agent, Capabilities, Run, RunEvent, RunStatus, AGENTS, ASK_MODE};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::db::{self, FollowUpOutcome};
+use crate::AppState;
+
+/// Automatic reviews allowed per thread before stopping.
+pub const MAX_AUTO_REVIEWS: usize = 3;
+/// Total reviews (automatic plus "Review now") allowed per thread.
+pub const MAX_REVIEWS: usize = 6;
+
+const FALLBACK_ORDER: [Agent; 4] = [Agent::Codex, Agent::Claude, Agent::Antigravity, Agent::Opencode];
+const MAX_REASONS: usize = 20;
+const MAX_REASON_CHARS: usize = 500;
+const MAX_SUMMARY_CHARS: usize = 1000;
+const UNKNOWN_SUMMARY_CHARS: usize = 300;
+const MAX_CHECKS: usize = 50;
+const MAX_CHECK_NAME_CHARS: usize = 200;
+const MAX_CHECK_NOTE_CHARS: usize = 500;
+
+/// Parsed cross-model review setting for a thread or project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewSetting {
+    Off,
+    Auto,
+    Agent {
+        agent: Agent,
+        /// Empty means the agent's default model.
+        model: String,
+        effort: Option<String>,
+    },
+}
+
+impl ReviewSetting {
+    /// Stored JSONB shape (`null` for off, `{"agent": null}` for auto,
+    /// or `{"agent": ..., "model": ..., "effort": ...}`).
+    pub fn to_stored(&self) -> Option<Value> {
+        match self {
+            ReviewSetting::Off => None,
+            ReviewSetting::Auto => Some(json!({ "agent": null })),
+            ReviewSetting::Agent { agent, model, effort } => Some(json!({
+                "agent": agent.as_str(),
+                "model": model,
+                "effort": effort,
+            })),
+        }
+    }
+
+    /// Reconstruct from a stored `runs.review` or `project_settings.review` value.
+    pub fn from_stored(v: Option<&Value>) -> Self {
+        match v {
+            None => ReviewSetting::Off,
+            Some(v) => parse_setting(v).unwrap_or(ReviewSetting::Off),
+        }
+    }
+}
+
+/// Parse and validate a review setting from the API or database:
+/// `"off"`, `"auto"`, `null`, `{"agent": null}`, or `{"agent": "codex", "model": "", "effort": null}`.
+pub fn parse_setting(v: &Value) -> Result<ReviewSetting, String> {
+    match v {
+        Value::Null => Ok(ReviewSetting::Off),
+        Value::String(s) => match s.trim() {
+            "off" => Ok(ReviewSetting::Off),
+            "auto" => Ok(ReviewSetting::Auto),
+            _ => Err("review must be \"off\", \"auto\", or {agent, model?, effort?}".into()),
+        },
+        Value::Object(map) => {
+            let Some(raw_agent) = map.get("agent") else {
+                return Err("review object must include agent (or use \"off\" / \"auto\")".into());
+            };
+            if raw_agent.is_null() {
+                return Ok(ReviewSetting::Auto);
+            }
+            let Some(agent_str) = raw_agent.as_str() else {
+                return Err("review agent must be a string or null".into());
+            };
+            let agent = Agent::parse(agent_str.trim()).ok_or_else(|| {
+                let all: Vec<&str> = AGENTS.iter().map(Agent::as_str).collect();
+                format!("agent must be one of {}", all.join(", "))
+            })?;
+            let model = match map.get("model") {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(m)) => {
+                    let m = m.trim();
+                    if !m.is_empty() {
+                        agent.check_model(m)?;
+                    }
+                    m.to_string()
+                }
+                Some(_) => return Err("review model must be a string".into()),
+            };
+            let effort = match map.get("effort") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(e)) => {
+                    let e = e.trim();
+                    if e.is_empty() {
+                        None
+                    } else {
+                        agent.check_effort(e)?;
+                        Some(e.to_string())
+                    }
+                }
+                Some(_) => return Err("review effort must be a string or null".into()),
+            };
+            Ok(ReviewSetting::Agent { agent, model, effort })
+        }
+        _ => Err("review must be \"off\", \"auto\", or {agent, model?, effort?}".into()),
+    }
+}
+
+/// Validate a project's work-agent -> reviewer-agent pairing overrides.
+/// Keys and values must be valid agent names and no agent may map to itself.
+pub fn parse_pairing(raw: Option<&BTreeMap<String, String>>) -> Result<Option<BTreeMap<String, String>>, String> {
+    let Some(map) = raw else { return Ok(None) };
+    if map.is_empty() {
+        return Ok(None);
+    }
+    let all: Vec<&str> = AGENTS.iter().map(Agent::as_str).collect();
+    let bad = || format!("pairing keys and values must be one of {}", all.join(", "));
+    let mut clean = BTreeMap::new();
+    for (k, v) in map {
+        let work = Agent::parse(k.trim()).ok_or_else(bad)?;
+        let reviewer = Agent::parse(v.trim()).ok_or_else(bad)?;
+        if work == reviewer {
+            return Err(format!("{} can't review its own work", work.display_name()));
+        }
+        clean.insert(work.as_str().to_string(), reviewer.as_str().to_string());
+    }
+    Ok(Some(clean))
+}
+
+/// Default reviewer for each work agent.
+pub fn default_pairing(work_agent: Agent) -> Agent {
+    match work_agent {
+        Agent::Claude | Agent::Antigravity => Agent::Codex,
+        Agent::Codex | Agent::Opencode => Agent::Claude,
+    }
+}
+
+/// Agents a machine can run right now: installed (or legacy Claude-only) and not signed out.
+pub fn available_agents(caps: &Capabilities) -> Vec<Agent> {
+    let mut runnable = caps.agents.runnable();
+    if runnable.is_empty() {
+        runnable.push(Agent::Claude);
+    }
+    runnable.into_iter().filter(|a| !caps.is_signed_out(*a)).collect()
+}
+
+/// Reviewer chosen for a work run, after pairing and fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedReviewer {
+    pub agent: Agent,
+    pub model: String,
+    pub effort: Option<String>,
+    /// The reviewer originally desired before fallback.
+    pub wanted: Agent,
+    /// True when `wanted` was missing or signed out on the machine.
+    pub fell_back: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickOutcome {
+    Picked(PickedReviewer),
+    NoOtherAgent { wanted: Agent },
+}
+
+/// The auto-paired reviewer for `work_agent`, applying project overrides when valid
+/// and never returning `work_agent` itself.
+pub fn paired_reviewer(work_agent: Agent, pairing: Option<&BTreeMap<String, String>>) -> Agent {
+    pairing
+        .and_then(|p| p.get(work_agent.as_str()))
+        .and_then(|s| Agent::parse(s))
+        .filter(|&a| a != work_agent)
+        .unwrap_or_else(|| default_pairing(work_agent))
+}
+
+/// Pick the reviewer for a work run from the setting, project pairing, and the
+/// agents installed and signed in on the thread's machine.
+pub fn pick_reviewer(
+    work_agent: Agent,
+    setting: &ReviewSetting,
+    pairing: Option<&BTreeMap<String, String>>,
+    available: &[Agent],
+) -> PickOutcome {
+    let (wanted, setting_model, setting_effort) = match setting {
+        ReviewSetting::Agent { agent, model, effort } if *agent != work_agent => {
+            let m = (!model.is_empty()).then(|| model.clone());
+            (*agent, m, effort.clone())
+        }
+        // Auto, Off (when invoked manually without an explicit agent), or a setting naming the work agent.
+        _ => (paired_reviewer(work_agent, pairing), None, None),
+    };
+
+    if available.contains(&wanted) {
+        let model = setting_model.unwrap_or_else(|| db::default_model(wanted).to_string());
+        return PickOutcome::Picked(PickedReviewer {
+            agent: wanted,
+            model,
+            effort: setting_effort,
+            wanted,
+            fell_back: false,
+        });
+    }
+
+    for candidate in FALLBACK_ORDER {
+        if candidate != work_agent && candidate != wanted && available.contains(&candidate) {
+            return PickOutcome::Picked(PickedReviewer {
+                agent: candidate,
+                model: db::default_model(candidate).to_string(),
+                effort: None,
+                wanted,
+                fell_back: true,
+            });
+        }
+    }
+
+    PickOutcome::NoOtherAgent { wanted }
+}
+
+/// Effective permission mode for a review run: inherits the thread's latest mode,
+/// except `ask` becomes `plan` when the reviewer doesn't support `ask`.
+pub fn effective_permission_mode(latest_mode: Option<&str>, reviewer: Agent) -> Option<&str> {
+    if latest_mode == Some(ASK_MODE) && reviewer != Agent::Claude {
+        Some("plan")
+    } else {
+        latest_mode
+    }
+}
+
+/// Inputs for building the reviewer's prompt.
+#[derive(Debug, Clone)]
+pub struct ReviewContext {
+    pub work_agent: Agent,
+    /// Optional base branch or commit the thread started from.
+    pub base_ref: Option<String>,
+}
+
+/// Build the instructions sent to the reviewing agent.
+pub fn prompt(ctx: &ReviewContext) -> String {
+    let base = ctx
+        .base_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|b| format!("`git diff {b}`"))
+        .unwrap_or_else(|| "`git diff <base>` (the base commit the thread started from; if unsure, use `git merge-base HEAD origin/HEAD`)".into());
+
+    format!(
+        "You are reviewing work {} just did in this worktree. Do not edit or change any files, do not commit, and do not push. Only read files and run checks.\n\
+         \n\
+         1. Read the task's success criteria from the thread above (the first message and any later messages from the user). Quote the criteria you checked.\n\
+         2. Inspect the changes with `git status` and {base}, including any untracked files.\n\
+         3. Read `AGENTS.md`, `CLAUDE.md`, and `brain/taste.md` when they exist and check the change against them.\n\
+         4. Run the repo's checks: the ones listed in `AGENTS.md` or `CLAUDE.md` (such as a `## Checks` section), else the obvious checks for the stack (`cargo test`, `pnpm test`, and so on). Say which checks you ran and what they printed. If you couldn't run them, say so.\n\
+         5. End with exactly one fenced `json` block in this format:\n\
+         \n\
+         ```json\n\
+         {{\n\
+           \"verdict\": \"ship\" | \"fix\" | \"start_over\",\n\
+           \"summary\": \"one or two sentences\",\n\
+           \"reasons\": [\"short reason\", \"...\"],\n\
+           \"checks\": [{{\"name\": \"cargo test\", \"ok\": true, \"note\": \"212 passed\"}}]\n\
+         }}\n\
+         ```\n\
+         \n\
+         Use `ship` when the criteria are met and the checks pass. Use `fix` when it is close, with specific changes needed (one change per reason). Use `start_over` when the approach is wrong, explaining why and what to do instead.",
+        ctx.work_agent.display_name()
+    )
+}
+
+/// A check reported inside a review verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerdictCheck {
+    pub name: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Structured verdict parsed from a review run's final text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verdict {
+    /// `ship`, `fix`, `start_over`, or `unknown`.
+    pub verdict: String,
+    pub summary: String,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    #[serde(default)]
+    pub checks: Vec<VerdictCheck>,
+}
+
+fn cut_chars(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn unknown_verdict(text: &str) -> Verdict {
+    Verdict {
+        verdict: "unknown".into(),
+        summary: cut_chars(text.trim(), UNKNOWN_SUMMARY_CHARS),
+        reasons: Vec::new(),
+        checks: Vec::new(),
+    }
+}
+
+/// Extract the content of the last fenced `json` block in `text`.
+fn last_json_fence(text: &str) -> Option<String> {
+    let mut last: Option<String> = None;
+    let mut in_block = false;
+    let mut buf = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !in_block {
+            if trimmed.strip_prefix("```").is_some_and(|rest| rest.trim().eq_ignore_ascii_case("json")) {
+                in_block = true;
+                buf.clear();
+            }
+        } else if trimmed.starts_with("```") && trimmed.chars().all(|c| c == '`') {
+            last = Some(buf.clone());
+            in_block = false;
+            buf.clear();
+        } else {
+            if !buf.is_empty() {
+                buf.push('\n');
+            }
+            buf.push_str(line);
+        }
+    }
+    last
+}
+
+/// Parse the last fenced `json` block of a review run's final text into a [`Verdict`].
+/// Anything malformed or missing yields `{"verdict": "unknown", "summary": <first 300 chars>}`.
+pub fn parse_verdict(result_text: &str) -> Verdict {
+    let Some(block) = last_json_fence(result_text) else {
+        return unknown_verdict(result_text);
+    };
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&block) else {
+        return unknown_verdict(result_text);
+    };
+    let Some(verdict) = obj.get("verdict").and_then(Value::as_str) else {
+        return unknown_verdict(result_text);
+    };
+    if !matches!(verdict, "ship" | "fix" | "start_over") {
+        return unknown_verdict(result_text);
+    }
+    let Some(summary) = obj.get("summary").and_then(Value::as_str) else {
+        return unknown_verdict(result_text);
+    };
+    let Some(raw_reasons) = obj.get("reasons").and_then(Value::as_array) else {
+        return unknown_verdict(result_text);
+    };
+    let mut reasons = Vec::with_capacity(raw_reasons.len().min(MAX_REASONS));
+    for item in raw_reasons {
+        let Some(r) = item.as_str() else {
+            return unknown_verdict(result_text);
+        };
+        if reasons.len() < MAX_REASONS {
+            reasons.push(cut_chars(r, MAX_REASON_CHARS));
+        }
+    }
+    let checks = match obj.get("checks") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(arr)) => {
+            let mut out = Vec::with_capacity(arr.len().min(MAX_CHECKS));
+            for item in arr.iter().take(MAX_CHECKS) {
+                let Some(c) = item.as_object() else { continue };
+                let (Some(name), Some(ok)) = (c.get("name").and_then(Value::as_str), c.get("ok").and_then(Value::as_bool)) else {
+                    continue;
+                };
+                let note = c.get("note").and_then(Value::as_str).map(|n| cut_chars(n, MAX_CHECK_NOTE_CHARS)).unwrap_or_default();
+                out.push(VerdictCheck { name: cut_chars(name, MAX_CHECK_NAME_CHARS), ok, note });
+            }
+            out
+        }
+        Some(_) => return unknown_verdict(result_text),
+    };
+    Verdict {
+        verdict: verdict.to_string(),
+        summary: cut_chars(summary, MAX_SUMMARY_CHARS),
+        reasons,
+        checks,
+    }
+}
+
+// ---- database & orchestration ----
+
+/// A project's saved `(review, pairing)` settings for `repo`, if any.
+pub async fn project_setting(pool: &PgPool, org: Uuid, repo: &str) -> sqlx::Result<(Option<Value>, Option<BTreeMap<String, String>>)> {
+    let row = sqlx::query("SELECT review, pairing FROM project_settings WHERE org_id = $1 AND repo = $2")
+        .bind(org)
+        .bind(repo)
+        .fetch_optional(pool)
+        .await?;
+    let Some(r) = row else { return Ok((None, None)) };
+    let review: Option<Value> = r.get("review");
+    let pairing: Option<BTreeMap<String, String>> = r
+        .get::<Option<Value>, _>("pairing")
+        .and_then(|v| serde_json::from_value(v).ok());
+    Ok((review, pairing))
+}
+
+/// Fetch a machine's display name and capabilities in `org`.
+pub(crate) async fn worker_info(pool: &PgPool, org: Uuid, worker_id: &str) -> sqlx::Result<Option<(String, Capabilities)>> {
+    let row = sqlx::query("SELECT display_name, capabilities FROM workers WHERE id = $1 AND org_id = $2")
+        .bind(worker_id)
+        .bind(org)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|r| {
+        let caps: Capabilities = serde_json::from_value(r.get::<Value, _>("capabilities")).unwrap_or_default();
+        (r.get("display_name"), caps)
+    }))
+}
+
+/// Append a single event to an existing run inside a locked transaction.
+async fn record_event(pool: &PgPool, org: Uuid, run_id: Uuid, kind: &str, payload: &Value) -> sqlx::Result<Option<RunEvent>> {
+    let mut tx = pool.begin().await?;
+    if db::lock_run(&mut tx, Some(org), run_id).await?.is_none() {
+        return Ok(None);
+    }
+    let ev = db::append_event_locked(&mut tx, run_id, kind, payload).await?;
+    tx.commit().await?;
+    Ok(Some(ev))
+}
+
+/// Parameters for queueing a review run, shared by the automatic path and `POST /v1/runs/:id/review`.
+pub struct StartReview {
+    pub work_run: Run,
+    pub reviewer: PickedReviewer,
+    pub permission_mode: Option<String>,
+    pub created_by: Option<Uuid>,
+    pub machine_name: String,
+    pub base_ref: Option<String>,
+}
+
+/// Result of queueing a review run.
+pub enum StartOutcome {
+    /// The review run and the events to publish (its queued status, plus `review_started` if it fell back).
+    Started(Run, Vec<RunEvent>),
+    /// Could not create the follow-up (e.g. bad model, missing agent, queue full).
+    Rejected(FollowUpOutcome),
+}
+
+/// Queue a review run as a follow-up in `work_run`'s thread with `review_of` set.
+pub async fn start_review(pool: &PgPool, org: Uuid, req: StartReview) -> sqlx::Result<StartOutcome> {
+    let task = prompt(&ReviewContext {
+        work_agent: req.work_run.agent,
+        base_ref: req.base_ref,
+    });
+    let effort_arg = req.reviewer.effort.as_deref().unwrap_or("");
+    let mode = effective_permission_mode(req.permission_mode.as_deref(), req.reviewer.agent);
+    match db::create_follow_up(
+        pool,
+        org,
+        req.work_run.id,
+        &task,
+        Some(req.reviewer.agent),
+        Some(&req.reviewer.model),
+        Some(effort_arg),
+        mode,
+        &[],
+        &[],
+        req.created_by,
+        None,
+        Some(req.work_run.id),
+    )
+    .await?
+    {
+        FollowUpOutcome::Created(run, status_ev) => {
+            let mut evs = vec![status_ev];
+            if req.reviewer.fell_back {
+                let payload = json!({
+                    "agent": req.reviewer.agent.as_str(),
+                    "wanted": req.reviewer.wanted.as_str(),
+                    "fell_back": true,
+                    "machine": req.machine_name,
+                });
+                if let Some(ev) = record_event(pool, org, run.id, "review_started", &payload).await? {
+                    evs.push(ev);
+                }
+            }
+            Ok(StartOutcome::Started(run, evs))
+        }
+        other => Ok(StartOutcome::Rejected(other)),
+    }
+}
+
+/// Outcome of `after_finish` for a work run.
+pub struct AfterFinish {
+    /// True when a review run was queued (so the work run shouldn't trigger a chat update).
+    pub queued_review: bool,
+    /// Optional `review_skipped` event to publish after the work run's finish events.
+    pub skip_event: Option<RunEvent>,
+}
+
+/// Called in `routes::finish_run` right after `db::finish_run` returns `Finished`,
+/// before the work run's events are published. Queues an automatic review run when
+/// all conditions hold, or records `review_skipped` when a review should start but can't.
+/// Errors are logged and never fail the worker's finish call.
+pub async fn after_finish(state: &AppState, org: Uuid, run: &Run) -> AfterFinish {
+    match after_finish_inner(state, org, run).await {
+        Ok(res) => res,
+        Err(e) => {
+            tracing::warn!(run_id = %run.id, error = %e, "automatic review failed after finish");
+            AfterFinish { queued_review: false, skip_event: None }
+        }
+    }
+}
+
+async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Result<AfterFinish> {
+    if run.status != RunStatus::Succeeded || run.kind != "agent" || run.review_of.is_some() {
+        return Ok(AfterFinish { queued_review: false, skip_event: None });
+    }
+    let root_id = run.parent_id.unwrap_or(run.id);
+    let thread = db::thread_runs(&state.pool, org, root_id).await?;
+    let Some(root) = thread.first() else {
+        return Ok(AfterFinish { queued_review: false, skip_event: None });
+    };
+    let setting = ReviewSetting::from_stored(root.review.as_ref());
+    if matches!(setting, ReviewSetting::Off) {
+        return Ok(AfterFinish { queued_review: false, skip_event: None });
+    }
+    // Someone already queued or started a newer run in the thread: don't get in the way.
+    if thread.iter().any(|r| r.id != run.id && !r.status.is_terminal()) {
+        return Ok(AfterFinish { queued_review: false, skip_event: None });
+    }
+
+    let (_, pairing) = project_setting(&state.pool, org, &root.repo).await?;
+    let worker_id = run
+        .worker_id
+        .as_deref()
+        .or_else(|| thread.iter().rev().find_map(|r| r.worker_id.as_deref()));
+    let (machine_name, caps) = match worker_id {
+        Some(w) => worker_info(&state.pool, org, w).await?.unwrap_or_else(|| (w.to_string(), Capabilities::default())),
+        None => return Ok(AfterFinish { queued_review: false, skip_event: None }),
+    };
+
+    let review_count = thread.iter().filter(|r| r.review_of.is_some()).count();
+    if review_count >= MAX_AUTO_REVIEWS {
+        let wanted = match &setting {
+            ReviewSetting::Agent { agent, .. } if *agent != run.agent => *agent,
+            _ => paired_reviewer(run.agent, pairing.as_ref()),
+        };
+        let payload = json!({
+            "reason": "cap",
+            "wanted": wanted.as_str(),
+            "machine": machine_name,
+            "message": format!("Reviewed {MAX_AUTO_REVIEWS} times already"),
+        });
+        let skip_event = record_event(&state.pool, org, run.id, "review_skipped", &payload).await?;
+        tracing::info!(run_id = %run.id, reviews = review_count, "automatic review skipped: cap reached");
+        return Ok(AfterFinish { queued_review: false, skip_event });
+    }
+
+    let available = available_agents(&caps);
+    let picked = match pick_reviewer(run.agent, &setting, pairing.as_ref(), &available) {
+        PickOutcome::Picked(p) => p,
+        PickOutcome::NoOtherAgent { wanted } => {
+            let payload = json!({
+                "reason": "no_other_agent",
+                "wanted": wanted.as_str(),
+                "machine": machine_name,
+                "message": format!("{machine_name} has no other agent to review with"),
+            });
+            let skip_event = record_event(&state.pool, org, run.id, "review_skipped", &payload).await?;
+            tracing::info!(run_id = %run.id, machine = %machine_name, "automatic review skipped: no other agent");
+            return Ok(AfterFinish { queued_review: false, skip_event });
+        }
+    };
+
+    let latest_mode = thread.last().and_then(|r| r.permission_mode.clone());
+    let base_ref = match root.room_id {
+        Some(room_id) => crate::rooms::get(&state.pool, org, room_id).await?.map(|r| r.branch),
+        None => None,
+    };
+    match start_review(
+        &state.pool,
+        org,
+        StartReview {
+            work_run: run.clone(),
+            reviewer: picked.clone(),
+            permission_mode: latest_mode,
+            created_by: run.created_by,
+            machine_name,
+            base_ref,
+        },
+    )
+    .await?
+    {
+        StartOutcome::Started(review_run, evs) => {
+            for ev in evs {
+                state.events.publish(ev);
+            }
+            tracing::info!(
+                review_run = %review_run.id,
+                work_run = %run.id,
+                agent = %picked.agent,
+                fell_back = picked.fell_back,
+                "automatic review queued"
+            );
+            Ok(AfterFinish { queued_review: true, skip_event: None })
+        }
+        StartOutcome::Rejected(_) => {
+            tracing::warn!(run_id = %run.id, agent = %picked.agent, "automatic review could not be queued");
+            Ok(AfterFinish { queued_review: false, skip_event: None })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_pairing_covers_every_agent() {
+        assert_eq!(default_pairing(Agent::Claude), Agent::Codex);
+        assert_eq!(default_pairing(Agent::Antigravity), Agent::Codex);
+        assert_eq!(default_pairing(Agent::Codex), Agent::Claude);
+        assert_eq!(default_pairing(Agent::Opencode), Agent::Claude);
+    }
+
+    #[test]
+    fn pick_reviewer_uses_default_and_project_overrides() {
+        let all = [Agent::Claude, Agent::Codex, Agent::Antigravity, Agent::Opencode];
+        let p = pick_reviewer(Agent::Claude, &ReviewSetting::Auto, None, &all);
+        assert_eq!(
+            p,
+            PickOutcome::Picked(PickedReviewer {
+                agent: Agent::Codex,
+                model: String::new(),
+                effort: None,
+                wanted: Agent::Codex,
+                fell_back: false,
+            })
+        );
+
+        let mut custom = BTreeMap::new();
+        custom.insert("claude".into(), "antigravity".into());
+        let p = pick_reviewer(Agent::Claude, &ReviewSetting::Auto, Some(&custom), &all);
+        assert_eq!(
+            p,
+            PickOutcome::Picked(PickedReviewer {
+                agent: Agent::Antigravity,
+                model: String::new(),
+                effort: None,
+                wanted: Agent::Antigravity,
+                fell_back: false,
+            })
+        );
+
+        // Explicit setting naming another agent keeps model and effort.
+        let explicit = ReviewSetting::Agent {
+            agent: Agent::Claude,
+            model: "opus".into(),
+            effort: Some("high".into()),
+        };
+        let p = pick_reviewer(Agent::Codex, &explicit, None, &all);
+        assert_eq!(
+            p,
+            PickOutcome::Picked(PickedReviewer {
+                agent: Agent::Claude,
+                model: "opus".into(),
+                effort: Some("high".into()),
+                wanted: Agent::Claude,
+                fell_back: false,
+            })
+        );
+    }
+
+    #[test]
+    fn setting_or_pairing_naming_work_agent_falls_back_to_auto() {
+        let all = [Agent::Claude, Agent::Codex, Agent::Antigravity, Agent::Opencode];
+        let same = ReviewSetting::Agent {
+            agent: Agent::Claude,
+            model: "opus".into(),
+            effort: Some("max".into()),
+        };
+        let p = pick_reviewer(Agent::Claude, &same, None, &all);
+        assert_eq!(
+            p,
+            PickOutcome::Picked(PickedReviewer {
+                agent: Agent::Codex,
+                model: String::new(),
+                effort: None,
+                wanted: Agent::Codex,
+                fell_back: false,
+            })
+        );
+
+        // A corrupt pairing mapping claude -> claude also falls back to default pairing.
+        let mut self_map = BTreeMap::new();
+        self_map.insert("claude".into(), "claude".into());
+        assert_eq!(paired_reviewer(Agent::Claude, Some(&self_map)), Agent::Codex);
+    }
+
+    #[test]
+    fn fallback_order_skips_work_agent_and_unavailable_agents() {
+        // Claude work run wants Codex; Codex is missing, so Antigravity is picked before Opencode.
+        let avail = [Agent::Claude, Agent::Opencode, Agent::Antigravity];
+        let p = pick_reviewer(Agent::Claude, &ReviewSetting::Auto, None, &avail);
+        assert_eq!(
+            p,
+            PickOutcome::Picked(PickedReviewer {
+                agent: Agent::Antigravity,
+                model: String::new(),
+                effort: None,
+                wanted: Agent::Codex,
+                fell_back: true,
+            })
+        );
+
+        // Only Opencode left besides Claude.
+        let p = pick_reviewer(Agent::Claude, &ReviewSetting::Auto, None, &[Agent::Claude, Agent::Opencode]);
+        assert_eq!(
+            p,
+            PickOutcome::Picked(PickedReviewer {
+                agent: Agent::Opencode,
+                model: String::new(),
+                effort: None,
+                wanted: Agent::Codex,
+                fell_back: true,
+            })
+        );
+
+        // Codex work run wants Claude; Claude missing -> Antigravity (skipping Codex).
+        let p = pick_reviewer(Agent::Codex, &ReviewSetting::Auto, None, &[Agent::Codex, Agent::Antigravity]);
+        assert_eq!(
+            p,
+            PickOutcome::Picked(PickedReviewer {
+                agent: Agent::Antigravity,
+                model: String::new(),
+                effort: None,
+                wanted: Agent::Claude,
+                fell_back: true,
+            })
+        );
+
+        // Only work agent available -> skip.
+        let p = pick_reviewer(Agent::Claude, &ReviewSetting::Auto, None, &[Agent::Claude]);
+        assert_eq!(p, PickOutcome::NoOtherAgent { wanted: Agent::Codex });
+
+        // Signed-out agent is excluded by available_agents.
+        let mut caps = Capabilities::default();
+        caps.agents.claude = Some(Default::default());
+        caps.agents.codex = Some(Default::default());
+        caps.signed_out.push(sidefleet_core::SignedOut {
+            agent: Agent::Codex,
+            since: chrono::Utc::now(),
+            message: "Not logged in".into(),
+        });
+        let avail = available_agents(&caps);
+        assert_eq!(avail, vec![Agent::Claude]);
+        assert_eq!(pick_reviewer(Agent::Claude, &ReviewSetting::Auto, None, &avail), PickOutcome::NoOtherAgent { wanted: Agent::Codex });
+    }
+
+    #[test]
+    fn setting_and_pairing_validation() {
+        assert_eq!(parse_setting(&json!("off")).unwrap(), ReviewSetting::Off);
+        assert_eq!(parse_setting(&Value::Null).unwrap(), ReviewSetting::Off);
+        assert_eq!(parse_setting(&json!("auto")).unwrap(), ReviewSetting::Auto);
+        assert_eq!(parse_setting(&json!({"agent": null})).unwrap(), ReviewSetting::Auto);
+        assert_eq!(
+            parse_setting(&json!({"agent": "codex", "model": "gpt-6", "effort": "high"})).unwrap(),
+            ReviewSetting::Agent {
+                agent: Agent::Codex,
+                model: "gpt-6".into(),
+                effort: Some("high".into()),
+            }
+        );
+        assert!(parse_setting(&json!("yes")).is_err());
+        assert!(parse_setting(&json!({})).is_err());
+        assert!(parse_setting(&json!({"agent": "unknown"})).is_err());
+        assert!(parse_setting(&json!({"agent": "claude", "model": "gpt-9"})).is_err());
+        assert!(parse_setting(&json!({"agent": "opencode", "effort": "high"})).is_err());
+
+        let mut ok = BTreeMap::new();
+        ok.insert("claude".into(), "antigravity".into());
+        assert!(parse_pairing(Some(&ok)).is_ok());
+
+        let mut self_pair = BTreeMap::new();
+        self_pair.insert("codex".into(), "codex".into());
+        assert!(parse_pairing(Some(&self_pair)).is_err());
+
+        let mut bad_agent = BTreeMap::new();
+        bad_agent.insert("claude".into(), "bogus".into());
+        assert!(parse_pairing(Some(&bad_agent)).is_err());
+    }
+
+    #[test]
+    fn prompt_includes_all_required_instructions() {
+        let text = prompt(&ReviewContext {
+            work_agent: Agent::Claude,
+            base_ref: None,
+        });
+        assert!(text.contains("Claude Code"));
+        assert!(text.contains("Do not edit") || text.contains("not edit"));
+        assert!(text.contains("not commit"));
+        assert!(text.contains("not push"));
+        assert!(text.contains("success criteria"));
+        assert!(text.contains("AGENTS.md"));
+        assert!(text.contains("CLAUDE.md"));
+        assert!(text.contains("brain/taste.md"));
+        assert!(text.contains("git status"));
+        assert!(text.contains("git diff"));
+        assert!(text.contains("cargo test"));
+        assert!(text.contains("```json"));
+        assert!(text.contains("\"verdict\""));
+        assert!(text.contains("\"summary\""));
+        assert!(text.contains("\"reasons\""));
+        assert!(text.contains("\"checks\""));
+        assert!(text.contains("ship") && text.contains("fix") && text.contains("start_over"));
+    }
+
+    #[test]
+    fn parse_verdict_handles_valid_multiple_and_invalid_blocks() {
+        // Last fenced json block wins.
+        let text = "Earlier example:\n```json\n{\"verdict\": \"ship\", \"summary\": \"old\", \"reasons\": []}\n```\n\n\
+            Final answer:\n```json\n{\n  \"verdict\": \"fix\",\n  \"summary\": \"Two small bugs\",\n  \"reasons\": [\"Fix null check\", \"Add test\"],\n  \"checks\": [{\"name\": \"cargo test\", \"ok\": false, \"note\": \"1 failed\"}]\n}\n```";
+        let v = parse_verdict(text);
+        assert_eq!(v.verdict, "fix");
+        assert_eq!(v.summary, "Two small bugs");
+        assert_eq!(v.reasons, vec!["Fix null check", "Add test"]);
+        assert_eq!(v.checks, vec![VerdictCheck { name: "cargo test".into(), ok: false, note: "1 failed".into() }]);
+
+        // Each valid verdict works, checks optional.
+        for kind in ["ship", "fix", "start_over"] {
+            let s = format!("```json\n{{\"verdict\": \"{kind}\", \"summary\": \"ok\", \"reasons\": []}}\n```");
+            assert_eq!(parse_verdict(&s).verdict, kind);
+        }
+
+        // Bad JSON, missing block, unknown verdict -> unknown with first 300 chars.
+        let missing = "Looks good to me overall.";
+        let v = parse_verdict(missing);
+        assert_eq!(v.verdict, "unknown");
+        assert_eq!(v.summary, missing);
+
+        let bad_json = "```json\n{not json}\n```";
+        assert_eq!(parse_verdict(bad_json).verdict, "unknown");
+
+        let unknown_val = "```json\n{\"verdict\": \"maybe\", \"summary\": \"hmm\", \"reasons\": []}\n```";
+        assert_eq!(parse_verdict(unknown_val).verdict, "unknown");
+
+        // Long text for unknown is cut to 300 chars.
+        let long_plain = "a".repeat(500);
+        let v = parse_verdict(&long_plain);
+        assert_eq!(v.verdict, "unknown");
+        assert_eq!(v.summary.chars().count(), 300);
+
+        // Reasons and summary are cut; reasons capped at 20.
+        let many_reasons: Vec<String> = (0..25).map(|i| format!("{i}:{}", "r".repeat(600))).collect();
+        let long_summary = "s".repeat(1500);
+        let block = json!({
+            "verdict": "fix",
+            "summary": long_summary,
+            "reasons": many_reasons,
+        });
+        let v = parse_verdict(&format!("```json\n{block}\n```"));
+        assert_eq!(v.verdict, "fix");
+        assert_eq!(v.summary.chars().count(), 1000);
+        assert_eq!(v.reasons.len(), 20);
+        assert!(v.reasons.iter().all(|r| r.chars().count() == 500));
+    }
+}

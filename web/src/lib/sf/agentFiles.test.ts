@@ -6,6 +6,7 @@ import {
 	canOpenPr,
 	newProjectTask,
 	parseSurvey,
+	prStep,
 	slug,
 	surveyTask,
 	treePreview,
@@ -82,6 +83,17 @@ describe('newProjectTask', () => {
 
 		assert.match(task, /briefs\/2026-12-07-first-brief\.md/);
 		assert.match(task, /Add a --json flag to the status command/);
+		// Its own task does the work; this one only saves it.
+		assert.match(task, /Don’t start on the work/);
+	});
+
+	it('says where each answer goes, and quotes it so its own headings stay out of the task', () => {
+		const task = newProjectTask(
+			{ never_do: '## Rules\nPush to main' },
+			{ project: 'Clip', slug: 'clip', date: '2026-12-07' }
+		);
+
+		assert.match(task, /> ## Rules\n> Push to main\n\nGoes in: `## Things I never want`/);
 	});
 
 	it('has 10 new-project questions and 4 fallback questions', () => {

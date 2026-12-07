@@ -1261,6 +1261,7 @@ async fn start_run_review(
     } else {
         serde_json::from_slice(&body).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("invalid body: {e}")))?
     };
+    let focus = crate::review::clean_focus(req.focus.as_deref()).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
     let root = own_thread(&state, &caller, id).await?;
     let org = caller.org_id();
 
@@ -1389,6 +1390,7 @@ async fn start_run_review(
             machine_name,
             base_ref,
             work_messages,
+            focus,
         },
     )
     .await?

@@ -1046,6 +1046,9 @@ pub struct StartReviewRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// What the reviewer should look at hardest; at most 1000 characters.
+    #[serde(default)]
+    pub focus: Option<String>,
 }
 
 /// A repo's cross-model review defaults (`GET /v1/project-settings`).

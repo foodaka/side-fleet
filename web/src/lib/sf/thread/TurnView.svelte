@@ -14,7 +14,7 @@
 	import CircleX from '@lucide/svelte/icons/circle-x';
 	import { fleet } from '../state.svelte';
 	import { agentModel, agentName, clock, durationMs, effortName, modelName, permName, repoLabel, scheduled, startTime, until, plural } from '../format';
-	import { MAX_AUTO_REVIEWS } from '../review';
+	import { MAX_AUTO_REVIEWS, stripVerdictBlock } from '../review';
 	import ToolGroup from './ToolGroup.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
 	import PolicyNote from './PolicyNote.svelte';
@@ -136,6 +136,21 @@
 		if (note && note.kind === 'note') return note.text;
 		if (typeof run.result?.error === 'string' && run.result.error) return run.result.error;
 		return '';
+	});
+	// Once a review run has a parsed verdict, hide its final fenced JSON block so VerdictCard doesn't repeat it.
+	const resultText = $derived(
+		isReview && turn.verdict && turn.result?.text ? stripVerdictBlock(turn.result.text) : (turn.result?.text ?? '')
+	);
+	const strippedInResult = $derived(
+		isReview && !!turn.verdict && !!turn.result?.text && resultText !== turn.result.text
+	);
+	const strippedTextKey = $derived.by(() => {
+		if (!isReview || !turn.verdict || strippedInResult) return null;
+		for (let i = groups.length - 1; i >= 0; i--) {
+			const it = groups[i];
+			if (it.kind === 'text' && stripVerdictBlock(it.text) !== it.text) return it.key;
+		}
+		return null;
 	});
 	function skippedText(s: NonNullable<Turn['reviewSkipped']>): string {
 		const machine = s.machine ?? turn.machine;
@@ -275,7 +290,8 @@
 		<div class="flex flex-col gap-1">
 			{#each groups as it (it.key)}
 				{#if it.kind === 'text'}
-					<div class="sf-md py-1.5 text-[14.5px] leading-[1.7]"><Response content={it.text} /></div>
+					{@const text = it.key === strippedTextKey ? stripVerdictBlock(it.text) : it.text}
+					{#if text}<div class="sf-md py-1.5 text-[14.5px] leading-[1.7]"><Response content={text} /></div>{/if}
 				{:else if it.kind === 'tool-group'}
 					<ToolGroup tools={it.tools} {live} />
 				{:else if it.kind === 'approval'}
@@ -313,8 +329,8 @@
 			</div>
 		{/if}
 
-		{#if turn.result?.text}
-			<div class="sf-md py-1.5 text-[14.5px] leading-[1.7]"><Response content={turn.result.text} /></div>
+		{#if resultText}
+			<div class="sf-md py-1.5 text-[14.5px] leading-[1.7]"><Response content={resultText} /></div>
 		{/if}
 
 		{#if turn.diff && onopendiff}

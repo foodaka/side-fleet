@@ -52,6 +52,14 @@ class StickToBottomContext {
 		el.scrollTo({ top: el.scrollHeight, behavior });
 	};
 
+	scrollToTop = () => {
+		const el = this.#element;
+		if (!el) return;
+		this.#stuck = false;
+		el.scrollTop = 0;
+		this.#measure();
+	};
+
 	#measure() {
 		const el = this.#element;
 		if (!el) return 0;

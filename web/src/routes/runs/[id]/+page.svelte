@@ -101,6 +101,14 @@
 		if (rid) api<{ room: Room }>(`/v1/rooms/${rid}`).then((d) => (room = d.room)).catch(() => {});
 	});
 	const live = $derived(!!thread?.live);
+	/** Stick to the bottom while live or on multi-message chats; a finished work+review thread opens at the top so the work turn stays in view. */
+	const followBottom = $derived(
+		live ||
+			!!thread?.outbox.length ||
+			!thread?.runs.length ||
+			thread.runs.length < 2 ||
+			!thread.runs.slice(1).every((r) => !!r.review_of)
+	);
 	const machineOnline = $derived(!!fleet.workers.find((w) => w.id === thread?.machine)?.online);
 	// The thread's pull request: the list's copy is re-checked by the machine, the thread's is set the moment one opens.
 	const pr = $derived(fleet.runs.find((r) => r.id === root?.id)?.pr ?? root?.pr ?? null);
@@ -492,7 +500,7 @@
 
 	<Conversation class="min-h-0 flex-1">
 		<div class="min-h-0 flex-1 overflow-y-auto overscroll-y-contain" data-scroller>
-			<ConversationContent class="mx-auto w-full max-w-3xl gap-10 px-4 py-6">
+			<ConversationContent follow={followBottom} class="mx-auto w-full max-w-3xl gap-10 px-4 py-6">
 				{#if thread}
 					{#each thread.turns as turn, i (turn.run.id)}
 						{@const reviewedWork = turn.run.review_of ? thread.runs.find((r) => r.id === turn.run.review_of) ?? thread.latestWork : null}

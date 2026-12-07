@@ -106,7 +106,7 @@
 								<span>{modeLabel}</span>
 							</span>
 						</Select.Trigger>
-						<Select.Content class="w-[var(--bits-select-anchor-width)]">
+						<Select.Content class="min-w-(--bits-select-anchor-width)">
 							<Select.Item value="off" label="Off">
 								<span class="flex flex-col"><span>Off</span><span class="text-xs text-muted-foreground">Don’t review tasks automatically</span></span>
 							</Select.Item>

@@ -513,7 +513,7 @@
 								: undefined}
 							ondecide={theirs ? undefined : (item, approve) => thread!.decide(item, approve).then(() => void fleet.refresh())}
 							reviewWorkAgent={reviewedWork?.agent ?? null}
-							onsendfixes={!theirs && !live && turn.run.review_of && reviewedWork ? (v) => sendFixes(v, turn.run.agent, reviewedWork) : undefined}
+							onsendfixes={!theirs && !live && !thread.outbox.length && turn.run.review_of && reviewedWork ? (v) => sendFixes(v, turn.run.agent, reviewedWork) : undefined}
 						/>
 					{/each}
 					{#each thread.outbox as m (m.key)}

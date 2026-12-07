@@ -171,88 +171,136 @@ export function canOpenPr(repoIdentity: string | null | undefined): boolean {
 		.some((part) => part === '.' || part === '..');
 }
 
+/** The person's own text as a quote, so headings in it don't read as part of the task. */
+const quote = (text: string) =>
+	text
+		.trim()
+		.split('\n')
+		.map((line) => `> ${line}`.trimEnd())
+		.join('\n');
+
+/** The answered questions and where each answer goes; '' when they skipped them all. */
 function formatAnswers(
 	answers: Record<string, string>,
 	questions: readonly InterviewQuestion[]
-): string[] {
-	const byId = new Map(questions.map((q) => [q.id, q.question]));
-	const lines: string[] = [];
-	const seen = new Set<string>();
-
-	for (const q of questions) {
-		const raw = answers[q.id];
-		const trimmed = typeof raw === 'string' ? raw.trim() : '';
-		if (!trimmed) continue;
-		seen.add(q.id);
-		lines.push(`- **${q.question}**\n  ${trimmed.replace(/\n/g, '\n  ')}`);
-	}
-
-	for (const [key, raw] of Object.entries(answers)) {
-		if (seen.has(key)) continue;
-		const trimmed = typeof raw === 'string' ? raw.trim() : '';
-		if (!trimmed) continue;
-		const label = byId.get(key) ?? key;
-		lines.push(`- **${label}**\n  ${trimmed.replace(/\n/g, '\n  ')}`);
-	}
-
-	return lines;
+): string {
+	return questions
+		.filter((q) => answers[q.id]?.trim())
+		.map((q) => [`### ${q.question}`, quote(answers[q.id]), ...(q.goesIn ? [`Goes in: ${q.goesIn}`] : [])].join('\n\n'))
+		.join('\n\n');
 }
 
-const NEVER_OVERWRITE_RULES = [
-	'- Never overwrite, truncate, or delete any existing file. If a file already exists, leave it alone.',
-	'- The only exception: if `CLAUDE.md` already exists and does not mention `AGENTS.md` (and `AGENTS.md` did not already exist), append a blank line and `@AGENTS.md` to `CLAUDE.md`.',
-	'- Do not invent anything the answers or repo do not say. Keep sections short and leave empty prompts where nothing was provided.',
-	'- Do not run `git add`, `git commit`, or `git push`. Sidefleet handles delivery.'
-].join('\n');
+const BLANK = '_Not filled in yet._';
+
+/** Every file a setup task writes, as it looks with nothing filled in. Keep in step with `sidefleet init`'s templates. */
+function starterFiles(project: string, projectSlug: string, date: string): string {
+	const files: [path: string, lines: string[]][] = [
+		[
+			'AGENTS.md',
+			[
+				`# ${project}: how to work here`,
+				'',
+				'## Before you start',
+				'',
+				'Read these first:',
+				'',
+				'- `brain/me.md`: who you’re working for',
+				'- `brain/voice.md`: how to write anything a person will read',
+				'- `brain/facts.md`: what’s true about this project',
+				'- The page in `brain/projects/` for what you’re working on',
+				'- Any `skills/*/SKILL.md` that matches the task',
+				'',
+				'## Rules',
+				'',
+				'- Never delete anything in `brain/`. Mark a fact that’s no longer true `(outdated YYYY-MM-DD)`.',
+				'- Date every new fact: `- (YYYY-MM-DD) ...`.',
+				'- Ask before doing anything that can’t be undone.',
+				'- Follow `brain/voice.md` in anything a person will read.',
+				'- When you’re corrected, add it to `brain/inbox.md`.',
+				'- When something is decided, add it to `brain/decisions.md`.',
+				'',
+				'## Working on briefs',
+				'',
+				'Briefs are in `briefs/`. Read the whole brief before you start. When you finish, check the work against its “Done looks like” and “How to check”, then move it to `briefs/done/`.',
+				'',
+				'## Checks',
+				'',
+				BLANK
+			]
+		],
+		['CLAUDE.md', ['@AGENTS.md']],
+		[
+			'brain/README.md',
+			['# Brain', '', 'Long-term memory every agent reads before it starts. Keep files short and date every fact. Never delete anything: mark what’s no longer true as outdated.']
+		],
+		[
+			'brain/me.md',
+			['# Me', '', `Name: ${BLANK}`, '', '## What I’m working on', '', BLANK, '', '## How I like to work', '', BLANK, '', '## Things I never want', '', BLANK]
+		],
+		[
+			'brain/voice.md',
+			['# Voice', '', '## How I write', '', BLANK, '', '## Words and phrases I use', '', BLANK, '', '## Words and phrases I never use', '', BLANK, '', '## Examples', '', BLANK]
+		],
+		['brain/facts.md', ['# Facts', '', 'One fact per line, dated. Newest at the bottom.', '', `- (${date}) Set up agent files.`]],
+		[
+			`brain/projects/${projectSlug}.md`,
+			[`# ${project}`, '', '## What it is', '', BLANK, '', '## Who it’s for', '', BLANK, '', '## Current focus', '', BLANK, '', '## Links', '', BLANK]
+		],
+		[
+			'brain/decisions.md',
+			['# Decisions', '', 'Date, decision, why, and what we’d need to see to change it.', '', '- (YYYY-MM-DD) Decision. Why: ... Would change if: ...']
+		],
+		['brain/inbox.md', ['# Inbox', '', 'Corrections, annoyances and ideas, one per line. Turn them into rules, skills or briefs.']],
+		['brain/people/README.md', ['# People', '', 'One file per person: `first-last.md`.']],
+		[
+			'briefs/README.md',
+			['# Briefs', '', 'One file per task, named `YYYY-MM-DD-short-name.md` and copied from `TEMPLATE.md`. Move it to `done/` when it’s finished.']
+		],
+		['briefs/TEMPLATE.md', ['# Brief: <short name>', '', '## Goal', '', '## Done looks like', '', '## Avoid', '', '## How to check']]
+	];
+	return files.map(([path, lines]) => `### \`${path}\`\n\n\`\`\`markdown\n${lines.join('\n')}\n\`\`\``).join('\n\n');
+}
+
+/** What every setup task is held to; `source` is all it may write from. */
+const rules = (source: string) => [
+	'- Never overwrite, rename, shorten or delete a file that already exists. Look for each file before you write it. If it’s there, leave it exactly as it is and go on to the next.',
+	'- The one exception: if `CLAUDE.md` exists and doesn’t mention `AGENTS.md`, and there was no `AGENTS.md` before you started, add a blank line and `@AGENTS.md` at the end of `CLAUDE.md`. Change nothing else in it.',
+	'- If something belongs in a file you have to leave alone, put it in your final reply instead, as lines to add by hand.',
+	`- Do not invent anything. Write only what ${source}. Don’t round a short answer up into a longer one.`,
+	'- Keep passwords, tokens and keys out of every file, even if an answer has one.',
+	'- Write no other files. You don’t need the shell.',
+	'- Do not run `git add`, `git commit` or `git push`, and don’t open a pull request. Sidefleet takes it from there.'
+];
+
+const fillIn = (projectSlug: string) =>
+	`Create each of these that doesn’t exist yet, starting from exactly the text shown (without the code fence). Keep every heading, in this order. Replace \`${BLANK}\` where you have something to put there, in short lines, and leave it where you don’t. “The project page” is \`brain/projects/${projectSlug}.md\`. \`CLAUDE.md\` and everything in \`briefs/\` stay as shown.`;
 
 /** Task prompt for setting up agent files in a new or freshly cloned project. */
 export function newProjectTask(
 	answers: Record<string, string>,
 	opts: NewProjectTaskOptions
 ): string {
-	const projectSlug = slug(opts.slug || opts.project);
 	const brief = opts.firstBrief?.trim() ?? '';
 	const answered = formatAnswers(answers, NEW_PROJECT_QUESTIONS);
 
-	const files = [
-		`- \`AGENTS.md\`: start with \`# ${opts.project}: how to work here\`, \`## Before you start\` (read \`brain/me.md\`, \`brain/voice.md\`, \`brain/facts.md\`, the page in \`brain/projects/\`, and matching \`skills/*/SKILL.md\`), \`## Rules\` (never delete in \`brain/\`, mark stale facts \`(outdated YYYY-MM-DD)\`, date new facts \`- (YYYY-MM-DD) ...\`, ask before irreversible actions, follow \`brain/voice.md\`, log corrections to \`brain/inbox.md\`, record decisions in \`brain/decisions.md\`, plus any project-specific rules from the answers), \`## Working on briefs\`, and \`## Checks\`.`,
-		'- `CLAUDE.md`: exactly `@AGENTS.md` and a trailing newline.',
-		'- `brain/README.md`: one short paragraph explaining that `brain/` is long-term memory every agent reads; keep files short, date facts, never delete, mark stale items outdated.',
-		'- `brain/me.md`: `# Me`, `Name:`, `## What I’m working on`, `## How I like to work`, `## Things I never want`, filled in the person’s own words from their answers.',
-		'- `brain/voice.md`: `# Voice`, `## How I write`, `## Words and phrases I use`, `## Words and phrases I never use`, `## Examples`, filled from their answers.',
-		`- \`brain/facts.md\`: \`# Facts\`, a line "One fact per line, dated. Newest at the bottom.", \`- (${opts.date}) Set up agent files.\`, and dated facts from the answers (\`- (${opts.date}) ...\`).`,
-		`- \`brain/projects/${projectSlug}.md\`: \`# ${opts.project}\` with \`## What it is\`, \`## Who it’s for\`, \`## Current focus\`, and \`## Links\`, filled from the answers.`,
-		'- `brain/decisions.md`: `# Decisions`, "Date, decision, why, and what we’d need to see to change it.", and one empty example entry.',
-		'- `brain/inbox.md`: `# Inbox`, short prompt for corrections, annoyances, and ideas to turn into rules, skills, or briefs.',
-		'- `brain/people/README.md`: short note explaining one file per person (`people/first-last.md`).',
-		'- `briefs/README.md`: short note explaining that briefs live here as `YYYY-MM-DD-short-name.md` from `TEMPLATE.md` and move to `done/` when finished.',
-		'- `briefs/TEMPLATE.md`: `# Brief: <short name>` with `## Goal`, `## Done looks like`, `## Avoid`, and `## How to check`.'
+	const sections = [
+		`Set up the agent files for ${opts.project}.`,
+		`Today is ${opts.date}. Agent files tell every coding agent who it’s working for, what’s true about the project, and how to work in it.`,
+		`## Rules\n\n${rules(brief ? 'the answers and the first brief below say' : 'the answers below say').join('\n')}`,
+		`## Files to write\n\n${fillIn(opts.slug)}\n\n${starterFiles(opts.project, opts.slug, opts.date)}`,
+		answered
+			? `## Answers from the person\n\nUse their words: fix typos, but don’t rewrite. In \`brain/me.md\` and \`brain/voice.md\`, write as them (“I”).\n\n${answered}`
+			: '## Answers from the person\n\nThey skipped the questions, so write every file as shown.'
 	];
 
 	if (brief) {
-		files.push(
-			`- \`briefs/${opts.date}-first-brief.md\`: save the person’s first brief below using the \`briefs/TEMPLATE.md\` structure, in their words without inventing requirements.`
+		sections.push(
+			`## First brief\n\nAlso save this as \`briefs/${opts.date}-first-brief.md\`, laid out like \`briefs/TEMPLATE.md\`: a short name in the title, their words under \`## Goal\`, and \`${BLANK}\` under any heading they didn’t cover. Only save it. Don’t start on the work: another task is already doing it.\n\n${quote(brief)}`
 		);
 	}
 
-	const sections: string[] = [
-		`Set up the agent files for ${opts.project} (today’s date: ${opts.date}).`,
-		`## Rules\n${NEVER_OVERWRITE_RULES}`,
-		`## Files to write\n${files.join('\n')}`
-	];
-
-	if (answered.length) {
-		sections.push(`## Answers from the person\nUse their words where relevant.\n\n${answered.join('\n')}`);
-	} else {
-		sections.push('## Answers from the person\nNo answers were provided. Write clean, short starter templates for the person to fill in.');
-	}
-
-	if (brief) {
-		sections.push(`## First brief\nSave this to \`briefs/${opts.date}-first-brief.md\`:\n\n${brief}`);
-	}
-
 	sections.push(
-		'## When finished\nReply with a short list of files created, files appended to, and existing files left alone.'
+		'## When you finish\n\nReply with three short lists: files you created, files you added a line to, and files that already existed and you left alone. Skip a list that’s empty.'
 	);
 
 	return sections.join('\n\n');
@@ -261,68 +309,88 @@ export function newProjectTask(
 /** Read-only survey task for an existing project. */
 export function surveyTask(): string {
 	return [
-		'Inspect this repository so we can draft agent files for it. This step is strictly read-only.',
+		'Read this repo so its agent files can be drafted. This step is read-only.',
 		[
 			'## Rules',
-			'- Read-only: do not create, edit, delete, stage, commit, or push any files.',
-			'- Do not invent anything the repository does not say.',
-			'- Read the README, any existing `CLAUDE.md` or `AGENTS.md`, `docs/` (if present), package or build files (such as `package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `Makefile`), and the last 50 git commits.',
-			'- Note any contradictions you spot (for example two different test commands, or a rule in `CLAUDE.md` that the README contradicts).',
-			'- Ask 3 to 5 short questions covering only what the repository could not tell you (such as who it is for, writing voice, what agents must never do, or current focus).'
+			'',
+			'- Read-only: don’t create, edit or delete any file, and don’t stage, commit or push anything.',
+			'- Read what’s there of: the README, `CLAUDE.md`, `AGENTS.md`, `brain/`, `docs/`, the package and build files (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `Makefile`), the CI workflows, and the last 50 git commits. If you can’t run git, skip the commits.',
+			'- Do not invent anything. Report only what you read, and remember which file or commit it came from: the next step cites it.',
+			'- Look for conflicts: two different test commands, a rule in `CLAUDE.md` that the README contradicts. Report both sides and don’t pick one.',
+			'- This isn’t a planning task. Don’t write a plan, and don’t stop to ask anything: your questions go in the reply below.'
 		].join('\n'),
 		[
-			'## Output format',
-			'End your reply with one fenced `json` code block with this exact shape:',
+			'## Your reply',
+			'',
+			'Sidefleet reads your final message and shows it to the person. End it with one fenced `json` block in exactly this shape, and nothing after it:',
+			'',
 			'```json',
 			'{',
-			'  "summary": "Short plain summary of what this repo is and how it is built.",',
-			'  "found": ["Short concrete fact found in the repo"],',
-			'  "conflicts": ["Any contradiction between docs, configs, or rules (empty array if none)"],',
-			'  "questions": ["3 to 5 short questions about only what you could not find in the repo"]',
+			'  "summary": "What this repo is and how it’s built, in one or two plain sentences.",',
+			'  "found": ["One concrete fact and its source, like: Tests run with pnpm test (package.json)"],',
+			'  "conflicts": ["Both sides and their sources, like: README.md says npm test, ci.yml runs pnpm test"],',
+			'  "questions": ["A short question?"]',
 			'}',
-			'```'
+			'```',
+			'',
+			'- `found`: the 3 to 8 facts an agent working here most needs.',
+			'- `conflicts`: an empty list if there are none.',
+			'- `questions`: 3 to 5, each about one thing the repo doesn’t say and answerable in a sentence. Good ones to ask if you couldn’t find out: who it’s for, what matters most right now, how the person writes, what agents must never do here.'
 		].join('\n')
 	].join('\n\n');
 }
 
 /** Follow-up task that writes agent files for an existing project using the survey context and answers. */
 export function writeTask(answers: Record<string, string>, opts: WriteTaskOptions): string {
-	const projectSlug = slug(opts.slug || opts.project);
-	const questions = opts.questions ?? FALLBACK_QUESTIONS;
-	const answered = formatAnswers(answers, questions);
+	const answered = formatAnswers(answers, opts.questions ?? FALLBACK_QUESTIONS);
 
-	const files = [
-		`- \`brain/facts.md\`: concrete facts from what you read in the repo and from the answers, one per line, dated \`- (${opts.date}) ...\`.`,
-		`- \`brain/projects/${projectSlug}.md\`: \`# ${opts.project}\` with \`## What it is\`, \`## Who it’s for\`, \`## Current focus\`, and \`## Links\`.`,
-		'- `brain/decisions.md`: notable decisions evidenced by the repo or answers (date, decision, why), plus a `## Conflicts` section if anything disagreed.',
-		`- \`AGENTS.md\`: only if it does not already exist; start with \`# ${opts.project}: how to work here\`, \`## Before you start\`, \`## Rules\`, \`## Working on briefs\`, and \`## Checks\`.`,
-		'- `CLAUDE.md`: `@AGENTS.md` (with trailing newline) if it does not exist, or follow the append exception below if it already exists.',
-		'- `brain/README.md`, `brain/me.md`, `brain/voice.md`, `brain/inbox.md`, `brain/people/README.md`, `briefs/README.md`, and `briefs/TEMPLATE.md`: create any that do not already exist.'
+	const sections = [
+		`Now write the agent files for ${opts.project}.`,
+		`Today is ${opts.date}. Use what you read in the repo and the answers below. You can edit files now.`,
+		`## Rules\n\n${[
+			...rules('the repo and the answers below say'),
+			`- Cite every line you write. One from the repo ends with the file or commit it came from: \`[README.md]\`, \`[docs/setup.md]\`, \`[commit 3f2a1c9]\`. One from an answer ends with \`[you, ${opts.date}]\`. For example: \`- (${opts.date}) Tests run with pnpm test. [package.json]\`. If you can’t name the source, leave the line out. The starting text below needs no source.`,
+			'- Never settle a conflict yourself, whether two sources disagree or a source disagrees with an answer. List each one under a `## Conflicts` heading at the end of `brain/decisions.md`, with both sides and their sources, and leave it out of the other files. If `brain/decisions.md` already existed, list them in your reply instead. No conflicts, no heading.',
+			'- Don’t copy people’s names or email addresses out of the git history.'
+		].join('\n')}`,
+		`## Files to write\n\n${fillIn(opts.slug)}\n\n${[
+			'From the repo, fill in:',
+			'',
+			'- `brain/facts.md`: what an agent needs to know and would otherwise have to look up (stack, commands, layout, where it runs), one dated line each.',
+			'- The project page: what it is, who it’s for, current focus and links.',
+			'- `brain/decisions.md`: decisions the repo gives a reason for, dated when they were made. Leave out any without a reason.',
+			'- `AGENTS.md`: under `## Checks`, the commands that check the work. At the end of `## Rules`, rules the repo states, unless `CLAUDE.md` already has them.',
+			'- `brain/me.md` and `brain/voice.md`: from the answers only.'
+		].join('\n')}\n\n${starterFiles(opts.project, opts.slug, opts.date)}`
 	];
 
-	const rules = [
-		NEVER_OVERWRITE_RULES,
-		`- Source citation required: every line drafted from the repo must end with its source in brackets, for example \`[README.md]\`, \`[docs/setup.md]\`, or \`[commit 3f2a1c9]\`. Every line drafted from the person’s answers must end with \`[you, ${opts.date}]\`.`,
-		'- Never resolve conflicts yourself. When what you read disagrees with itself or with an answer (two different test commands, a rule in `CLAUDE.md` that contradicts the README), list each conflict under a `## Conflicts` section in `brain/decisions.md` for the person to settle, and do not pick a winner.'
-	].join('\n');
-
-	const sections: string[] = [
-		`Write the agent files for ${opts.project} (today’s date: ${opts.date}) using what you read in the repo and the answers below.`,
-		`## Rules\n${rules}`,
-		`## Files to write\n${files.join('\n')}`
-	];
-
-	if (answered.length) {
-		sections.push(`## Answers from the person\n${answered.join('\n')}`);
-	} else {
-		sections.push('## Answers from the person\nNo answers were provided. Draft only from what you read in the repo and leave short starter prompts for the rest.');
+	if (opts.conflicts?.length) {
+		sections.push(`## Conflicts you found\n\n${opts.conflicts.map((c) => `- ${c}`).join('\n')}`);
 	}
 
 	sections.push(
-		'## When finished\nReply with a short summary listing every file added, any file appended to, existing files left alone, and any conflicts recorded in `brain/decisions.md`.'
+		answered
+			? `## Answers from the person\n\nUse their words: fix typos, but don’t rewrite. Where it doesn’t say where an answer goes, put it where it fits best.\n\n${answered}`
+			: '## Answers from the person\n\nThey skipped the questions, so write only from the repo.',
+		'## When you finish\n\nReply with short lists: files you created, files you added a line to, files that already existed and you left alone, and conflicts to settle. Skip a list that’s empty. If `AGENTS.md` already existed, also give the lines to add to it so agents read `brain/`.'
 	);
 
 	return sections.join('\n\n');
+}
+
+/**
+ * What to do about the pull request for a setup run, given every run of its thread: wait while
+ * anything is still going, open it once the run succeeds, or drop it when the run didn’t or one
+ * was already asked for (by another tab, or by hand).
+ */
+export function prStep(
+	thread: readonly { id: string; status: string; kind: string }[],
+	runId: string
+): 'wait' | 'open' | 'drop' {
+	const run = thread.find((r) => r.id === runId);
+	if (!run || run.status === 'failed' || run.status === 'stopped') return 'drop';
+	if (thread.some((r) => r.kind === 'pr')) return 'drop';
+	return thread.some((r) => r.status === 'queued' || r.status === 'running') ? 'wait' : 'open';
 }
 
 const JSON_FENCE = /```[ \t]*json[ \t]*\r?\n([\s\S]*?)```/gi;

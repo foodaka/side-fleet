@@ -497,16 +497,16 @@ export function prBody(opts: {
 	const lines: string[] = [];
 	if (opts.kind === 'new') {
 		lines.push(
-			`Adds starter agent files (\`AGENTS.md\`, \`CLAUDE.md\`, \`brain/\`, and \`briefs/\`) for ${opts.project}.`
+			`Adds agent files (\`AGENTS.md\`, \`CLAUDE.md\`, \`brain/\` and \`briefs/\`) for ${opts.project}.`
 		);
 	} else {
 		lines.push(
-			`Adds agent files for ${opts.project}, drafted from the repo and onboarding answers with source citations.`
+			`Adds agent files for ${opts.project}, drafted from the repo and your answers. Each drafted line names its source.`
 		);
 	}
 	lines.push(
 		'',
-		'Existing files were left untouched (except appending `@AGENTS.md` to `CLAUDE.md` when it did not already mention `AGENTS.md`). Review the diff for the exact list of files added or appended to.'
+		'The agent was told to leave existing files alone, apart from adding `@AGENTS.md` to a `CLAUDE.md` that didn’t mention it.'
 	);
 	const conflicts = (opts.conflicts ?? []).map((c) => c.trim()).filter(Boolean);
 	if (conflicts.length) {

@@ -1,24 +1,20 @@
-// Watches agent-files setup runs and asks Sidefleet to open a pull request once
-// each run succeeds (at most once per run, only when the repo has a remote).
+// Agent files onboarding, the parts that outlive a dialog: the pull request to open once the
+// files are written, and surveys whose questions haven't been answered yet. Both are kept in
+// this browser, so a reload doesn't lose them.
 
 import { toast } from 'svelte-sonner';
+import { goto } from '$app/navigation';
 import { api, ApiError } from './api';
-import { canOpenPr } from './agentFiles';
+import { canOpenPr, prStep } from './agentFiles';
 import { defaultModel, hasAgent, MODELS, modelValid } from './format';
 import { isSignedOut } from './signin.svelte';
 import { fleet } from './state.svelte';
-import type { AgentId, PrOptions, Run, RunStatus, RunSummary, Worker } from './types';
+import type { AgentId, PrOptions, Run, RunSummary, Worker } from './types';
 
-const STORAGE_KEY = 'sidefleet_agent_files_pr';
 const POLL_MS = 10_000;
+/** Nothing is kept longer than this. */
+const KEEP_MS = 7 * 86_400_000;
 const AGENT_ORDER: AgentId[] = ['claude', 'codex', 'antigravity', 'opencode'];
-
-export interface WatchedPr {
-	runId: string;
-	rootId: string;
-	repo: string;
-	body?: string;
-}
 
 function loadStorage(key: string): string {
 	try {
@@ -28,12 +24,9 @@ function loadStorage(key: string): string {
 	}
 }
 
-export function modelKey(agent: AgentId): string {
-	return agent === 'claude' ? 'sidefleet_model' : `sidefleet_model_${agent}`;
-}
-
-export function savedModelFor(agent: AgentId): string {
-	const m = loadStorage(modelKey(agent));
+/** The model last picked for an agent in the composer. */
+function savedModel(agent: AgentId): string {
+	const m = loadStorage(agent === 'claude' ? 'sidefleet_model' : `sidefleet_model_${agent}`);
 	if (agent === 'claude') {
 		const alias = MODELS.find((x) => m === x.id || m.startsWith(`claude-${x.id}-`));
 		return alias?.id ?? defaultModel(agent);
@@ -44,125 +37,136 @@ export function savedModelFor(agent: AgentId): string {
 /** Pick the saved agent if this machine has it signed in, else the first of claude, codex, antigravity, opencode. */
 export function pickAgentFor(w: Worker): { agent: AgentId; model: string } | null {
 	const usable = (a: AgentId) => hasAgent(w, a) && !isSignedOut(w, a);
-	const saved = loadStorage('sidefleet_agent') as AgentId;
-	const agent =
-		(AGENT_ORDER.includes(saved) && usable(saved) ? saved : null) ??
-		AGENT_ORDER.find(usable) ??
-		null;
-	if (!agent) return null;
-	return { agent, model: savedModelFor(agent) };
+	const saved = loadStorage('sidefleet_agent');
+	const agent = AGENT_ORDER.find((a) => a === saved && usable(a)) ?? AGENT_ORDER.find(usable);
+	return agent ? { agent, model: savedModel(agent) } : null;
 }
 
-function readWatched(): WatchedPr[] {
-	try {
-		const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]');
-		if (!Array.isArray(raw)) return [];
-		return raw.filter(
-			(item): item is WatchedPr =>
-				!!item &&
-				typeof item === 'object' &&
-				typeof item.runId === 'string' &&
-				typeof item.rootId === 'string' &&
-				typeof item.repo === 'string' &&
-				(item.body === undefined || typeof item.body === 'string')
-		);
-	} catch {
-		return [];
+/** A list kept in this browser. Read afresh every time, so one tab never writes over another's changes. */
+class Kept<T extends { at: number }> {
+	#key: string;
+	#memory: T[] = [];
+
+	constructor(key: string) {
+		this.#key = key;
+	}
+
+	read(): T[] {
+		try {
+			const raw = JSON.parse(localStorage.getItem(this.#key) ?? '[]');
+			this.#memory = Array.isArray(raw) ? raw : [];
+		} catch {
+			/* storage blocked: lasts for this tab only */
+		}
+		return this.#memory.filter((x) => Date.now() - x?.at < KEEP_MS);
+	}
+
+	write(items: T[]) {
+		this.#memory = items;
+		try {
+			localStorage.setItem(this.#key, JSON.stringify(items));
+		} catch {
+			/* storage blocked: lasts for this tab only */
+		}
 	}
 }
 
-function writeWatched(items: WatchedPr[]) {
-	try {
-		if (items.length) localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-		else localStorage.removeItem(STORAGE_KEY);
-	} catch {
-		/* storage blocked: lasts for this tab only */
+/** The org a run was started in, to ask for it again after switching; '' with the developer key. */
+const orgNow = () => (fleet.me?.user ? (fleet.org?.id ?? '') : '');
+
+/** A read-only survey whose questions are still to be answered. */
+interface Survey {
+	repo: string;
+	org: string;
+	runId: string;
+	/** The machine's name. */
+	machine: string;
+	at: number;
+}
+
+class Surveys {
+	#kept = new Kept<Survey>('sidefleet_agent_files_surveys');
+
+	find(repo: string): Survey | undefined {
+		return this.#kept.read().find((s) => s.repo === repo && s.org === orgNow());
+	}
+
+	keep(repo: string, runId: string, machine: string) {
+		this.drop(repo);
+		this.#kept.write([...this.#kept.read(), { repo, org: orgNow(), runId, machine, at: Date.now() }]);
+	}
+
+	drop(repo: string) {
+		this.#kept.write(this.#kept.read().filter((s) => s.repo !== repo || s.org !== orgNow()));
 	}
 }
+
+export const surveys = new Surveys();
+
+interface WatchedPr {
+	runId: string;
+	rootId: string;
+	org: string;
+	body: string;
+	at: number;
+}
+
+/** Worth asking again: the connection dropped, or something that passes (signed out, plan limit, busy thread, server trouble). */
+const passing = (e: unknown) => !(e instanceof ApiError) || [402, 409, 429].includes(e.status) || e.status >= 500;
 
 class AgentFilesPr {
-	items = $state<WatchedPr[]>([]);
-	#lastFetch = new Map<string, number>();
-	#inFlight = new Set<string>();
+	#kept = new Kept<WatchedPr>('sidefleet_agent_files_pr');
+	#lookedAt = new Map<string, number>();
+	#looking = new Set<string>();
 
-	constructor() {
-		this.items = readWatched();
-	}
-
-	/** Remember a run so a pull request opens once it finishes successfully. */
-	watch(runId: string, rootId: string, repo: string, body?: string) {
+	/** Open a pull request once run `runId` of thread `rootId` succeeds, if the repo has somewhere to open one. */
+	watch(runId: string, rootId: string, repo: string, body: string) {
 		if (!canOpenPr(repo)) return;
-		if (this.items.some((x) => x.runId === runId)) return;
-		this.items = [...this.items, { runId, rootId, repo, body }];
-		writeWatched(this.items);
+		this.#kept.write([...this.#kept.read(), { runId, rootId, org: orgNow(), body, at: Date.now() }]);
 	}
 
-	/** Check watched runs against the latest run list, polling unlisted runs at most every 10s. */
+	/** Look at the watched runs, each at most every 10 seconds and not while the list says its thread is going. */
 	check(runs: RunSummary[]) {
-		if (!this.items.length) return;
-		const byId = new Map(runs.map((r) => [r.id, r]));
 		const now = Date.now();
+		for (const item of this.#kept.read()) {
+			const status = runs.find((r) => r.id === item.rootId)?.thread_status;
+			if (status === 'queued' || status === 'running') continue;
+			if (this.#looking.has(item.runId) || now - (this.#lookedAt.get(item.runId) ?? 0) < POLL_MS) continue;
+			this.#lookedAt.set(item.runId, now);
+			this.#looking.add(item.runId);
+			void this.#settle(item).finally(() => this.#looking.delete(item.runId));
+		}
+	}
 
-		for (const item of [...this.items]) {
-			if (!canOpenPr(item.repo)) {
-				this.#drop(item.runId);
-				continue;
+	// The thread itself says whether a pull request was already asked for, so it is asked for once
+	// even with several tabs open, or when the answer to an earlier request got lost. The run
+	// stays watched until then.
+	async #settle(item: WatchedPr) {
+		const headers: Record<string, string> = item.org ? { 'X-Sidefleet-Org': item.org } : {};
+		try {
+			const step = prStep(await api<Run[]>(`/v1/runs/${item.rootId}/thread`, { headers }), item.runId);
+			if (step === 'wait') return;
+			if (step === 'open') {
+				const opts: PrOptions = { title: 'Add agent files', body: item.body };
+				await api(`/v1/runs/${item.rootId}/pr`, { method: 'POST', headers, body: JSON.stringify(opts) });
+				void fleet.refresh();
 			}
-			const found = byId.get(item.runId);
-			if (found) {
-				this.#handleStatus(item, found.status);
-				continue;
-			}
-			if (this.#inFlight.has(item.runId)) continue;
-			if (now - (this.#lastFetch.get(item.runId) ?? 0) < POLL_MS) continue;
-
-			this.#lastFetch.set(item.runId, now);
-			this.#inFlight.add(item.runId);
-			void api<Run>(`/v1/runs/${encodeURIComponent(item.runId)}`)
-				.then((run) => {
-					if (!this.items.some((x) => x.runId === item.runId)) return;
-					this.#handleStatus(item, run.status);
-				})
-				.catch((err) => {
-					if (err instanceof ApiError && err.status === 404) this.#drop(item.runId);
-				})
-				.finally(() => {
-					this.#inFlight.delete(item.runId);
-				});
+			this.#drop(item.runId);
+		} catch (e) {
+			if (passing(e)) return;
+			this.#drop(item.runId);
+			// The task was deleted: nothing to open one from.
+			if ((e as ApiError).status === 404) return;
+			toast.error('Could not open the agent files pull request', {
+				description: (e as Error).message,
+				action: { label: 'Open task', onClick: () => void goto('#/runs/' + item.rootId) }
+			});
 		}
 	}
 
 	#drop(runId: string) {
-		this.items = this.items.filter((x) => x.runId !== runId);
-		this.#lastFetch.delete(runId);
-		writeWatched(this.items);
-	}
-
-	#handleStatus(item: WatchedPr, status: RunStatus) {
-		if (status === 'failed' || status === 'stopped') {
-			this.#drop(item.runId);
-			return;
-		}
-		if (status !== 'succeeded') return;
-
-		// Remove first so a second poll or tab tick can never request the PR twice.
-		this.#drop(item.runId);
-		if (!canOpenPr(item.repo)) return;
-
-		const opts: PrOptions = {
-			title: 'Add agent files',
-			body: item.body ?? 'Adds agent files for this repo without overwriting existing files.'
-		};
-		void api(`/v1/runs/${encodeURIComponent(item.rootId)}/pr`, {
-			method: 'POST',
-			body: JSON.stringify(opts)
-		})
-			.then(() => void fleet.refresh())
-			.catch((err) => {
-				toast.error('Could not open the pull request', {
-					description: (err as Error).message
-				});
-			});
+		this.#lookedAt.delete(runId);
+		this.#kept.write(this.#kept.read().filter((x) => x.runId !== runId));
 	}
 }
 

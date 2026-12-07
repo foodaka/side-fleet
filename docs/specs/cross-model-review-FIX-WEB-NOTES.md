@@ -74,4 +74,6 @@ Not compiled or run either.
 5. "Review again" shows in all three places; the Pull requests page works it out with the new `hasReviewOfLatestWork`.
 6. `outline` (Pull requests page) and `text` (pull request section) are used, so they stay. I removed the menu button's styles for them, which never ran.
 
+I read the files again afterwards, and all six are in the worktree.
+
 Web round done.

@@ -16,7 +16,8 @@
 	import { fleet } from '#lib/sf/state.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
 	import { AGENTS, MODELS, permsFor, agentName, defaultModel, effortValid, hasAgent, machineModels, modelValid, rel, duration, repoKey, repoLabel, startTime, plural } from '#lib/sf/format';
-	import type { AgentId } from '#lib/sf/types';
+	import { reviewerFor, reviewState, toApiReview } from '#lib/sf/review';
+	import type { AgentId, ReviewSetting } from '#lib/sf/types';
 	import AddMachine from '#lib/sf/ui/AddMachine.svelte';
 	import Onboarding from '#lib/sf/ui/Onboarding.svelte';
 	import AttachedImages from '#lib/sf/ui/AttachedImages.svelte';
@@ -68,6 +69,21 @@
 	let failover = $state(false);
 	// Start later (ISO time); '' starts now. Not remembered: each task picks its own.
 	let startAt = $state('');
+	// Review defaults to the chosen project's setting; changing it here is for this task only.
+	let reviewOverride = $state<ReviewSetting | null>(null);
+	$effect(() => {
+		void repo;
+		reviewOverride = null;
+	});
+	const projectReview = $derived<ReviewSetting>(projects.reviewSetting(repo) ?? 'off');
+	const projectPairing = $derived(projects.reviewPairing(repo));
+	const review = $derived<ReviewSetting>(reviewOverride ?? projectReview);
+	const reviewForRequest = $derived.by(() => {
+		if (!projects.reviewAvailable) return undefined;
+		const apiVal = toApiReview(review);
+		return typeof apiVal === 'object' && apiVal.agent === agent ? 'auto' : apiVal;
+	});
+	const activeReviewer = $derived(projects.reviewAvailable ? reviewerFor(agent, review, projectPairing) : null);
 	let busy = $state(false);
 	// The heading's verb walks through the kinds of task a run can be, until you start typing.
 	const VERBS = ['run', 'investigate', 'build', 'fix', 'review', 'test', 'refactor', 'deploy', 'ship'];
@@ -192,10 +208,11 @@
 		try {
 			const r = await api<{ id: string }>('/v1/runs', {
 				method: 'POST',
-				body: JSON.stringify({ task: task.trim(), agent, model, effort: effort || undefined, repo, permission_mode: effectivePerm, isolation: iso, worker_id: pinned?.id, failover: iso === 'worktree' && failover, ...(await attachments.payload()), start_at: startAt || undefined })
+				body: JSON.stringify({ task: task.trim(), agent, model, effort: effort || undefined, repo, permission_mode: effectivePerm, isolation: iso, worker_id: pinned?.id, failover: iso === 'worktree' && failover, review: reviewForRequest, ...(await attachments.payload()), start_at: startAt || undefined })
 			});
 			task = '';
 			startAt = '';
+			reviewOverride = null;
 			attachments.clear();
 			void fleet.refresh();
 			await goto('#/runs/' + r.id);
@@ -388,6 +405,10 @@
 						{iso}
 						oniso={(v) => (iso = v)}
 						bind:failover
+						review={projects.reviewAvailable ? review : undefined}
+						defaultReview={projectReview}
+						pairing={projectPairing}
+						onreview={(v) => (reviewOverride = v)}
 					/>
 					<StartAtPicker bind:value={startAt} />
 					</div>
@@ -418,6 +439,7 @@
 						Runs with {agentName(agent)} on <span class="text-foreground">{target.display_name}</span>{#if warning}, <span class="text-err-ink">{warning}</span>{/if}
 					{/if}{effectivePerm === 'bypassPermissions' ? ' with full access' : ''}{iso === 'worktree' ? ', on a new branch so your checkout stays untouched.' : ', directly in the checkout.'}
 					{#if startAt}<br />Starts <span class="text-foreground">{startTime(startAt, fleet.now)}</span>; until then no machine picks it up, and you can start it early or cancel it from its page.{/if}
+					{#if activeReviewer}<br />Reviewed by <span class="text-foreground">{agentName(activeReviewer)}</span> when it finishes.{/if}
 					{#if iso === 'worktree' && failover}<br />If that machine drops, the task moves to another one; its branch is pushed to origin as it goes.{/if}
 				{/if}
 			</p>
@@ -471,6 +493,7 @@
 				<ul class="flex flex-col">
 					{#each recent as r (r.id)}
 						{@const asking = !!r.pending_approvals && (r.thread_status === 'running' || r.thread_status === 'queued')}
+						{@const rev = reviewState(r)}
 						<li>
 							<a href="#/runs/{r.id}" class="group flex items-center gap-3 rounded-lg px-2 py-2.5 text-[13px] hover:bg-accent/60">
 								{#if asking}
@@ -481,8 +504,8 @@
 								<span class="min-w-0 flex-1 truncate">{r.task}</span>
 								{#if r.follow_ups}<span class="tnum hidden shrink-0 text-xs text-muted-foreground sm:inline">{r.follow_ups + 1} messages</span>{/if}
 								<span class="hidden shrink-0 font-mono text-[12px] text-muted-foreground sm:inline">{repoLabel(r.repo)}</span>
-								<span class="tnum min-w-16 shrink-0 text-right text-xs {asking ? 'font-medium text-queue-ink' : 'text-muted-foreground'}">
-									{asking ? 'Needs you' : r.thread_status === 'running' ? duration(r.started_at, null, fleet.now) : rel(r.last_activity_at, fleet.now)}
+								<span class="tnum min-w-16 shrink-0 text-right text-xs {asking ? 'font-medium text-queue-ink' : rev?.inReview ? 'font-medium text-run-ink' : 'text-muted-foreground'}">
+									{asking ? 'Needs you' : rev?.inReview ? 'In review' : r.thread_status === 'running' ? duration(r.started_at, null, fleet.now) : rel(r.last_activity_at, fleet.now)}
 								</span>
 							</a>
 						</li>

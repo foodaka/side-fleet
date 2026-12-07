@@ -4,8 +4,9 @@
 	import { goto } from '$app/navigation';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
-	import { AGENTS, WORKSPACES, agentName, permHint, permName, permsFor, plural } from '../format';
-	import { reviewerFor, settingChoice } from '../review';
+	import { AGENTS, WORKSPACES, agentName, hasAgent, permHint, permName, permsFor, plural } from '../format';
+	import { FALLBACK_ORDER, reviewerFor, settingChoice } from '../review';
+	import { isSignedOut } from '../signin.svelte';
 	import type { AgentId, ReviewSetting, Worker } from '../types';
 	import AgentIcon from './AgentIcon.svelte';
 
@@ -64,19 +65,46 @@
 	const showMachines = $derived(machines.length > 1);
 	const showFailover = $derived(iso === 'worktree');
 	const showReview = $derived(review !== undefined && !!onreview);
-	const autoReviewer = $derived(reviewerFor(agent, 'auto', pairing) ?? 'codex');
+	const reviewTargets = $derived(pinned ? [pinned] : machines);
+	const reviewMachineName = $derived(reviewTargets.length === 1 ? reviewTargets[0].display_name : '');
+	const installedReviewers = $derived(
+		AGENTS.filter((a) => a.id !== agent && reviewTargets.some((w) => hasAgent(w, a.id))).map((a) => {
+			const ready = reviewTargets.some((w) => hasAgent(w, a.id) && !isSignedOut(w, a.id));
+			const why = ready
+				? ''
+				: reviewMachineName
+					? `Signed out on ${reviewMachineName}`
+					: 'Signed out on these machines';
+			return { ...a, why };
+		})
+	);
+	const usableReviewers = $derived(installedReviewers.filter((a) => !a.why));
+	const autoReviewer = $derived.by((): AgentId | null => {
+		const paired = reviewerFor(agent, 'auto', pairing);
+		if (paired && usableReviewers.some((a) => a.id === paired)) return paired;
+		return FALLBACK_ORDER.find((id) => id !== agent && usableReviewers.some((a) => a.id === id)) ?? null;
+	});
 	const reviewChoice = $derived.by(() => {
+		if (!installedReviewers.length) return 'off' as const;
 		const c = settingChoice(review);
-		return c === agent ? 'auto' : c;
+		if (c === 'off') return 'off' as const;
+		if (c === 'auto' || c === agent) return autoReviewer ? ('auto' as const) : ('off' as const);
+		const picked = installedReviewers.find((a) => a.id === c && !a.why);
+		if (picked) return picked.id;
+		return autoReviewer ? ('auto' as const) : ('off' as const);
 	});
 	const defaultReviewChoice = $derived.by(() => {
+		if (!installedReviewers.length) return 'off' as const;
 		const c = settingChoice(defaultReview);
-		return c === agent ? 'auto' : c;
+		if (c === 'off') return 'off' as const;
+		if (c === 'auto' || c === agent) return autoReviewer ? ('auto' as const) : ('off' as const);
+		const picked = installedReviewers.find((a) => a.id === c && !a.why);
+		if (picked) return picked.id;
+		return autoReviewer ? ('auto' as const) : ('off' as const);
 	});
 	const reviewSummary = $derived(
 		reviewChoice === 'off' ? 'Off' : reviewChoice === 'auto' ? 'Auto' : agentName(reviewChoice)
 	);
-	const otherAgents = $derived(AGENTS.filter((a) => a.id !== agent));
 
 	function pickReview(v: string) {
 		if (!onreview) return;
@@ -94,7 +122,7 @@
 			showReview && reviewChoice !== defaultReviewChoice
 				? reviewChoice === 'off'
 					? 'No review'
-					: `Review: ${reviewChoice === 'auto' ? agentName(autoReviewer) : agentName(reviewChoice)}`
+					: `Review: ${reviewChoice === 'auto' ? (autoReviewer ? agentName(autoReviewer) : 'Auto') : agentName(reviewChoice)}`
 				: '',
 			showFailover && failover ? 'Moves if it drops' : ''
 		].filter(Boolean)
@@ -170,16 +198,31 @@
 						<DropdownMenu.RadioItem value="off" closeOnSelect>
 							<span class="flex flex-col"><span>Off</span><span class={hint}>Don’t review when it finishes</span></span>
 						</DropdownMenu.RadioItem>
-						<DropdownMenu.RadioItem value="auto" closeOnSelect>
-							<span class="flex flex-col"><span>Auto</span><span class={hint}>{agentName(autoReviewer)} reviews {agentName(agent)}</span></span>
-						</DropdownMenu.RadioItem>
-						<DropdownMenu.Separator />
-						{#each otherAgents as a (a.id)}
-							<DropdownMenu.RadioItem value={a.id} closeOnSelect>
-								<AgentIcon agent={a.id} class="mt-0.5 self-start" />
-								<span class="flex flex-col"><span>{a.name}</span><span class={hint}>{a.name} reviews {agentName(agent)}</span></span>
+						{#if installedReviewers.length}
+							<DropdownMenu.RadioItem value="auto" disabled={!autoReviewer} closeOnSelect>
+								<span class="flex flex-col">
+									<span>Auto</span>
+									<span class={hint}>
+										{#if autoReviewer}
+											{agentName(autoReviewer)} reviews {agentName(agent)}
+										{:else}
+											{reviewMachineName ? `Other agents on ${reviewMachineName} are signed out` : 'Other agents on these machines are signed out'}
+										{/if}
+									</span>
+								</span>
 							</DropdownMenu.RadioItem>
-						{/each}
+							<DropdownMenu.Separator />
+							{#each installedReviewers as a (a.id)}
+								<DropdownMenu.RadioItem value={a.id} disabled={!!a.why} closeOnSelect>
+									<AgentIcon agent={a.id} class="mt-0.5 self-start" />
+									<span class="flex flex-col"><span>{a.name}</span><span class={hint}>{a.why || `${a.name} reviews ${agentName(agent)}`}</span></span>
+								</DropdownMenu.RadioItem>
+							{/each}
+						{:else}
+							<p class="px-2 py-1.5 text-xs text-muted-foreground">
+								{reviewMachineName ? `No other agent on ${reviewMachineName} to review with` : 'No other agent available to review with'}
+							</p>
+						{/if}
 					</DropdownMenu.RadioGroup>
 				</DropdownMenu.SubContent>
 			</DropdownMenu.Sub>

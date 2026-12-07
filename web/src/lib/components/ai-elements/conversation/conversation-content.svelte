@@ -7,6 +7,8 @@
 		HTMLAttributes<HTMLDivElement>
 	> {
 		children?: Snippet;
+		/** Keep the scroller pinned to the bottom (default true). When false, start at the top. */
+		follow?: boolean;
 	}
 </script>
 
@@ -18,6 +20,7 @@
 		class: className,
 		children,
 		ref = $bindable(null),
+		follow = true,
 		...restProps
 	}: ConversationContentProps = $props();
 
@@ -30,9 +33,17 @@
 			if (element) {
 				// Follow the element that actually scrolls: a [data-scroller] wrapper when there is one.
 				context.setElement(element.closest<HTMLElement>("[data-scroller]") ?? element);
-				// Initial scroll to bottom
-				context.scrollToBottom("auto");
+				if (follow) context.scrollToBottom("auto");
+				else context.scrollToTop();
 			}
+		}
+	);
+	watch(
+		() => follow,
+		() => {
+			if (!element) return;
+			if (follow) context.scrollToBottom("auto");
+			else context.scrollToTop();
 		}
 	);
 </script>

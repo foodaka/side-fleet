@@ -211,3 +211,48 @@ export function reviewState(summary: { review?: ReviewSummaryState | null } | nu
 
 	return { state, inReview, agent, verdict, summary: summaryText, setting };
 }
+
+/**
+ * Remove the last fenced `json` block from a review run’s text once its verdict is parsed,
+ * keeping all surrounding prose and any earlier code blocks intact.
+ */
+export function stripVerdictBlock(text: string): string {
+	const lines = text.split('\n');
+	let lastStart = -1;
+	let lastEnd = -1;
+
+	let i = 0;
+	while (i < lines.length) {
+		const open = /^\s*(`{3,}|~{3,})([^\n]*)$/.exec(lines[i]);
+		if (!open) {
+			i++;
+			continue;
+		}
+		const fence = open[1];
+		const info = open[2].trim().toLowerCase();
+		const ch = fence[0];
+		const minLen = fence.length;
+		let j = i + 1;
+		while (j < lines.length) {
+			const trimmed = lines[j].trim();
+			if (trimmed.length >= minLen && [...trimmed].every((c) => c === ch)) break;
+			j++;
+		}
+		if (j < lines.length) {
+			if (info === 'json' || info.startsWith('json ')) {
+				lastStart = i;
+				lastEnd = j;
+			}
+			i = j + 1;
+		} else {
+			break;
+		}
+	}
+
+	if (lastStart < 0) return text;
+	const before = lines.slice(0, lastStart).join('\n').replace(/\s+$/, '');
+	const after = lines.slice(lastEnd + 1).join('\n').replace(/^\s+/, '');
+	if (!before) return after;
+	if (!after) return before;
+	return `${before}\n\n${after}`;
+}

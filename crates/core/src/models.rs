@@ -157,6 +157,9 @@ pub struct Run {
     /// that doesn't send it predates the control plane: `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enforcement: Option<String>,
+    /// On a root run: the brief file this task came from (`{path, title, sha256}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<Value>,
 }
 
 /// A GitHub pull request for a thread's branch. Everything after `state` is what the
@@ -910,6 +913,15 @@ mod identity_tests {
 
 // ---- developer API wire types ----
 
+/// The brief file a task came from (`{path, title, sha256}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BriefRef {
+    pub path: String,
+    pub title: String,
+    #[serde(default)]
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateRunRequest {
     pub task: String,
@@ -946,6 +958,12 @@ pub struct CreateRunRequest {
     /// `MAX_START_DELAY_DAYS` ahead). Absent: as soon as a machine can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_at: Option<DateTime<Utc>>,
+    /// The brief file this task came from (`{path, title, sha256}`). Root runs only, not in rooms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<BriefRef>,
+    /// Queue a brief again even when its latest task succeeded.
+    #[serde(default)]
+    pub again: bool,
 }
 
 /// How far ahead a task can be scheduled to start.

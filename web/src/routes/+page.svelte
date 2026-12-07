@@ -16,7 +16,7 @@
 	import { fleet } from '#lib/sf/state.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
 	import { AGENTS, MODELS, permsFor, agentName, defaultModel, effortValid, hasAgent, machineModels, modelValid, rel, duration, repoKey, repoLabel, startTime, plural } from '#lib/sf/format';
-	import { FALLBACK_ORDER, reviewerBlocked, reviewerFor, reviewState, settingChoice, toApiReview } from '#lib/sf/review';
+	import { FALLBACK_ORDER, reviewForRequest, reviewerBlocked, reviewerFor, reviewState, settingChoice } from '#lib/sf/review';
 	import type { AgentId, ReviewSetting } from '#lib/sf/types';
 	import AddMachine from '#lib/sf/ui/AddMachine.svelte';
 	import Onboarding from '#lib/sf/ui/Onboarding.svelte';
@@ -164,16 +164,7 @@
 		return FALLBACK_ORDER.find((id) => id !== agent && canReviewWith(id)) ?? null;
 	});
 	/** Only send `review` when the person overrode the project's default, so a stale tab never beats a newer project setting. */
-	const reviewForRequest = $derived.by(() => {
-		if (!projects.reviewAvailable || reviewOverride === null) return undefined;
-		const apiVal = toApiReview(reviewOverride);
-		if (typeof apiVal === 'object') {
-			if (apiVal.agent === agent || !canReviewWith(apiVal.agent)) {
-				return activeReviewer ? 'auto' : 'off';
-			}
-		}
-		return apiVal;
-	});
+	const reviewRequest = $derived(projects.reviewAvailable ? reviewForRequest(reviewOverride, agent) : undefined);
 	function pickReview(v: ReviewSetting) {
 		reviewOverride = settingChoice(v) === settingChoice(projectReview) ? null : v;
 	}
@@ -239,7 +230,7 @@
 		try {
 			const r = await api<{ id: string }>('/v1/runs', {
 				method: 'POST',
-				body: JSON.stringify({ task: task.trim(), agent, model, effort: effort || undefined, repo, permission_mode: effectivePerm, isolation: iso, worker_id: pinned?.id, failover: iso === 'worktree' && failover, review: reviewForRequest, ...(await attachments.payload()), start_at: startAt || undefined })
+				body: JSON.stringify({ task: task.trim(), agent, model, effort: effort || undefined, repo, permission_mode: effectivePerm, isolation: iso, worker_id: pinned?.id, failover: iso === 'worktree' && failover, review: reviewRequest, ...(await attachments.payload()), start_at: startAt || undefined })
 			});
 			task = '';
 			startAt = '';

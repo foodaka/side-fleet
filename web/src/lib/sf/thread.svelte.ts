@@ -347,7 +347,16 @@ export class Thread {
 		if (opts?.model !== undefined) body.model = opts.model;
 		if (opts?.effort !== undefined) body.effort = opts.effort;
 		if (opts?.focus?.trim()) body.focus = opts.focus.trim();
-		await this.#action(`/v1/runs/${this.root!.id}/review`, body);
+		const r = await api<{ id: string }>(`/v1/runs/${this.root!.id}/review`, {
+			method: 'POST',
+			body: JSON.stringify(body)
+		});
+		// It is started now: not being able to show its run yet isn't a failure to start.
+		try {
+			await this.#adopt(r.id);
+		} catch {
+			void this.sync();
+		}
 		void fleet.refresh();
 	}
 

@@ -207,7 +207,7 @@
 	const REVIEW_SLASH_COMMAND = [
 		{ name: 'review', description: 'Review the latest work with another agent', usage: '/review [agent] [focus note]' }
 	];
-	const canReviewNow = $derived(!theirs && reviewSupported && !!thread?.canReviewNow && !unsent);
+	const canReviewNow = $derived(!theirs && reviewSupported && !!thread?.canReviewNow && !working && !unsent);
 	const reviewCommand = $derived(canReviewNow ? parseReviewCommand(reply.trim(), AGENTS) : null);
 	/** The Review button shows on your own threads; while it has to wait it stays, disabled with the reason. */
 	const reviewable = $derived(
@@ -248,6 +248,10 @@
 		if (!thread || !text || sending) return;
 		const cmd = canReviewNow ? parseReviewCommand(text, AGENTS) : null;
 		if (cmd) {
+			if (attachments.items.length) {
+				toast.error('Attachments are not sent with /review');
+				return;
+			}
 			if (cmd.agent) {
 				if (cmd.agent === reviewWorkAgent) {
 					toast.error('Pick another agent to review', {
@@ -272,7 +276,7 @@
 					...(cmd.agent ? { agent: cmd.agent } : {}),
 					...(cmd.focus ? { focus: cmd.focus } : {})
 				});
-				reply = '';
+				if (reply.trim() === text) reply = '';
 			} catch (err) {
 				toast.error('Could not start review', { description: (err as Error).message });
 			} finally {

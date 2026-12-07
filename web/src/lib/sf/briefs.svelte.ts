@@ -48,6 +48,7 @@ class BriefsStore {
 	#unavailableAt = 0;
 	#inFlight: Promise<void> | null = null;
 	#inFlightKey = '';
+	#inFlightId = 0;
 
 	#onVisibility = () => {
 		if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -147,6 +148,7 @@ class BriefsStore {
 		}
 
 		const needAll = !repo || !this.loaded || both;
+		const id = ++this.#inFlightId;
 		if (loud) this.refreshing = true;
 
 		const task = (async () => {
@@ -194,7 +196,7 @@ class BriefsStore {
 				else this.error = msg;
 				if (loud) toast.error('Couldn’t refresh briefs', { description: msg });
 			} finally {
-				if (this.#inFlight === task) {
+				if (this.#inFlightId === id) {
 					this.#inFlight = null;
 					this.#inFlightKey = '';
 				}

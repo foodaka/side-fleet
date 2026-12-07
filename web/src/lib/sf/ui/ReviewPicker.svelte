@@ -18,8 +18,7 @@
 		pairing = null,
 		machines = [],
 		machine = '',
-		onreview,
-		size = 'default'
+		onreview
 	}: {
 		agent: AgentId;
 		/** Cross-model review setting for this task. */
@@ -33,7 +32,6 @@
 		/** Pinned machine id, or '' for any of `machines`. */
 		machine?: string;
 		onreview: (r: ReviewSetting) => void;
-		size?: 'default' | 'sm';
 	} = $props();
 
 	const pinned = $derived(machines.find((w) => w.id === machine));
@@ -68,13 +66,12 @@
 	}
 
 	const choices = $derived(reviewerChoices(AGENTS, agent, whyNotReview));
-	const readyAgents = $derived(choices.filter((c) => !c.why).map((c) => c.id));
 	const anyInstalled = $derived(AGENTS.some((a) => a.id !== agent && targets.some((w) => hasAgent(w, a.id))));
 	const autoReviewer = $derived(likelyReviewer(reviewerFor(agent, 'auto', pairing), choices));
-	const reviewChoice = $derived(reviewChoiceFor(review, agent, readyAgents));
-	const defaultReviewChoice = $derived(reviewChoiceFor(defaultReview, agent, readyAgents));
+	const reviewChoice = $derived(reviewChoiceFor(review, agent));
+	const defaultReviewChoice = $derived(reviewChoiceFor(defaultReview, agent));
 	const changed = $derived(reviewChoice !== defaultReviewChoice);
-	const pillLabel = $derived(reviewPillLabel(reviewChoice, autoReviewer));
+	const pillLabel = $derived(reviewPillLabel(reviewChoice));
 
 	const autoHint = $derived.by(() => {
 		if (autoReviewer) return `${agentName(autoReviewer)} reviews ${agentName(agent)}`;
@@ -100,13 +97,12 @@
 		else onreview({ agent: v as AgentId, model: '', effort: null });
 	}
 
-	const text = $derived(size === 'sm' ? 'text-xs' : 'text-[13px]');
 	const hint = 'text-xs text-muted-foreground';
 </script>
 
 <DropdownMenu.Root>
 	<DropdownMenu.Trigger
-		class="inline-flex {size === 'sm' ? 'h-7' : 'h-8'} min-w-0 items-center gap-1.5 rounded-full px-2.5 {text} {changed ? 'text-foreground' : 'text-muted-foreground'} transition-colors hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
+		class="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-full px-2.5 text-[13px] {changed ? 'text-foreground' : 'text-muted-foreground'} transition-colors hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
 		aria-label={pillLabel}
 		title={triggerTitle}
 	>

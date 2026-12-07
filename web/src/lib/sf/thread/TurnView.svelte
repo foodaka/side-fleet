@@ -14,7 +14,7 @@
 	import CircleX from '@lucide/svelte/icons/circle-x';
 	import { fleet } from '../state.svelte';
 	import { agentModel, agentName, clock, durationMs, effortName, modelName, permName, repoLabel, scheduled, startTime, until, plural } from '../format';
-	import { MAX_AUTO_REVIEWS, stripVerdictBlock } from '../review';
+	import { MAX_AUTO_REVIEWS, focusNoteFromTask, stripVerdictBlock } from '../review';
 	import ToolGroup from './ToolGroup.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
 	import PolicyNote from './PolicyNote.svelte';
@@ -136,6 +136,7 @@
 	const meta = $derived(
 		[run.parent_id ? null : clock(run.created_at), run.permission_mode ? permName(run.permission_mode) : null, run.effort ? `${effortName(run.agent, run.effort)} effort` : null, !run.parent_id && run.isolation === 'checkout' ? 'In place' : null].filter(Boolean)
 	);
+	const reviewFocus = $derived(isReview ? focusNoteFromTask(run.task) : null);
 	const reviewError = $derived.by(() => {
 		if (!isReview) return '';
 		const note = turn.items.findLast((it) => it.kind === 'note' && it.tone === 'err');
@@ -230,6 +231,9 @@
 				{/if}
 				<span class="tnum text-faint">· {clock(run.created_at)}</span>
 			</div>
+			{#if reviewFocus}
+				<p class="text-xs whitespace-pre-wrap text-muted-foreground">Focus: {reviewFocus}</p>
+			{/if}
 			{#if turn.reviewStarted?.fellBack && turn.reviewStarted.wanted}
 				<p class="text-xs text-muted-foreground">
 					{#if turn.reviewStarted.machine || turn.machine}

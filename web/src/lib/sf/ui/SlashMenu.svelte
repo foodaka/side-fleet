@@ -3,6 +3,7 @@
 	// goes to, shown while the message is just `/` and a word. The composer
 	// passes its keys through `keydown` first so arrows, Enter and Tab pick here.
 	import { matchCommands, slashCommands, slashQuery } from '#lib/sf/slash';
+	import { matchLocalCommands } from '#lib/sf/review';
 	import type { SlashCommand } from '#lib/sf/types';
 
 	let {
@@ -48,7 +49,7 @@
 		})
 	);
 	const extraNames = $derived(new Set(extra.map((c) => c.name.toLowerCase())));
-	const extraMatches = $derived(query !== null ? matchCommands(extraCommands, query) : []);
+	const extraMatches = $derived(query !== null ? matchLocalCommands(extraCommands, query) : []);
 	const remoteMatches = $derived(
 		hasRemote && list && query !== null
 			? matchCommands(
@@ -141,6 +142,10 @@
 			{/each}
 			{#if hasRemote && list === null}
 				<p class="px-3 py-1.5 text-xs text-muted-foreground">Loading skills…</p>
+			{:else if hasRemote && query === '' && failed}
+				<p class="px-3 py-1.5 text-xs text-muted-foreground">Couldn't load this machine's skills.</p>
+			{:else if hasRemote && query === '' && !list?.length}
+				<p class="px-3 py-1.5 text-xs text-muted-foreground">This machine hasn't listed its skills yet. Update Sidefleet there to see them here.</p>
 			{/if}
 		{:else if hasRemote && list === null}
 			<p class="px-3 py-2 text-[13px] text-muted-foreground">Loading skills…</p>

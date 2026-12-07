@@ -156,6 +156,34 @@ export function reviewButtonLabel(hasReviewOfLatestWork: boolean): string {
 	return hasReviewOfLatestWork ? 'Review again' : 'Review';
 }
 
+/** Why the Review button is shown but can't be pressed now; empty when it can. */
+export function reviewOffReason(s: {
+	/** The run that is queued or running is a review. */
+	inReview?: boolean;
+	/** Something is queued or running in the thread. */
+	working?: boolean;
+	/** A message is on its way to the server, or couldn't be sent. */
+	unsent?: boolean;
+	/** Every other agent is blocked on the thread's machine. */
+	noReviewer?: boolean;
+}): string {
+	if (s.inReview) return 'Waiting for the review to finish';
+	if (s.working) return 'Waiting for the agent to finish';
+	if (s.unsent) return "Your message hasn't been sent yet";
+	if (s.noReviewer) return 'No other agent can review on this machine';
+	return '';
+}
+
+/** Whether a thread in the task list already has a review of its latest work run. */
+export function hasReviewOfLatestWork(
+	summary: { review?: ReviewSummaryState | null; latest_work_id?: string | null } | null | undefined
+): boolean {
+	const review = summary?.review;
+	// A skipped review never ran.
+	if (!review?.state || review.state === 'skipped' || review.stale) return false;
+	return !review.review_of || !summary?.latest_work_id || review.review_of === summary.latest_work_id;
+}
+
 /** What the page knows about an agent on the thread's machine. */
 export interface ReviewerStatus {
 	installed: boolean;

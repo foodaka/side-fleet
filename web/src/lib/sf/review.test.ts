@@ -7,9 +7,11 @@ import {
 	canFix,
 	defaultPairing,
 	fixLabel,
+	hasReviewOfLatestWork,
 	isReviewEnabled,
 	likelyReviewer,
 	reviewButtonLabel,
+	reviewOffReason,
 	reviewState,
 	reviewerBlocked,
 	reviewerChoices,
@@ -119,6 +121,46 @@ describe('reviewButtonLabel', () => {
 	it('says again once the latest work run has a review', () => {
 		assert.equal(reviewButtonLabel(false), 'Review');
 		assert.equal(reviewButtonLabel(true), 'Review again');
+	});
+});
+
+describe('reviewOffReason', () => {
+	it('is empty when a review can start', () => {
+		assert.equal(reviewOffReason({}), '');
+		assert.equal(reviewOffReason({ inReview: false, working: false, unsent: false, noReviewer: false }), '');
+	});
+
+	it('gives the reason it has to wait', () => {
+		assert.equal(reviewOffReason({ working: true, inReview: true }), 'Waiting for the review to finish');
+		assert.equal(reviewOffReason({ working: true }), 'Waiting for the agent to finish');
+		assert.equal(reviewOffReason({ unsent: true }), "Your message hasn't been sent yet");
+		assert.equal(reviewOffReason({ noReviewer: true }), 'No other agent can review on this machine');
+	});
+
+	it('says what is running before anything else', () => {
+		assert.equal(reviewOffReason({ working: true, unsent: true, noReviewer: true }), 'Waiting for the agent to finish');
+	});
+});
+
+describe('hasReviewOfLatestWork', () => {
+	it('is false without a review', () => {
+		assert.equal(hasReviewOfLatestWork(undefined), false);
+		assert.equal(hasReviewOfLatestWork({}), false);
+		assert.equal(hasReviewOfLatestWork({ review: null }), false);
+		assert.equal(hasReviewOfLatestWork({ review: { setting: 'auto', state: null } }), false);
+		assert.equal(hasReviewOfLatestWork({ review: { setting: 'auto', state: 'skipped' } }), false);
+	});
+
+	it('is true once a review of the latest work has started, however it ended', () => {
+		assert.equal(hasReviewOfLatestWork({ review: { state: 'queued' } }), true);
+		assert.equal(hasReviewOfLatestWork({ review: { state: 'done', verdict: 'fix' } }), true);
+		assert.equal(hasReviewOfLatestWork({ review: { state: 'failed' } }), true);
+		assert.equal(hasReviewOfLatestWork({ latest_work_id: 'work-1', review: { state: 'done', review_of: 'work-1' } }), true);
+	});
+
+	it('is false once newer work has run', () => {
+		assert.equal(hasReviewOfLatestWork({ review: { state: 'done', stale: true } }), false);
+		assert.equal(hasReviewOfLatestWork({ latest_work_id: 'work-2', review: { state: 'done', review_of: 'work-1' } }), false);
 	});
 });
 

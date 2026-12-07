@@ -15,7 +15,7 @@
 	import { api } from '#lib/sf/api';
 	import type { AgentId, MergeMethod, PrOptions, ReviewSetting, Run } from '#lib/sf/types';
 	import { AGENTS, agentName, defaultModel, duration, hasAgent, machineModels, modelValid, repoLabel, scheduled, startTime } from '#lib/sf/format';
-	import { isReviewEnabled, likelyReviewer, reviewerBlocked, reviewerChoices, reviewerFor, toApiReview } from '#lib/sf/review';
+	import { MAX_REVIEWS, isReviewEnabled, likelyReviewer, reviewOffReason, reviewerBlocked, reviewerChoices, reviewerFor, toApiReview } from '#lib/sf/review';
 	import { control } from '#lib/sf/control.svelte';
 	import { projects } from '#lib/sf/projects.svelte';
 	import { isSignedOut } from '#lib/sf/signin.svelte';
@@ -201,7 +201,14 @@
 	const choices = $derived(reviewerChoices(AGENTS, reviewWorkAgent, whyNotReview));
 	/** Who reviews when you don't pick: the pairing, or the agent the server falls back to. */
 	const reviewer = $derived(likelyReviewer(reviewerFor(reviewWorkAgent, 'auto', reviewPairing), choices));
-	const reviewable = $derived(!theirs && reviewSupported && !!thread?.canReviewNow);
+	/** Something is queued or running (a run can still be going when the latest, queued behind it, was cancelled). */
+	const working = $derived(live || latest?.status === 'running');
+	const unsent = $derived(!!thread?.outbox.length);
+	/** The Review button shows on your own threads; while it has to wait it stays, disabled with the reason. */
+	const reviewable = $derived(
+		!theirs && reviewSupported && !!thread && (thread.canReviewNow || ((working || unsent) && thread.reviewCount < MAX_REVIEWS))
+	);
+	const reviewWhy = $derived(reviewOffReason({ inReview: working && !!latest?.review_of, working, unsent, noReviewer: !reviewer }));
 	let startingReview = $state(false);
 	let togglingReview = $state(false);
 	/** Start a review; the button that asked says why when it can't. */
@@ -441,7 +448,7 @@
 						</button>
 					{/if}
 					{#if reviewable}
-						<ReviewButton again={!!thread.latestReview} {reviewer} {choices} busy={startingReview} onstart={startReview} />
+						<ReviewButton again={!!thread.latestReview} {reviewer} {choices} busy={startingReview} why={reviewWhy} onstart={startReview} />
 					{/if}
 					{#if !theirs && reviewSupported}
 						<label for="thread-review-toggle" class="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground hover:text-foreground" title={reviewToggleTitle}>
@@ -527,6 +534,8 @@
 							{reviewable}
 							{reviewer}
 							reviewing={startingReview}
+							reviewAgain={!!thread.latestReview}
+							{reviewWhy}
 							onreviewwith={() => startReview()}
 						/>
 					{/if}

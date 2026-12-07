@@ -47,6 +47,8 @@
 		reviewable = false,
 		reviewer = null,
 		reviewing = false,
+		reviewAgain = false,
+		reviewWhy = '',
 		onreviewwith
 	}: {
 		pr: PullRequest | null;
@@ -74,12 +76,16 @@
 		/** Put a request to the agent in the reply box. */
 		onask?: (text: string) => void;
 		onmerge?: (method: MergeMethod) => void;
-		/** Another agent can review the thread's work now. */
+		/** Offer a review of the thread's work by another agent. */
 		reviewable?: boolean;
 		/** The agent that would review it. */
 		reviewer?: AgentId | null;
 		/** A review is being started. */
 		reviewing?: boolean;
+		/** The latest work already has a review. */
+		reviewAgain?: boolean;
+		/** Why the review can't start now; empty when it can. */
+		reviewWhy?: string;
 		/** Have another agent review the thread's work. Throws what the server said. */
 		onreviewwith?: () => Promise<void>;
 	} = $props();
@@ -175,7 +181,7 @@
 
 {#snippet reviewAction()}
 	{#if offerReview && onreviewwith}
-		<ReviewButton variant="text" label={reviewer ? `Review with ${agentName(reviewer)}` : 'Review'} {reviewer} busy={reviewing} onstart={() => onreviewwith()} class="ml-auto" />
+		<ReviewButton variant="text" label={reviewer && !reviewAgain ? `Review with ${agentName(reviewer)}` : ''} again={reviewAgain} {reviewer} busy={reviewing} why={reviewWhy} onstart={() => onreviewwith()} class="ml-auto" />
 	{/if}
 {/snippet}
 

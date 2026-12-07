@@ -57,11 +57,21 @@ it. It calls `thread.fix()`, which posts to `/v1/runs/<review id>/fix` with no b
 
 ## Not done
 
-- While something runs, Review is hidden on the run page, as you asked. The spec says disabled with
-  the reason.
-- The Pull requests page doesn't know whether a thread can be reviewed, so every open row with a
-  thread has the button and the server's error says why not.
+- The Pull requests page leaves the review cap and failed work to the server's error. It also can't
+  tell that a thread is busy or a teammate's when the thread isn't in the task list (archived, or
+  past the latest 100).
 - "Sent to Claude Code" lasts until the page reloads. After that the card shows no button.
 - No before and after screenshots, and nothing in `macos/` (the spec leaves the Mac app out).
+
+## After the review
+
+Not compiled or run either.
+
+1. `ReviewButton` has `why`: on your own threads it stays visible while something runs or a message is unsent, disabled with the reason (header and pull request section). It is still hidden at the cap.
+2. Pull requests page: hidden on a teammate's thread, disabled while the thread is queued or running, and "Review started" from a successful press until the task list refreshes.
+3. When every other agent is blocked, the button is disabled with "No other agent can review on this machine".
+4. `fix()` counts as sent once the POST returns. If loading the run then fails it runs `sync()`, since nothing else would at that point.
+5. "Review again" shows in all three places; the Pull requests page works it out with the new `hasReviewOfLatestWork`.
+6. `outline` (Pull requests page) and `text` (pull request section) are used, so they stay. I removed the menu button's styles for them, which never ran.
 
 Web round done.

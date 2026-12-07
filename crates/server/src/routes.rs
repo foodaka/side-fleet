@@ -933,8 +933,12 @@ async fn stop_run(
         own_thread(&state, &caller, id).await?;
     }
     let (run, ev) = db::request_stop(&state.pool, caller.org_id(), id).await?.ok_or_else(not_found)?;
+    let had_ev = ev.is_some();
     if let Some(ev) = ev {
         state.events.publish(ev);
+    }
+    if had_ev && run.review_of.is_some() && run.status == RunStatus::Stopped {
+        crate::chat_updates::run_finished(&state, caller.org_id(), &run);
     }
     tracing::info!(run_id = %id, status = run.status.as_str(), "stop requested");
     Ok(Json(run))

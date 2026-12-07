@@ -11,7 +11,7 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { toast } from 'svelte-sonner';
 	import { goto } from '$app/navigation';
-	import { untrack } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { fleet } from '../state.svelte';
 	import { projects } from '../projects.svelte';
 	import { api } from '../api';

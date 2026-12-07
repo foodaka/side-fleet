@@ -398,7 +398,7 @@
 					type="button"
 					onclick={() => (forking = true)}
 					title="Start a new thread from here, with any agent and model"
-					class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+					class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
 				><GitFork class="size-3" />Fork from here</button>
 			</div>
 			<ForkDialog bind:open={forking} {run} hasFiles={!!turn.snapshot} />

@@ -4,8 +4,10 @@
 	import { goto } from '$app/navigation';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
-	import { WORKSPACES, permHint, permName, permsFor, plural } from '../format';
-	import type { AgentId, Worker } from '../types';
+	import { AGENTS, WORKSPACES, agentName, permHint, permName, permsFor, plural } from '../format';
+	import { reviewerFor, settingChoice } from '../review';
+	import type { AgentId, ReviewSetting, Worker } from '../types';
+	import AgentIcon from './AgentIcon.svelte';
 
 	let {
 		agent,
@@ -20,6 +22,10 @@
 		iso,
 		oniso,
 		failover = $bindable(false),
+		review,
+		defaultReview = 'off',
+		pairing = null,
+		onreview,
 		size = 'default'
 	}: {
 		agent: AgentId;
@@ -42,6 +48,13 @@
 		oniso?: (w: string) => void;
 		/** "Move if it drops"; only offered on its own branch. */
 		failover?: boolean;
+		/** Cross-model review setting for this task; leave out to hide the section. */
+		review?: ReviewSetting | null;
+		/** The project's default review setting, so only overrides show on the pill. */
+		defaultReview?: ReviewSetting | null;
+		/** The project's reviewer pairing, for the Auto description. */
+		pairing?: Partial<Record<AgentId, AgentId>> | null;
+		onreview?: (r: ReviewSetting) => void;
 		size?: 'default' | 'sm';
 	} = $props();
 
@@ -50,6 +63,27 @@
 	const pinned = $derived(machines.find((w) => w.id === machine));
 	const showMachines = $derived(machines.length > 1);
 	const showFailover = $derived(iso === 'worktree');
+	const showReview = $derived(review !== undefined && !!onreview);
+	const autoReviewer = $derived(reviewerFor(agent, 'auto', pairing) ?? 'codex');
+	const reviewChoice = $derived.by(() => {
+		const c = settingChoice(review);
+		return c === agent ? 'auto' : c;
+	});
+	const defaultReviewChoice = $derived.by(() => {
+		const c = settingChoice(defaultReview);
+		return c === agent ? 'auto' : c;
+	});
+	const reviewSummary = $derived(
+		reviewChoice === 'off' ? 'Off' : reviewChoice === 'auto' ? 'Auto' : agentName(reviewChoice)
+	);
+	const otherAgents = $derived(AGENTS.filter((a) => a.id !== agent));
+
+	function pickReview(v: string) {
+		if (!onreview) return;
+		if (v === 'off') onreview('off');
+		else if (v === 'auto') onreview('auto');
+		else onreview({ agent: v as AgentId, model: '', effort: null });
+	}
 
 	/** What differs from the defaults, in the order the menu lists it. */
 	const changed = $derived(
@@ -57,12 +91,17 @@
 			showMachines && pinned ? pinned.display_name : '',
 			perm && perm !== defaultPerm ? permName(perm) : '',
 			iso && iso !== defaultIso ? WORKSPACES.find((w) => w.id === iso)?.name : '',
+			showReview && reviewChoice !== defaultReviewChoice
+				? reviewChoice === 'off'
+					? 'No review'
+					: `Review: ${reviewChoice === 'auto' ? agentName(autoReviewer) : agentName(reviewChoice)}`
+				: '',
 			showFailover && failover ? 'Moves if it drops' : ''
 		].filter(Boolean)
 	);
 	const summary = $derived(changed.join(' · '));
 	const label = $derived(
-		[showMachines && 'machine', 'permissions', iso && 'workspace'].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase())
+		[showMachines && 'machine', 'permissions', iso && 'workspace', showReview && 'review'].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase())
 	);
 
 	const text = $derived(size === 'sm' ? 'text-xs' : 'text-[13px]');
@@ -117,6 +156,29 @@
 					<DropdownMenu.RadioGroup value={iso} onValueChange={(v) => oniso?.(v)}>
 						{#each WORKSPACES as w (w.id)}
 							<DropdownMenu.RadioItem value={w.id} closeOnSelect><span class="flex flex-col"><span>{w.name}</span><span class={hint}>{w.hint}</span></span></DropdownMenu.RadioItem>
+						{/each}
+					</DropdownMenu.RadioGroup>
+				</DropdownMenu.SubContent>
+			</DropdownMenu.Sub>
+		{/if}
+
+		{#if showReview}
+			<DropdownMenu.Sub>
+				<DropdownMenu.SubTrigger><span class="flex-1">Review</span><span class="max-w-28 truncate {hint}">{reviewSummary}</span></DropdownMenu.SubTrigger>
+				<DropdownMenu.SubContent class="w-72">
+					<DropdownMenu.RadioGroup value={reviewChoice} onValueChange={pickReview}>
+						<DropdownMenu.RadioItem value="off" closeOnSelect>
+							<span class="flex flex-col"><span>Off</span><span class={hint}>Don’t review when it finishes</span></span>
+						</DropdownMenu.RadioItem>
+						<DropdownMenu.RadioItem value="auto" closeOnSelect>
+							<span class="flex flex-col"><span>Auto</span><span class={hint}>{agentName(autoReviewer)} reviews {agentName(agent)}</span></span>
+						</DropdownMenu.RadioItem>
+						<DropdownMenu.Separator />
+						{#each otherAgents as a (a.id)}
+							<DropdownMenu.RadioItem value={a.id} closeOnSelect>
+								<AgentIcon agent={a.id} class="mt-0.5 self-start" />
+								<span class="flex flex-col"><span>{a.name}</span><span class={hint}>{a.name} reviews {agentName(agent)}</span></span>
+							</DropdownMenu.RadioItem>
 						{/each}
 					</DropdownMenu.RadioGroup>
 				</DropdownMenu.SubContent>

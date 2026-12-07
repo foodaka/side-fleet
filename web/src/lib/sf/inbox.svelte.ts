@@ -224,12 +224,20 @@ class Inbox {
 export const held = (i: InboxItem) => i.reason === 'approval_needed';
 
 /** How soon an item wants you: it holds an agent up, something went wrong, or it's finished. */
-const urgency = (i: InboxItem) => (held(i) ? 0 : i.reason === 'finished' ? 2 : 1);
+const urgency = (i: InboxItem) => (held(i) ? 0 : i.reason === 'finished' || i.reason === 'review_ship' ? 2 : 1);
 
 export const inbox = new Inbox();
 
 /** A few words on why it needs you, for the sidebar: the longer labels don't fit beside the project. */
-const SHORT: Record<string, string> = { finished: 'Finished', signed_out: 'Signed out', usage_limit: 'Usage limit', approval_expired: 'Approval expired' };
+const SHORT: Record<string, string> = {
+	finished: 'Finished',
+	signed_out: 'Signed out',
+	usage_limit: 'Usage limit',
+	approval_expired: 'Approval expired',
+	review_ship: 'Ready to ship',
+	review_fix: 'Needs fixes',
+	review_start_over: 'Start over'
+};
 export const shortLabel = (i: InboxItem) => SHORT[i.reason] ?? i.label;
 
 /** "resets <time>" from a usage limit reads better as a local time. */
@@ -243,11 +251,13 @@ export function inboxDetail(d?: string): string {
 export function reasonInk(reason: string): string {
 	switch (reason) {
 		case 'finished':
+		case 'review_ship':
 			return 'text-ok-ink';
 		case 'usage_limit':
 		case 'signed_out':
 		case 'approval_expired':
 		case 'approval_needed':
+		case 'review_fix':
 			return 'text-queue-ink';
 		default:
 			return 'text-err-ink';
@@ -258,10 +268,12 @@ export function reasonInk(reason: string): string {
 export function reasonTone(reason: string): string {
 	switch (reason) {
 		case 'finished':
+		case 'review_ship':
 			return 'bg-ok';
 		case 'usage_limit':
 		case 'signed_out':
 		case 'approval_expired':
+		case 'review_fix':
 			return 'bg-queue';
 		case 'approval_needed':
 			return 'bg-run';

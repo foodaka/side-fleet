@@ -16,7 +16,7 @@
 	import { fleet } from '#lib/sf/state.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
 	import { AGENTS, MODELS, permsFor, agentName, defaultModel, effortValid, hasAgent, machineModels, modelValid, rel, duration, repoKey, repoLabel, startTime, plural } from '#lib/sf/format';
-	import { FALLBACK_ORDER, reviewerFor, reviewState, toApiReview } from '#lib/sf/review';
+	import { FALLBACK_ORDER, reviewerFor, reviewState, settingChoice, toApiReview } from '#lib/sf/review';
 	import type { AgentId, ReviewSetting } from '#lib/sf/types';
 	import AddMachine from '#lib/sf/ui/AddMachine.svelte';
 	import Onboarding from '#lib/sf/ui/Onboarding.svelte';
@@ -149,9 +149,10 @@
 		if (canReviewWith(wanted)) return wanted;
 		return FALLBACK_ORDER.find((id) => id !== agent && canReviewWith(id)) ?? null;
 	});
+	/** Only send `review` when the person overrode the project's default, so a stale tab never beats a newer project setting. */
 	const reviewForRequest = $derived.by(() => {
-		if (!projects.reviewAvailable) return undefined;
-		const apiVal = toApiReview(review);
+		if (!projects.reviewAvailable || reviewOverride === null) return undefined;
+		const apiVal = toApiReview(reviewOverride);
 		if (typeof apiVal === 'object') {
 			if (apiVal.agent === agent || !canReviewWith(apiVal.agent)) {
 				return activeReviewer ? 'auto' : 'off';
@@ -159,6 +160,9 @@
 		}
 		return apiVal;
 	});
+	function pickReview(v: ReviewSetting) {
+		reviewOverride = settingChoice(v) === settingChoice(projectReview) ? null : v;
+	}
 	const models = $derived(machineModels(pinned ? [pinned] : machines, agent));
 	const modelOk = $derived(modelValid(agent, model));
 	const canRun = $derived(!!task.trim() && !!repo && machines.length > 0 && modelOk && !busy);
@@ -421,7 +425,7 @@
 						review={projects.reviewAvailable ? review : undefined}
 						defaultReview={projectReview}
 						pairing={projectPairing}
-						onreview={(v) => (reviewOverride = v)}
+						onreview={pickReview}
 					/>
 					<StartAtPicker bind:value={startAt} />
 					</div>

@@ -190,6 +190,35 @@ describe('reviewState', () => {
 		assert.equal(asObject?.verdict, 'fix');
 		assert.equal(asObject?.summary, 'One test fails.');
 	});
+
+	it('hides stale verdicts after newer work starts or finishes', () => {
+		const runningWork = reviewState({
+			thread_status: 'running',
+			review: { setting: 'auto', state: 'done', agent: 'codex', verdict: 'fix' }
+		});
+		assert.equal(runningWork?.inReview, false);
+		assert.equal(runningWork?.verdict, null);
+
+		const olderReview = reviewState({
+			thread_status: 'succeeded',
+			latest_work_id: 'work-2',
+			review: { setting: 'auto', state: 'done', agent: 'codex', verdict: 'fix', review_of: 'work-1' }
+		});
+		assert.equal(olderReview?.verdict, null);
+
+		const matchingReview = reviewState({
+			thread_status: 'succeeded',
+			latest_work_id: 'work-2',
+			review: { setting: 'auto', state: 'done', agent: 'codex', verdict: 'ship', review_of: 'work-2' }
+		});
+		assert.equal(matchingReview?.verdict, 'ship');
+
+		const flaggedStale = reviewState({
+			thread_status: 'succeeded',
+			review: { setting: 'auto', state: 'done', agent: 'codex', verdict: 'fix', stale: true }
+		});
+		assert.equal(flaggedStale?.verdict, null);
+	});
 });
 
 describe('stripVerdictBlock', () => {

@@ -52,15 +52,6 @@ class StickToBottomContext {
 		el.scrollTo({ top: el.scrollHeight, behavior });
 	};
 
-	scrollToTop = () => {
-		const el = this.#element;
-		this.#stuck = false;
-		if (!el) return;
-		el.scrollTop = 0;
-		this.#lastScrollTop = 0;
-		this.#measure();
-	};
-
 	#measure() {
 		const el = this.#element;
 		if (!el) return 0;
@@ -86,7 +77,7 @@ class StickToBottomContext {
 		if (!el) return;
 		const distance = this.#measure();
 		if (this.#holding && el.scrollTop < this.#lastScrollTop - 1) this.#stuck = false;
-		else if (el.scrollTop > 0 && distance <= AT_BOTTOM) this.#stuck = true;
+		else if (distance <= AT_BOTTOM) this.#stuck = true;
 		this.#lastScrollTop = el.scrollTop;
 	};
 

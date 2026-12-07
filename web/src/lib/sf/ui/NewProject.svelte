@@ -44,7 +44,7 @@
 	let firstBrief = $state('');
 	let nameBox: HTMLInputElement | null = $state(null);
 	let urlBox: HTMLInputElement | null = $state(null);
-	let briefBox: HTMLTextAreaElement | null = $state(null);
+	let briefBox: HTMLElement | null = $state(null);
 
 	/** The folder a name becomes: spaces to dashes, anything else git or the shell would mind dropped. */
 	function folder(n: string) {
@@ -62,7 +62,8 @@
 	const machine = $derived(able.find((w) => w.id === machineId) ?? able[0]);
 	const target = $derived(folder(name));
 	const preview = $derived(treePreview(target || name || 'project'));
-	const picked = $derived(created ? pickAgentFor(created.machine) : null);
+	const createdMachine = $derived(created ? (fleet.myOnline.find((w) => w.id === created!.machine.id) ?? created.machine) : null);
+	const picked = $derived(createdMachine ? pickAgentFor(createdMachine) : null);
 	const path = $derived(machine?.capabilities.new_repos_root ? `${machine.capabilities.new_repos_root.replace(/\/+$/, '')}/${target || '…'}` : '');
 	const taken = $derived(!!target && !!machine?.capabilities.repos?.some((r) => r.name.toLowerCase() === target.toLowerCase()));
 	const canSubmit = $derived(!!machine && !!target && !taken && (mode === 'empty' || !!url.trim()) && !busy);

@@ -412,7 +412,7 @@ pub async fn project_setting(pool: &PgPool, org: Uuid, repo: &str) -> sqlx::Resu
 }
 
 /// Fetch a machine's display name and capabilities in `org`.
-async fn worker_info(pool: &PgPool, org: Uuid, worker_id: &str) -> sqlx::Result<Option<(String, Capabilities)>> {
+pub(crate) async fn worker_info(pool: &PgPool, org: Uuid, worker_id: &str) -> sqlx::Result<Option<(String, Capabilities)>> {
     let row = sqlx::query("SELECT display_name, capabilities FROM workers WHERE id = $1 AND org_id = $2")
         .bind(worker_id)
         .bind(org)

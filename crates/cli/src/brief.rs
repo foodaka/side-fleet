@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -15,6 +16,8 @@ use sha2::{Digest, Sha256};
 use super::fleet;
 
 const HTTP_TIMEOUT_SECS: u64 = 15;
+const MAX_PATH_BYTES: usize = 300;
+const MAX_TITLE_CHARS: usize = 300;
 
 #[derive(Subcommand)]
 pub enum BriefCmd {
@@ -112,13 +115,23 @@ struct ServerBrief {
 }
 
 /// Output entry for `brief list`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ListBriefEntry {
     pub path: String,
     pub title: String,
     pub state: String,
     pub run_id: Option<String>,
     pub url: Option<String>,
+}
+
+/// Result of [`list_briefs`].
+#[derive(Debug, Clone)]
+pub struct ListOutcome {
+    pub root: PathBuf,
+    pub repo: Option<String>,
+    pub briefs: Vec<ListBriefEntry>,
+    pub done: usize,
+    pub warning: Option<String>,
 }
 
 /// Output entry for a queued (or would-be-queued) brief.
@@ -140,6 +153,8 @@ pub struct SkippedEntry {
 #[derive(Debug, Clone, Default)]
 pub struct QueueOpts {
     pub files: Vec<PathBuf>,
+    /// Folder relative file arguments resolve against first (default: repo root).
+    pub base_dir: Option<PathBuf>,
     pub agent: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -155,6 +170,7 @@ pub struct QueueOutcome {
     pub ok: bool,
     pub queued: Vec<QueuedEntry>,
     pub skipped: Vec<SkippedEntry>,
+    pub warnings: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -178,6 +194,7 @@ pub async fn run(cmd: BriefCmd) -> Result<bool> {
         } => {
             let opts = QueueOpts {
                 files,
+                base_dir: None,
                 agent,
                 model,
                 effort,
@@ -257,10 +274,7 @@ pub fn brief_title(contents: &str, file_name: &str) -> String {
 }
 
 fn title_from_filename(file_name: &str) -> String {
-    let stem = file_name
-        .strip_suffix(".md")
-        .or_else(|| file_name.strip_suffix(".MD"))
-        .unwrap_or(file_name);
+    let stem = file_name.strip_suffix(".md").unwrap_or(file_name);
     let b = stem.as_bytes();
     if b.len() > 11
         && b[0..4].iter().all(u8::is_ascii_digit)
@@ -374,16 +388,22 @@ pub fn brief_task(path: &str, contents: &str) -> String {
     let (_, body) = parse_front_matter(contents);
     let body = body.trim_start_matches(['\r', '\n']);
     format!(
-        "Work on the brief in `{path}`. Its full text is below.\n\
-\n\
-- Do what Goal says. Done looks like is how you know you're finished. Stay away from what Avoid says.\n\
-- Run everything under How to check, and say what you ran and what it printed.\n\
-- Read AGENTS.md (or CLAUDE.md) first and follow it.\n\
-- As the last step of your change, move the brief to `briefs/done/{file_name}` (git mv), so\n\
-  merging this work marks the brief done. Don't push to the main branch.\n\
-\n\
----- {path} ----\n\
-{body}"
+        concat!(
+            "Work on the brief in `{path}`. Its full text is below.\n",
+            "\n",
+            "- Do what Goal says. Done looks like is how you know you're finished. Stay away from what Avoid says.\n",
+            "- Run everything under How to check, and say what you ran and what it printed.\n",
+            "- Read AGENTS.md (or CLAUDE.md) first and follow it.\n",
+            "- As the last step of your change, move the brief to `briefs/done/{file_name}` (git mv), so\n",
+            "  merging this work marks the brief done. If the file isn't in your checkout, create\n",
+            "  `briefs/done/{file_name}` with the text below. Don't push to the main branch.\n",
+            "\n",
+            "---- {path} ----\n",
+            "{body}"
+        ),
+        path = path,
+        file_name = file_name,
+        body = body,
     )
 }
 
@@ -393,12 +413,106 @@ pub fn sha256_hex_bytes(bytes: &[u8]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Match lowercase `.md` brief files only, excluding `README.md` and `TEMPLATE.md`.
 fn is_brief_filename(name: &str) -> bool {
-    Path::new(name)
-        .extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+    name.ends_with(".md")
         && !name.eq_ignore_ascii_case("README.md")
         && !name.eq_ignore_ascii_case("TEMPLATE.md")
+}
+
+/// Resolve `(agent, model, effort)` for a brief. When `--agent` differs from the
+/// front matter's agent (default `claude`), ignore the front matter's model and effort
+/// so another agent's settings are never sent to the wrong agent.
+fn resolve_agent_settings<'a>(
+    opts: &'a QueueOpts,
+    fm: &'a FrontMatter,
+) -> (&'a str, &'a str, Option<&'a str>) {
+    let fm_agent = fm.agent.as_deref().unwrap_or("claude");
+    let agent = opts.agent.as_deref().unwrap_or(fm_agent);
+    let same_agent = opts.agent.is_none() || agent == fm_agent;
+
+    let fm_model = if same_agent { fm.model.as_deref() } else { None };
+    let fm_effort = if same_agent { fm.effort.as_deref() } else { None };
+
+    let model = opts
+        .model
+        .as_deref()
+        .or(fm_model)
+        .unwrap_or(if agent == "claude" { "sonnet" } else { "" });
+    let effort = opts.effort.as_deref().or(fm_effort);
+    (agent, model, effort)
+}
+
+/// Pre-flight check matching the server's limits so one invalid brief is skipped
+/// cleanly instead of aborting the whole queue run with a 400.
+fn validate_for_queue(
+    brief: &LocalBrief,
+    task: &str,
+    agent_str: &str,
+    model: &str,
+    effort: Option<&str>,
+    permission_mode: Option<&str>,
+) -> Result<(), String> {
+    let path = brief.path.trim();
+    let path_ok = path.len() <= MAX_PATH_BYTES
+        && path
+            .strip_prefix("briefs/")
+            .and_then(|rest| rest.strip_suffix(".md"))
+            .is_some_and(|stem| {
+                !stem.is_empty()
+                    && !stem.contains('/')
+                    && !stem.contains('\\')
+                    && !stem.contains("..")
+                    && stem != "."
+                    && !stem.chars().any(char::is_control)
+            });
+    if !path_ok {
+        return Err(format!(
+            "invalid brief path (must be briefs/<name>.md, no .., at most {MAX_PATH_BYTES} bytes)"
+        ));
+    }
+
+    if brief.title.trim().chars().count() > MAX_TITLE_CHARS {
+        return Err(format!("brief title is over {MAX_TITLE_CHARS} characters"));
+    }
+
+    if task.len() > sidefleet_server::routes::MAX_TASK_BYTES {
+        return Err(format!(
+            "brief is too large ({} bytes; limit is {})",
+            task.len(),
+            sidefleet_server::routes::MAX_TASK_BYTES
+        ));
+    }
+
+    let Some(parsed_agent) = sidefleet_core::Agent::parse(agent_str) else {
+        let all: Vec<&str> = sidefleet_core::AGENTS
+            .iter()
+            .map(sidefleet_core::Agent::as_str)
+            .collect();
+        return Err(format!(
+            "unknown agent {agent_str:?} (must be one of {})",
+            all.join(", ")
+        ));
+    };
+
+    parsed_agent.check_model(model)?;
+    if let Some(e) = effort {
+        parsed_agent.check_effort(e)?;
+    }
+
+    if let Some(pm) = permission_mode {
+        if !sidefleet_core::PERMISSION_MODES.contains(&pm) {
+            return Err(format!(
+                "permission mode must be one of {}",
+                sidefleet_core::PERMISSION_MODES.join(", ")
+            ));
+        }
+        if pm == sidefleet_core::ASK_MODE && parsed_agent != sidefleet_core::Agent::Claude {
+            return Err("permission mode 'ask' is only supported for claude".into());
+        }
+    }
+
+    Ok(())
 }
 
 fn load_brief(full_path: &Path, file_name: &str) -> Result<LocalBrief> {
@@ -460,8 +574,9 @@ pub fn discover_briefs(root: &Path) -> Result<(Vec<LocalBrief>, usize)> {
             .filter(|e| {
                 let p = e.path();
                 p.is_file()
-                    && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md"))
-                    && !e.file_name().eq_ignore_ascii_case("README.md")
+                    && e.file_name()
+                        .to_str()
+                        .is_some_and(|n| n.ends_with(".md") && !n.eq_ignore_ascii_case("README.md"))
             })
             .count()
     } else {
@@ -484,6 +599,7 @@ fn today_local() -> String {
 }
 
 /// Create a new brief file in `root/briefs/`. Returns `(relative_path, created_briefs_dir)`.
+/// Treats a name as taken if it already exists in `briefs/` or `briefs/done/`.
 pub fn add_brief(root: &Path, title: &str, date: &str) -> Result<(String, bool)> {
     let title = title.trim();
     if title.is_empty() {
@@ -508,6 +624,7 @@ pub fn add_brief(root: &Path, title: &str, date: &str) -> Result<(String, bool)>
     };
     let rendered = render_template(&template, title);
     let slug = brief_slug(title);
+    let done_dir = briefs_dir.join("done");
 
     for n in 1..=99u32 {
         let name = if n == 1 {
@@ -515,6 +632,10 @@ pub fn add_brief(root: &Path, title: &str, date: &str) -> Result<(String, bool)>
         } else {
             format!("{date}-{slug}-{n}.md")
         };
+        let done_path = done_dir.join(&name);
+        if done_path.exists() || std::fs::symlink_metadata(&done_path).is_ok() {
+            continue;
+        }
         let full = briefs_dir.join(&name);
         match std::fs::OpenOptions::new()
             .write(true)
@@ -534,9 +655,10 @@ pub fn add_brief(root: &Path, title: &str, date: &str) -> Result<(String, bool)>
     bail!("too many briefs already exist for {date}-{slug} in briefs/")
 }
 
-/// Resolve a brief file argument to `(canonical_path, file_name)`, ensuring it is a
-/// markdown brief file directly inside `root/briefs/`.
-fn resolve_brief_file(root: &Path, input: &Path) -> Result<(PathBuf, String)> {
+/// Resolve a brief file argument to `(canonical_path, file_name)`, trying `base_dir`
+/// (the current directory or `--path`) first, then `root`, then `root/briefs/`.
+/// Ensures the resolved file is a `.md` brief directly inside `root/briefs/`.
+fn resolve_brief_file(base_dir: &Path, root: &Path, input: &Path) -> Result<(PathBuf, String)> {
     let briefs_dir = root.join("briefs");
     if !briefs_dir.is_dir() {
         bail!("no briefs/ folder in {}", root.display());
@@ -547,13 +669,16 @@ fn resolve_brief_file(root: &Path, input: &Path) -> Result<(PathBuf, String)> {
     let candidate = if input.is_absolute() {
         input.to_path_buf()
     } else {
+        let from_base = base_dir.join(input);
         let from_root = root.join(input);
-        if from_root.exists() {
+        if from_base.exists() || std::fs::symlink_metadata(&from_base).is_ok() {
+            from_base
+        } else if from_root.exists() || std::fs::symlink_metadata(&from_root).is_ok() {
             from_root
         } else if input.components().count() == 1 {
             briefs_dir.join(input)
         } else {
-            from_root
+            from_base
         }
     };
 
@@ -581,9 +706,10 @@ fn resolve_brief_file(root: &Path, input: &Path) -> Result<(PathBuf, String)> {
     Ok((full, file_name))
 }
 
-/// Move one brief file into `briefs/done/` with a plain rename. Never runs git.
-pub fn mark_done(root: &Path, file: &Path) -> Result<(String, String)> {
-    let (src, file_name) = resolve_brief_file(root, file)?;
+/// Move one brief file into `briefs/done/` with a plain rename, resolving `file`
+/// relative to `base_dir` first, then `root`, then `root/briefs/`. Never runs git.
+pub fn mark_done_from(base_dir: &Path, root: &Path, file: &Path) -> Result<(String, String)> {
+    let (src, file_name) = resolve_brief_file(base_dir, root, file)?;
     let done_dir = root.join("briefs/done");
     std::fs::create_dir_all(&done_dir)
         .with_context(|| format!("creating {}", done_dir.display()))?;
@@ -594,6 +720,56 @@ pub fn mark_done(root: &Path, file: &Path) -> Result<(String, String)> {
     std::fs::rename(&src, &dst)
         .with_context(|| format!("moving briefs/{file_name} to briefs/done/{file_name}"))?;
     Ok((format!("briefs/{file_name}"), format!("briefs/done/{file_name}")))
+}
+
+fn origin_default_ref(root: &Path) -> Option<String> {
+    let run_git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    };
+
+    if let Some(head) = run_git(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) {
+        return Some(head);
+    }
+    if let Some(upstream) = run_git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+        .filter(|u| u.starts_with("origin/"))
+    {
+        return Some(upstream);
+    }
+    for candidate in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
+        if run_git(&["rev-parse", "--verify", "--quiet", candidate]).is_some() {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+/// True when `rel_path` already exists in the `origin` default branch ref.
+fn brief_on_origin(root: &Path, rel_path: &str) -> bool {
+    let Some(origin_ref) = origin_default_ref(root) else {
+        return false;
+    };
+    let spec = format!("{origin_ref}:{rel_path}");
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["cat-file", "-e", &spec])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 // ---- control plane HTTP ----
@@ -612,8 +788,16 @@ async fn fetch_server_briefs(
         .send()
         .await
         .map_err(|e| fleet::request_error(e, HTTP_TIMEOUT_SECS))?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status()));
+    let status = resp.status();
+    if !status.is_success() {
+        if status == reqwest::StatusCode::NOT_FOUND
+            || (status == reqwest::StatusCode::FORBIDDEN && token.starts_with("sfa_"))
+        {
+            return Err(format!(
+                "HTTP {status}: the control plane doesn't support briefs yet; update it and try again"
+            ));
+        }
+        return Err(format!("HTTP {status}"));
     }
     let rows: Vec<ServerBrief> = resp
         .json()
@@ -633,8 +817,40 @@ fn map_list_state(state: &str) -> &'static str {
     }
 }
 
-fn run_url(control_url: &str, run_id: &str) -> String {
-    format!("{}/#/runs/{run_id}", control_url.trim_end_matches('/'))
+/// Build the web URL for a run, stripping any embedded `user:password@` from `control_url`.
+pub fn run_url(control_url: &str, run_id: &str) -> String {
+    let base = match reqwest::Url::parse(control_url.trim()) {
+        Ok(mut u) => {
+            let _ = u.set_username("");
+            let _ = u.set_password(None);
+            u.as_str().trim_end_matches('/').to_string()
+        }
+        Err(_) => control_url.trim().trim_end_matches('/').to_string(),
+    };
+    format!("{base}/#/runs/{run_id}")
+}
+
+/// Format [`ListOutcome`] as the JSON object printed by `sidefleet brief list --json`.
+pub fn format_list_json(outcome: &ListOutcome) -> Value {
+    json!({
+        "root": outcome.root.display().to_string(),
+        "repo": outcome.repo,
+        "briefs": outcome.briefs,
+        "done": outcome.done,
+    })
+}
+
+/// Format [`QueueOutcome`] as the JSON object printed by `sidefleet brief queue --json`.
+/// Includes `"error"` when the run stopped with an error.
+pub fn format_queue_json(outcome: &QueueOutcome) -> Value {
+    let mut out = json!({
+        "queued": outcome.queued,
+        "skipped": outcome.skipped,
+    });
+    if let Some(ref err) = outcome.error {
+        out["error"] = json!(err);
+    }
+    out
 }
 
 // ---- subcommand runners ----
@@ -662,11 +878,13 @@ fn run_add(title: &str, path: Option<PathBuf>, date: Option<&str>, json_out: boo
     Ok(true)
 }
 
-async fn run_list(path: Option<PathBuf>, json_out: bool) -> Result<bool> {
-    let root = fleet::repo_root(path)?;
-    let (_, repo) = fleet::repo_identity(&root);
-    let (local_briefs, done) = discover_briefs(&root)?;
+/// Core implementation of `sidefleet brief list`, separated from stdout printing so tests
+/// can inspect structured outcomes directly.
+pub async fn list_briefs(root: &Path) -> Result<ListOutcome> {
+    let (_, repo) = fleet::repo_identity(root);
+    let (local_briefs, done) = discover_briefs(root)?;
     let conn = fleet::connection();
+    let mut warning = None;
 
     let server_map = match (&conn, repo.as_deref()) {
         (Some((control, token)), Some(repo_id)) => {
@@ -677,7 +895,9 @@ async fn run_list(path: Option<PathBuf>, json_out: bool) -> Result<bool> {
             match fetch_server_briefs(&client, control, token, repo_id).await {
                 Ok(map) => Some((control.clone(), map)),
                 Err(reason) => {
-                    eprintln!("Couldn't check the control plane ({reason}); showing local state.");
+                    warning = Some(format!(
+                        "Couldn't check the control plane ({reason}); showing local state."
+                    ));
                     None
                 }
             }
@@ -685,7 +905,7 @@ async fn run_list(path: Option<PathBuf>, json_out: bool) -> Result<bool> {
         _ => None,
     };
 
-    let entries: Vec<ListBriefEntry> = local_briefs
+    let briefs: Vec<ListBriefEntry> = local_briefs
         .into_iter()
         .map(|b| {
             if !b.filled_in {
@@ -725,26 +945,36 @@ async fn run_list(path: Option<PathBuf>, json_out: bool) -> Result<bool> {
         })
         .collect();
 
+    Ok(ListOutcome {
+        root: root.to_path_buf(),
+        repo,
+        briefs,
+        done,
+        warning,
+    })
+}
+
+async fn run_list(path: Option<PathBuf>, json_out: bool) -> Result<bool> {
+    let root = fleet::repo_root(path)?;
+    let outcome = list_briefs(&root).await?;
+    if let Some(ref warn) = outcome.warning {
+        eprintln!("{warn}");
+    }
+
     if json_out {
-        let out = json!({
-            "root": root.display().to_string(),
-            "repo": repo,
-            "briefs": entries,
-            "done": done,
-        });
-        println!("{}", serde_json::to_string_pretty(&out)?);
-    } else if entries.is_empty() {
+        println!("{}", serde_json::to_string_pretty(&format_list_json(&outcome))?);
+    } else if outcome.briefs.is_empty() {
         println!("No briefs in briefs/.");
-        if done > 0 {
-            println!("Done: {done} (briefs/done/)");
+        if outcome.done > 0 {
+            println!("Done: {} (briefs/done/)", outcome.done);
         }
     } else {
-        let path_w = entries.iter().map(|e| e.path.len()).max().unwrap_or(10) + 2;
-        let state_w = entries.iter().map(|e| e.state.len()).max().unwrap_or(8) + 2;
-        for e in &entries {
+        let path_w = outcome.briefs.iter().map(|e| e.path.len()).max().unwrap_or(10) + 2;
+        let state_w = outcome.briefs.iter().map(|e| e.state.len()).max().unwrap_or(8) + 2;
+        for e in &outcome.briefs {
             println!("{:<path_w$}{:<state_w$}{}", e.path, e.state, e.title);
         }
-        println!("Done: {done} (briefs/done/)");
+        println!("Done: {} (briefs/done/)", outcome.done);
     }
 
     Ok(true)
@@ -768,6 +998,7 @@ pub async fn queue_briefs(
             ok: false,
             queued: Vec::new(),
             skipped: Vec::new(),
+            warnings: Vec::new(),
             error: Some(msg.into()),
         });
     };
@@ -777,17 +1008,19 @@ pub async fn queue_briefs(
             ok: false,
             queued: Vec::new(),
             skipped: Vec::new(),
+            warnings: Vec::new(),
             error: Some(fleet::NO_CONNECTION_MSG.into()),
         });
     };
 
+    let base_dir = opts.base_dir.as_deref().unwrap_or(root);
     let targets = if opts.files.is_empty() {
         let (all, _) = discover_briefs(root)?;
         all
     } else {
         let mut selected = Vec::with_capacity(opts.files.len());
         for f in &opts.files {
-            let (full, file_name) = resolve_brief_file(root, f)?;
+            let (full, file_name) = resolve_brief_file(base_dir, root, f)?;
             selected.push(load_brief(&full, &file_name)?);
         }
         selected.sort_by(|a, b| a.file_name.cmp(&b.file_name));
@@ -807,6 +1040,7 @@ pub async fn queue_briefs(
                 ok: false,
                 queued: Vec::new(),
                 skipped: Vec::new(),
+                warnings: Vec::new(),
                 error: Some(format!("Couldn't check existing briefs: {reason}")),
             });
         }
@@ -814,6 +1048,7 @@ pub async fn queue_briefs(
 
     let mut queued = Vec::new();
     let mut skipped = Vec::new();
+    let mut warnings = Vec::new();
     let post_url = format!("{}/v1/runs", control_url.trim_end_matches('/'));
 
     for brief in targets {
@@ -848,20 +1083,27 @@ pub async fn queue_briefs(
             }
         }
 
-        let agent = opts
-            .agent
-            .as_deref()
-            .or(brief.front_matter.agent.as_deref())
-            .unwrap_or("claude");
-        let model = opts
-            .model
-            .as_deref()
-            .or(brief.front_matter.model.as_deref())
-            .unwrap_or(if agent == "claude" { "sonnet" } else { "" });
-        let effort = opts
-            .effort
-            .as_deref()
-            .or(brief.front_matter.effort.as_deref());
+        let (agent, model, effort) = resolve_agent_settings(opts, &brief.front_matter);
+        let task = brief_task(&brief.path, &brief.contents);
+        if let Err(reason) = validate_for_queue(
+            &brief,
+            &task,
+            agent,
+            model,
+            effort,
+            opts.permission_mode.as_deref(),
+        ) {
+            on_line(&format!("Skipped {}  ({reason})", brief.path));
+            skipped.push(SkippedEntry { path: brief.path, reason });
+            continue;
+        }
+
+        if !brief_on_origin(root, &brief.path) {
+            warnings.push(format!(
+                "Note: {} isn't on origin yet; commit and push it so the agent can move it instead of creating a copy in briefs/done/.",
+                brief.path
+            ));
+        }
 
         if opts.dry_run {
             let detail = if model.is_empty() {
@@ -879,7 +1121,7 @@ pub async fn queue_briefs(
         }
 
         let mut body = json!({
-            "task": brief_task(&brief.path, &brief.contents),
+            "task": task,
             "agent": agent,
             "model": model,
             "repo": repo,
@@ -917,6 +1159,7 @@ pub async fn queue_briefs(
                     ok: false,
                     queued,
                     skipped,
+                    warnings,
                     error: Some(format!(
                         "Failed to queue {}: {}",
                         brief.path,
@@ -935,6 +1178,7 @@ pub async fn queue_briefs(
                         ok: false,
                         queued,
                         skipped,
+                        warnings,
                         error: Some(format!(
                             "Failed to read response for {}: {}",
                             brief.path,
@@ -969,6 +1213,7 @@ pub async fn queue_briefs(
                 ok: false,
                 queued,
                 skipped,
+                warnings,
                 error: Some(format!("Failed to queue {}: {detail}", brief.path)),
             });
         }
@@ -978,12 +1223,14 @@ pub async fn queue_briefs(
         ok: true,
         queued,
         skipped,
+        warnings,
         error: None,
     })
 }
 
-async fn run_queue(path: Option<PathBuf>, opts: QueueOpts, json_out: bool) -> Result<bool> {
-    let root = fleet::repo_root(path)?;
+async fn run_queue(path: Option<PathBuf>, mut opts: QueueOpts, json_out: bool) -> Result<bool> {
+    let (base, root) = fleet::resolve_base_and_root(path)?;
+    opts.base_dir = Some(base);
     let outcome = queue_briefs(&root, &opts, |line| {
         if !json_out {
             println!("{line}");
@@ -991,16 +1238,12 @@ async fn run_queue(path: Option<PathBuf>, opts: QueueOpts, json_out: bool) -> Re
     })
     .await?;
 
+    for warn in &outcome.warnings {
+        eprintln!("{warn}");
+    }
+
     if json_out {
-        if outcome.ok || !outcome.queued.is_empty() || !outcome.skipped.is_empty() {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({
-                    "queued": outcome.queued,
-                    "skipped": outcome.skipped,
-                }))?
-            );
-        }
+        println!("{}", serde_json::to_string_pretty(&format_queue_json(&outcome))?);
     } else if outcome.ok && outcome.queued.is_empty() && outcome.skipped.is_empty() {
         println!("No briefs in briefs/.");
     }
@@ -1012,8 +1255,8 @@ async fn run_queue(path: Option<PathBuf>, opts: QueueOpts, json_out: bool) -> Re
 }
 
 fn run_done(file: &Path, path: Option<PathBuf>) -> Result<bool> {
-    let root = fleet::repo_root(path)?;
-    let (from, to) = mark_done(&root, file)?;
+    let (base, root) = fleet::resolve_base_and_root(path)?;
+    let (from, to) = mark_done_from(&base, &root, file)?;
     println!("Moved {from} to {to}");
     Ok(true)
 }
@@ -1022,28 +1265,28 @@ fn run_done(file: &Path, path: Option<PathBuf>) -> Result<bool> {
 mod tests {
     use super::*;
     use crate::fleet::test_env::{EnvGuard, ENV_LOCK};
-    use std::process::Command;
     use std::sync::{Arc, Mutex};
 
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("git command");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
     fn init_git_repo_with_origin(dir: &Path, origin: &str) {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["init", "-q"])
-            .status()
-            .expect("git init");
-        assert!(status.success());
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["remote", "add", "origin", origin])
-            .status()
-            .expect("git remote add");
-        assert!(status.success());
+        git(dir, &["init", "-q"]);
+        git(dir, &["remote", "add", "origin", origin]);
     }
 
     #[test]
-    fn slug_and_filenames_handle_empty_long_and_collisions() {
+    fn slug_and_filenames_handle_empty_long_and_collisions_including_done() {
         assert_eq!(brief_slug("Fix the login redirect"), "fix-the-login-redirect");
         assert_eq!(brief_slug("   ---   "), "brief");
         assert_eq!(brief_slug(""), "brief");
@@ -1075,6 +1318,13 @@ mod tests {
         let (p4, _) = add_brief(tmp.path(), "Fix login", "2026-12-07").unwrap();
         assert_eq!(p4, "briefs/2026-12-07-fix-login-4.md");
         assert_eq!(std::fs::read_to_string(tmp.path().join(&p1)).unwrap(), "keep me");
+
+        // A name already in briefs/done/ is also treated as taken.
+        let tmp2 = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp2.path().join("briefs/done")).unwrap();
+        std::fs::write(tmp2.path().join("briefs/done/2026-12-07-fix-login.md"), "# Brief: Old\n").unwrap();
+        let (p_after_done, _) = add_brief(tmp2.path(), "Fix login", "2026-12-07").unwrap();
+        assert_eq!(p_after_done, "briefs/2026-12-07-fix-login-2.md");
     }
 
     #[test]
@@ -1097,11 +1347,12 @@ mod tests {
     }
 
     #[test]
-    fn discovery_excludes_readme_template_and_done_and_extracts_titles() {
+    fn discovery_excludes_readme_template_done_and_uppercase_md_and_extracts_titles() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("briefs/done")).unwrap();
         std::fs::write(tmp.path().join("briefs/README.md"), "# Briefs\n").unwrap();
         std::fs::write(tmp.path().join("briefs/TEMPLATE.md"), "# Brief: <short name>\n").unwrap();
+        std::fs::write(tmp.path().join("briefs/2026-12-07-upper.MD"), "# Brief: Upper\n\n## Goal\nIgnored.\n").unwrap();
         std::fs::write(tmp.path().join("briefs/done/.gitkeep"), "").unwrap();
         std::fs::write(tmp.path().join("briefs/done/2026-12-01-old.md"), "# Brief: Old\n").unwrap();
         std::fs::write(tmp.path().join("briefs/done/2026-12-02-older.md"), "# Brief: Older\n").unwrap();
@@ -1176,39 +1427,114 @@ mod tests {
     }
 
     #[test]
-    fn brief_task_includes_path_move_step_and_body_without_front_matter() {
+    fn brief_task_exact_text_and_indentation() {
         let contents = "---\nagent: codex\n---\n# Brief: Fix login\n\n## Goal\nFix it.\n";
-        let task = brief_task("briefs/2026-12-07-fix-login.md", contents);
-        assert!(task.contains("Work on the brief in `briefs/2026-12-07-fix-login.md`."));
-        assert!(task.contains("move the brief to `briefs/done/2026-12-07-fix-login.md` (git mv)"));
-        assert!(task.contains("---- briefs/2026-12-07-fix-login.md ----\n# Brief: Fix login\n\n## Goal\nFix it.\n"));
-        assert!(!task.contains("agent: codex"));
+        let got = brief_task("briefs/2026-12-07-fix-login.md", contents);
+        let want = concat!(
+            "Work on the brief in `briefs/2026-12-07-fix-login.md`. Its full text is below.\n",
+            "\n",
+            "- Do what Goal says. Done looks like is how you know you're finished. Stay away from what Avoid says.\n",
+            "- Run everything under How to check, and say what you ran and what it printed.\n",
+            "- Read AGENTS.md (or CLAUDE.md) first and follow it.\n",
+            "- As the last step of your change, move the brief to `briefs/done/2026-12-07-fix-login.md` (git mv), so\n",
+            "  merging this work marks the brief done. If the file isn't in your checkout, create\n",
+            "  `briefs/done/2026-12-07-fix-login.md` with the text below. Don't push to the main branch.\n",
+            "\n",
+            "---- briefs/2026-12-07-fix-login.md ----\n",
+            "# Brief: Fix login\n\n## Goal\nFix it.\n"
+        );
+        assert_eq!(got, want);
     }
 
     #[test]
-    fn done_moves_file_and_refuses_to_overwrite() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("briefs")).unwrap();
-        std::fs::write(tmp.path().join("briefs/2026-12-07-fix.md"), "# Brief: Fix\n").unwrap();
+    fn resolve_agent_settings_ignores_other_agents_model_and_effort() {
+        let claude_fm = FrontMatter {
+            agent: Some("claude".into()),
+            model: Some("opus".into()),
+            effort: Some("max".into()),
+        };
+        let implicit_claude_fm = FrontMatter {
+            agent: None,
+            model: Some("opus".into()),
+            effort: Some("max".into()),
+        };
 
-        let (from, to) = mark_done(tmp.path(), Path::new("briefs/2026-12-07-fix.md")).unwrap();
-        assert_eq!(from, "briefs/2026-12-07-fix.md");
-        assert_eq!(to, "briefs/done/2026-12-07-fix.md");
-        assert!(!tmp.path().join("briefs/2026-12-07-fix.md").exists());
-        assert!(tmp.path().join("briefs/done/2026-12-07-fix.md").is_file());
+        // Overriding with another agent drops front matter model and effort.
+        let opts = QueueOpts { agent: Some("codex".into()), ..Default::default() };
+        assert_eq!(resolve_agent_settings(&opts, &claude_fm), ("codex", "", None));
+        assert_eq!(resolve_agent_settings(&opts, &implicit_claude_fm), ("codex", "", None));
 
-        // Refuses to overwrite an existing file in done/.
-        std::fs::write(tmp.path().join("briefs/2026-12-07-fix.md"), "# Brief: New copy\n").unwrap();
-        let err = mark_done(tmp.path(), Path::new("briefs/2026-12-07-fix.md")).unwrap_err();
-        assert!(err.to_string().contains("already exists"));
+        // Same agent keeps front matter model and effort; explicit flags still override.
+        let same = QueueOpts { agent: Some("claude".into()), ..Default::default() };
+        assert_eq!(resolve_agent_settings(&same, &claude_fm), ("claude", "opus", Some("max")));
+
+        let override_all = QueueOpts {
+            agent: Some("codex".into()),
+            model: Some("gpt-5.5-codex".into()),
+            effort: Some("high".into()),
+            ..Default::default()
+        };
         assert_eq!(
-            std::fs::read_to_string(tmp.path().join("briefs/done/2026-12-07-fix.md")).unwrap(),
-            "# Brief: Fix\n"
+            resolve_agent_settings(&override_all, &claude_fm),
+            ("codex", "gpt-5.5-codex", Some("high"))
         );
     }
 
+    #[test]
+    fn run_url_strips_embedded_credentials() {
+        assert_eq!(
+            run_url("http://user:hunter2@127.0.0.1:7373/", "abc"),
+            "http://127.0.0.1:7373/#/runs/abc"
+        );
+        assert_eq!(
+            run_url("https://me:secret@app.example.com/sf/", "abc"),
+            "https://app.example.com/sf/#/runs/abc"
+        );
+        assert_eq!(
+            run_url("http://127.0.0.1:7373", "abc"),
+            "http://127.0.0.1:7373/#/runs/abc"
+        );
+    }
+
+    #[test]
+    fn done_moves_file_resolves_from_base_dir_and_refuses_to_overwrite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("briefs")).unwrap();
+        std::fs::create_dir_all(root.join("sub/briefs")).unwrap();
+        std::fs::write(root.join("briefs/2026-12-07-fix.md"), "# Brief: Fix\n").unwrap();
+        std::fs::write(root.join("briefs/2026-12-07-sub.md"), "# Brief: Sub\n").unwrap();
+        std::fs::write(root.join("sub/briefs/2026-12-07-sub.md"), "# Brief: Local sub\n").unwrap();
+
+        // From briefs/, `./2026-12-07-fix.md` resolves and moves.
+        let (from, to) = mark_done_from(&root.join("briefs"), &root, Path::new("./2026-12-07-fix.md")).unwrap();
+        assert_eq!(from, "briefs/2026-12-07-fix.md");
+        assert_eq!(to, "briefs/done/2026-12-07-fix.md");
+        assert!(!root.join("briefs/2026-12-07-fix.md").exists());
+        assert!(root.join("briefs/done/2026-12-07-fix.md").is_file());
+
+        // Refuses to overwrite an existing file in done/.
+        std::fs::write(root.join("briefs/2026-12-07-fix.md"), "# Brief: New copy\n").unwrap();
+        let err = mark_done_from(&root, &root, Path::new("briefs/2026-12-07-fix.md")).unwrap_err();
+        assert!(err.to_string().contains("already exists"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("briefs/done/2026-12-07-fix.md")).unwrap(),
+            "# Brief: Fix\n"
+        );
+
+        // From a subfolder that has its own briefs/x.md, `briefs/x.md` must NOT silently pick root's copy.
+        let err = mark_done_from(&root.join("sub"), &root, Path::new("briefs/2026-12-07-sub.md")).unwrap_err();
+        assert!(err.to_string().contains("not directly inside briefs/"), "{err}");
+        assert!(root.join("briefs/2026-12-07-sub.md").is_file());
+
+        // From a subfolder, `../briefs/x.md` resolves to root's briefs/.
+        let (from2, to2) = mark_done_from(&root.join("sub"), &root, Path::new("../briefs/2026-12-07-sub.md")).unwrap();
+        assert_eq!(from2, "briefs/2026-12-07-sub.md");
+        assert_eq!(to2, "briefs/done/2026-12-07-sub.md");
+    }
+
     #[tokio::test]
-    async fn queue_talks_to_control_plane_skips_correctly_and_never_prints_token() {
+    async fn queue_and_list_end_to_end_with_fake_control_plane() {
         use axum::{
             extract::{Query, State},
             http::{HeaderMap, StatusCode},
@@ -1223,7 +1549,10 @@ mod tests {
             briefs: Arc<Mutex<Vec<Value>>>,
             posts: Arc<Mutex<Vec<Value>>>,
             auth_headers: Arc<Mutex<Vec<String>>>,
+            briefs_queries: Arc<Mutex<Vec<Option<String>>>>,
             conflict_paths: Arc<Mutex<Vec<String>>>,
+            fail_paths: Arc<Mutex<Vec<String>>>,
+            briefs_status: Arc<Mutex<Option<StatusCode>>>,
         }
 
         let state = FakeState::default();
@@ -1231,11 +1560,15 @@ mod tests {
             .route(
                 "/v1/briefs",
                 get(
-                    |State(st): State<FakeState>, headers: HeaderMap, Query(_q): Query<HashMap<String, String>>| async move {
+                    |State(st): State<FakeState>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
                         if let Some(a) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
                             st.auth_headers.lock().unwrap().push(a.to_string());
                         }
-                        Json(st.briefs.lock().unwrap().clone())
+                        st.briefs_queries.lock().unwrap().push(q.get("repo").cloned());
+                        if let Some(code) = *st.briefs_status.lock().unwrap() {
+                            return (code, Json(json!({ "error": "nope" })));
+                        }
+                        (StatusCode::OK, Json(Value::Array(st.briefs.lock().unwrap().clone())))
                     },
                 ),
             )
@@ -1253,6 +1586,12 @@ mod tests {
                                 Json(json!({ "error": "this brief is already queued", "run_id": "00000000-0000-0000-0000-000000000099" })),
                             );
                         }
+                        if st.fail_paths.lock().unwrap().contains(&path) {
+                            return (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(json!({ "error": "boom" })),
+                            );
+                        }
                         st.posts.lock().unwrap().push(body);
                         let idx = st.posts.lock().unwrap().len();
                         (
@@ -1267,20 +1606,25 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server_url = format!("http://{addr}");
+        let server_url_with_creds = format!("http://me:hunter2@{addr}");
         let server_task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
 
         let repo_dir = tempfile::tempdir().unwrap();
         init_git_repo_with_origin(repo_dir.path(), "git@github.com:acme/demo.git");
-        std::fs::create_dir_all(repo_dir.path().join("briefs")).unwrap();
+        std::fs::create_dir_all(repo_dir.path().join("briefs/done")).unwrap();
+        std::fs::write(repo_dir.path().join("briefs/done/2026-11-30-old.md"), "# Brief: Old\n").unwrap();
 
         let empty_brief = "# Brief: Empty\n\n## Goal\n<describe goal>\n";
         let queued_brief = "# Brief: Already queued\n\n## Goal\nQueued already.\n";
         let running_brief = "# Brief: Already running\n\n## Goal\nRunning already.\n";
         let done_brief = "# Brief: Already succeeded\n\n## Goal\nSucceeded already.\n";
         let failed_brief = "# Brief: Failed earlier\n\n## Goal\nTry again.\n";
+        let stopped_brief = "# Brief: Stopped earlier\n\n## Goal\nTry stopped again.\n";
         let conflict_brief = "# Brief: Race conflict\n\n## Goal\nQueued elsewhere.\n";
+        let bad_fm_brief = "---\nagent: bogus\n---\n# Brief: Bad agent\n\n## Goal\nHas typo.\n";
+        let bad_name_brief = "# Brief: Bad path\n\n## Goal\nHas dots.\n";
         let new_brief = "---\nagent: codex\nmodel: gpt-5.5-codex\neffort: high\n---\n# Brief: Fix login\n\n## Goal\nRedirect after sign-in.\n";
 
         std::fs::write(repo_dir.path().join("briefs/2026-12-01-empty.md"), empty_brief).unwrap();
@@ -1288,7 +1632,10 @@ mod tests {
         std::fs::write(repo_dir.path().join("briefs/2026-12-03-running.md"), running_brief).unwrap();
         std::fs::write(repo_dir.path().join("briefs/2026-12-04-succeeded.md"), done_brief).unwrap();
         std::fs::write(repo_dir.path().join("briefs/2026-12-05-failed.md"), failed_brief).unwrap();
+        std::fs::write(repo_dir.path().join("briefs/2026-12-05-stopped.md"), stopped_brief).unwrap();
         std::fs::write(repo_dir.path().join("briefs/2026-12-06-conflict.md"), conflict_brief).unwrap();
+        std::fs::write(repo_dir.path().join("briefs/2026-12-06-zbad-agent.md"), bad_fm_brief).unwrap();
+        std::fs::write(repo_dir.path().join("briefs/2026-12-06-zbad..name.md"), bad_name_brief).unwrap();
         std::fs::write(repo_dir.path().join("briefs/2026-12-07-new.md"), new_brief).unwrap();
 
         *state.briefs.lock().unwrap() = vec![
@@ -1296,26 +1643,135 @@ mod tests {
             json!({"path": "briefs/2026-12-03-running.md", "run_id": "r2", "state": "running"}),
             json!({"path": "briefs/2026-12-04-succeeded.md", "run_id": "r3", "state": "succeeded"}),
             json!({"path": "briefs/2026-12-05-failed.md", "run_id": "r4", "state": "failed"}),
+            json!({"path": "briefs/2026-12-05-stopped.md", "run_id": "r5", "state": "stopped"}),
         ];
         state.conflict_paths.lock().unwrap().push("briefs/2026-12-06-conflict.md".into());
 
         let cfg_dir = tempfile::tempdir().unwrap();
         let cfg_str = cfg_dir.path().to_string_lossy().to_string();
+        let secret_token = "sfa_super_secret_token_never_printed";
 
-        // 1. Missing token gives the exact message and ok=false without printing any token.
+        // 1. No origin remote returns ok=false with init's exact message and error in JSON.
+        {
+            let no_origin = tempfile::tempdir().unwrap();
+            git(no_origin.path(), &["init", "-q"]);
+            let _guard = EnvGuard::set(&[
+                ("SIDEFLEET_CONFIG_DIR", Some(&cfg_str)),
+                ("SIDEFLEET_CONTROL_URL", Some(&server_url)),
+                ("SIDEFLEET_API_TOKEN", Some(secret_token)),
+            ]);
+            let out = queue_briefs(no_origin.path(), &QueueOpts::default(), |_| {}).await.unwrap();
+            assert!(!out.ok);
+            assert_eq!(out.error.as_deref(), Some(fleet::NO_ORIGIN_MSG));
+            let j = format_queue_json(&out);
+            assert_eq!(j["error"], fleet::NO_ORIGIN_MSG);
+        }
+
+        // 2. Missing token returns Ok(false) through `run()` (exit 1) and puts error in JSON.
         {
             let _guard = EnvGuard::set(&[
                 ("SIDEFLEET_CONFIG_DIR", Some(&cfg_str)),
                 ("SIDEFLEET_CONTROL_URL", Some(&server_url)),
                 ("SIDEFLEET_API_TOKEN", None),
             ]);
+            let ok = run(BriefCmd::Queue {
+                files: vec![],
+                path: Some(repo_dir.path().to_path_buf()),
+                agent: None,
+                model: None,
+                effort: None,
+                worker: None,
+                permission_mode: None,
+                again: false,
+                dry_run: false,
+                json: true,
+            })
+            .await
+            .unwrap();
+            assert!(!ok, "missing token must exit 1");
+
             let out = queue_briefs(repo_dir.path(), &QueueOpts::default(), |_| {}).await.unwrap();
             assert!(!out.ok);
             assert_eq!(out.error.as_deref(), Some(fleet::NO_CONNECTION_MSG));
+            let j = format_queue_json(&out);
+            assert_eq!(j["error"], fleet::NO_CONNECTION_MSG);
         }
 
-        // 2. Dry run sends no POSTs.
-        let secret_token = "sfa_super_secret_token_never_printed";
+        // 3. `brief list` without connection falls back to local / not filled in.
+        {
+            let _guard = EnvGuard::set(&[
+                ("SIDEFLEET_CONFIG_DIR", Some(&cfg_str)),
+                ("SIDEFLEET_CONTROL_URL", None),
+                ("SIDEFLEET_API_TOKEN", None),
+            ]);
+            let listed = list_briefs(repo_dir.path()).await.unwrap();
+            assert_eq!(listed.done, 1);
+            assert_eq!(listed.repo.as_deref(), Some("github.com/acme/demo"));
+            assert!(listed.warning.is_none());
+            let by_path: HashMap<&str, &ListBriefEntry> =
+                listed.briefs.iter().map(|b| (b.path.as_str(), b)).collect();
+            assert_eq!(by_path["briefs/2026-12-01-empty.md"].state, "not filled in");
+            assert_eq!(by_path["briefs/2026-12-07-new.md"].state, "local");
+            assert_eq!(by_path["briefs/2026-12-07-new.md"].run_id, None);
+        }
+
+        // 4. `brief list` with connection maps every state, sends ?repo=, strips URL creds, and formats JSON.
+        {
+            state.briefs_queries.lock().unwrap().clear();
+            let _guard = EnvGuard::set(&[
+                ("SIDEFLEET_CONFIG_DIR", Some(&cfg_str)),
+                ("SIDEFLEET_CONTROL_URL", Some(&server_url_with_creds)),
+                ("SIDEFLEET_API_TOKEN", Some(secret_token)),
+            ]);
+            let listed = list_briefs(repo_dir.path()).await.unwrap();
+            assert!(listed.warning.is_none());
+            assert_eq!(
+                *state.briefs_queries.lock().unwrap(),
+                vec![Some("github.com/acme/demo".to_string())]
+            );
+            let by_path: HashMap<&str, &ListBriefEntry> =
+                listed.briefs.iter().map(|b| (b.path.as_str(), b)).collect();
+            assert_eq!(by_path["briefs/2026-12-01-empty.md"].state, "not filled in");
+            assert_eq!(by_path["briefs/2026-12-02-queued.md"].state, "queued");
+            assert_eq!(by_path["briefs/2026-12-03-running.md"].state, "running");
+            assert_eq!(by_path["briefs/2026-12-04-succeeded.md"].state, "ready");
+            assert_eq!(by_path["briefs/2026-12-05-failed.md"].state, "failed");
+            assert_eq!(by_path["briefs/2026-12-05-stopped.md"].state, "stopped");
+            assert_eq!(by_path["briefs/2026-12-07-new.md"].state, "new");
+            let url = by_path["briefs/2026-12-04-succeeded.md"].url.as_deref().unwrap();
+            assert_eq!(url, format!("{server_url}/#/runs/r3"));
+            assert!(!url.contains("hunter2"));
+
+            let j = format_list_json(&listed);
+            assert_eq!(j["repo"], "github.com/acme/demo");
+            assert_eq!(j["done"], 1);
+            assert_eq!(j["briefs"].as_array().unwrap().len(), listed.briefs.len());
+            assert!(!j.to_string().contains(secret_token));
+            assert!(!j.to_string().contains("hunter2"));
+        }
+
+        // 5. Older control plane (403 with sfa_ token, or 404) gives an update hint.
+        for code in [StatusCode::NOT_FOUND, StatusCode::FORBIDDEN] {
+            *state.briefs_status.lock().unwrap() = Some(code);
+            let _guard = EnvGuard::set(&[
+                ("SIDEFLEET_CONFIG_DIR", Some(&cfg_str)),
+                ("SIDEFLEET_CONTROL_URL", Some(&server_url)),
+                ("SIDEFLEET_API_TOKEN", Some(secret_token)),
+            ]);
+            let out = queue_briefs(repo_dir.path(), &QueueOpts::default(), |_| {}).await.unwrap();
+            assert!(!out.ok);
+            let err = out.error.unwrap();
+            assert!(err.contains("update it"), "{code}: {err}");
+            assert!(!err.contains(secret_token));
+
+            let listed = list_briefs(repo_dir.path()).await.unwrap();
+            let warn = listed.warning.unwrap();
+            assert!(warn.contains("update it"), "{code}: {warn}");
+            assert!(!warn.contains(secret_token));
+        }
+        *state.briefs_status.lock().unwrap() = None;
+
+        // 6. Dry run sends no POSTs, skips invalid briefs cleanly, and warns about briefs not on origin.
         {
             let _guard = EnvGuard::set(&[
                 ("SIDEFLEET_CONFIG_DIR", Some(&cfg_str)),
@@ -1331,17 +1787,21 @@ mod tests {
                 queued_paths,
                 [
                     "briefs/2026-12-05-failed.md",
+                    "briefs/2026-12-05-stopped.md",
                     "briefs/2026-12-06-conflict.md",
                     "briefs/2026-12-07-new.md",
                 ]
             );
+            assert!(!out.warnings.is_empty(), "should warn about briefs not on origin");
         }
 
-        // 3. Real queue: skips empty/queued/running/succeeded; 409 is a skip; queues failed and new with right body.
+        // 7. Real queue: skips invalid/empty/queued/running/succeeded; 409 is a skip; queues failed, stopped, new;
+        //    never leaks token or URL password in lines, warnings, or JSON.
         {
+            state.briefs_queries.lock().unwrap().clear();
             let _guard = EnvGuard::set(&[
                 ("SIDEFLEET_CONFIG_DIR", Some(&cfg_str)),
-                ("SIDEFLEET_CONTROL_URL", Some(&server_url)),
+                ("SIDEFLEET_CONTROL_URL", Some(&server_url_with_creds)),
                 ("SIDEFLEET_API_TOKEN", Some(secret_token)),
             ]);
             let mut printed = Vec::new();
@@ -1352,12 +1812,25 @@ mod tests {
             };
             let out = queue_briefs(repo_dir.path(), &opts, |l| printed.push(l.to_string())).await.unwrap();
             assert!(out.ok, "{:?}", out.error);
-            for line in &printed {
-                assert!(!line.contains(secret_token), "token leaked: {line}");
+            assert_eq!(
+                *state.briefs_queries.lock().unwrap(),
+                vec![Some("github.com/acme/demo".to_string())]
+            );
+            let json_text = format_queue_json(&out).to_string();
+            for text in printed.iter().chain(&out.warnings).chain(std::iter::once(&json_text)) {
+                assert!(!text.contains(secret_token), "token leaked: {text}");
+                assert!(!text.contains("hunter2"), "password leaked: {text}");
             }
 
             let queued_paths: Vec<&str> = out.queued.iter().map(|q| q.path.as_str()).collect();
-            assert_eq!(queued_paths, ["briefs/2026-12-05-failed.md", "briefs/2026-12-07-new.md"]);
+            assert_eq!(
+                queued_paths,
+                [
+                    "briefs/2026-12-05-failed.md",
+                    "briefs/2026-12-05-stopped.md",
+                    "briefs/2026-12-07-new.md",
+                ]
+            );
             assert!(out.queued[0].url.as_deref().unwrap().starts_with(&format!("{server_url}/#/runs/")));
 
             let skipped_paths: Vec<&str> = out.skipped.iter().map(|s| s.path.as_str()).collect();
@@ -1369,15 +1842,16 @@ mod tests {
                     "briefs/2026-12-03-running.md",
                     "briefs/2026-12-04-succeeded.md",
                     "briefs/2026-12-06-conflict.md",
+                    "briefs/2026-12-06-zbad-agent.md",
+                    "briefs/2026-12-06-zbad..name.md",
                 ]
             );
 
             let posts = state.posts.lock().unwrap().clone();
-            assert_eq!(posts.len(), 2);
+            assert_eq!(posts.len(), 3);
             let auths = state.auth_headers.lock().unwrap().clone();
             assert!(!auths.is_empty());
             assert!(auths.iter().all(|h| h == &format!("Bearer {secret_token}")));
-            // First post: failed_brief uses defaults (claude, sonnet).
             assert_eq!(posts[0]["agent"], "claude");
             assert_eq!(posts[0]["model"], "sonnet");
             assert_eq!(posts[0]["repo"], "github.com/acme/demo");
@@ -1389,18 +1863,40 @@ mod tests {
             assert_eq!(posts[0]["brief"]["title"], "Failed earlier");
             assert_eq!(posts[0]["brief"]["sha256"], sha256_hex_bytes(failed_brief.as_bytes()));
 
-            // Second post: new_brief uses front matter (codex, gpt-5.5-codex, high).
-            assert_eq!(posts[1]["agent"], "codex");
-            assert_eq!(posts[1]["model"], "gpt-5.5-codex");
-            assert_eq!(posts[1]["effort"], "high");
-            assert_eq!(posts[1]["brief"]["path"], "briefs/2026-12-07-new.md");
-            assert_eq!(posts[1]["brief"]["title"], "Fix login");
-            assert_eq!(posts[1]["brief"]["sha256"], sha256_hex_bytes(new_brief.as_bytes()));
-            assert!(!posts[1]["task"].as_str().unwrap().contains("agent: codex"));
-            assert!(posts[1]["task"].as_str().unwrap().contains("briefs/done/2026-12-07-new.md"));
+            // Third post: new_brief uses front matter (codex, gpt-5.5-codex, high).
+            assert_eq!(posts[2]["agent"], "codex");
+            assert_eq!(posts[2]["model"], "gpt-5.5-codex");
+            assert_eq!(posts[2]["effort"], "high");
+            assert_eq!(posts[2]["brief"]["path"], "briefs/2026-12-07-new.md");
+            assert_eq!(posts[2]["brief"]["title"], "Fix login");
+            assert_eq!(posts[2]["brief"]["sha256"], sha256_hex_bytes(new_brief.as_bytes()));
+            assert!(!posts[2]["task"].as_str().unwrap().contains("agent: codex"));
+            assert!(posts[2]["task"].as_str().unwrap().contains("briefs/done/2026-12-07-new.md"));
         }
 
-        // 4. --again queues the succeeded brief and sends again: true.
+        // 8. CLI flags override front matter; --agent drops the other agent's model & effort.
+        {
+            state.posts.lock().unwrap().clear();
+            let _guard = EnvGuard::set(&[
+                ("SIDEFLEET_CONFIG_DIR", Some(&cfg_str)),
+                ("SIDEFLEET_CONTROL_URL", Some(&server_url)),
+                ("SIDEFLEET_API_TOKEN", Some(secret_token)),
+            ]);
+            let opts = QueueOpts {
+                files: vec![PathBuf::from("briefs/2026-12-07-new.md")],
+                agent: Some("claude".into()),
+                ..Default::default()
+            };
+            let out = queue_briefs(repo_dir.path(), &opts, |_| {}).await.unwrap();
+            assert!(out.ok, "{:?}", out.error);
+            let posts = state.posts.lock().unwrap().clone();
+            assert_eq!(posts.len(), 1);
+            assert_eq!(posts[0]["agent"], "claude");
+            assert_eq!(posts[0]["model"], "sonnet");
+            assert!(posts[0].get("effort").is_none());
+        }
+
+        // 9. --again queues the succeeded brief and sends again: true.
         {
             state.posts.lock().unwrap().clear();
             let _guard = EnvGuard::set(&[
@@ -1422,7 +1918,64 @@ mod tests {
             assert_eq!(posts[0]["brief"]["path"], "briefs/2026-12-04-succeeded.md");
         }
 
-        // 5. Connection error never prints token or URL password.
+        // 10. Non-409 HTTP error after one success stops the command and preserves what was queued.
+        {
+            state.posts.lock().unwrap().clear();
+            state.fail_paths.lock().unwrap().push("briefs/2026-12-07-new.md".into());
+            let _guard = EnvGuard::set(&[
+                ("SIDEFLEET_CONFIG_DIR", Some(&cfg_str)),
+                ("SIDEFLEET_CONTROL_URL", Some(&server_url)),
+                ("SIDEFLEET_API_TOKEN", Some(secret_token)),
+            ]);
+            let opts = QueueOpts {
+                files: vec![
+                    PathBuf::from("briefs/2026-12-05-failed.md"),
+                    PathBuf::from("briefs/2026-12-07-new.md"),
+                ],
+                ..Default::default()
+            };
+            let out = queue_briefs(repo_dir.path(), &opts, |_| {}).await.unwrap();
+            assert!(!out.ok);
+            assert_eq!(out.queued.len(), 1);
+            assert_eq!(out.queued[0].path, "briefs/2026-12-05-failed.md");
+            let j = format_queue_json(&out);
+            assert_eq!(j["queued"].as_array().unwrap().len(), 1);
+            assert!(j["error"].as_str().unwrap().contains("boom"));
+            state.fail_paths.lock().unwrap().clear();
+        }
+
+        // 11. A brief already present on origin/main produces no warning.
+        {
+            let pushed_repo = tempfile::tempdir().unwrap();
+            init_git_repo_with_origin(pushed_repo.path(), "git@github.com:acme/demo.git");
+            git(pushed_repo.path(), &["config", "user.email", "test@example.com"]);
+            git(pushed_repo.path(), &["config", "user.name", "Test"]);
+            std::fs::create_dir_all(pushed_repo.path().join("briefs")).unwrap();
+            std::fs::write(
+                pushed_repo.path().join("briefs/2026-12-07-pushed.md"),
+                "# Brief: Pushed\n\n## Goal\nAlready on origin.\n",
+            )
+            .unwrap();
+            git(pushed_repo.path(), &["add", "briefs/2026-12-07-pushed.md"]);
+            git(pushed_repo.path(), &["commit", "-q", "-m", "add brief"]);
+            git(pushed_repo.path(), &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            git(
+                pushed_repo.path(),
+                &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+            );
+
+            let _guard = EnvGuard::set(&[
+                ("SIDEFLEET_CONFIG_DIR", Some(&cfg_str)),
+                ("SIDEFLEET_CONTROL_URL", Some(&server_url)),
+                ("SIDEFLEET_API_TOKEN", Some(secret_token)),
+            ]);
+            let opts = QueueOpts { dry_run: true, ..Default::default() };
+            let out = queue_briefs(pushed_repo.path(), &opts, |_| {}).await.unwrap();
+            assert!(out.ok);
+            assert!(out.warnings.is_empty(), "unexpected warnings: {:?}", out.warnings);
+        }
+
+        // 12. Connection error never prints token or URL password.
         {
             let _guard = EnvGuard::set(&[
                 ("SIDEFLEET_CONFIG_DIR", Some(&cfg_str)),

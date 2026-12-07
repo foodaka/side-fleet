@@ -16,7 +16,7 @@
 	import { fleet } from '#lib/sf/state.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
 	import { AGENTS, MODELS, permsFor, agentName, defaultModel, effortValid, hasAgent, machineModels, modelValid, rel, duration, repoKey, repoLabel, startTime, plural } from '#lib/sf/format';
-	import { reviewerFor, reviewState, toApiReview } from '#lib/sf/review';
+	import { FALLBACK_ORDER, reviewerFor, reviewState, toApiReview } from '#lib/sf/review';
 	import type { AgentId, ReviewSetting } from '#lib/sf/types';
 	import AddMachine from '#lib/sf/ui/AddMachine.svelte';
 	import Onboarding from '#lib/sf/ui/Onboarding.svelte';
@@ -78,12 +78,6 @@
 	const projectReview = $derived<ReviewSetting>(projects.reviewSetting(repo) ?? 'off');
 	const projectPairing = $derived(projects.reviewPairing(repo));
 	const review = $derived<ReviewSetting>(reviewOverride ?? projectReview);
-	const reviewForRequest = $derived.by(() => {
-		if (!projects.reviewAvailable) return undefined;
-		const apiVal = toApiReview(review);
-		return typeof apiVal === 'object' && apiVal.agent === agent ? 'auto' : apiVal;
-	});
-	const activeReviewer = $derived(projects.reviewAvailable ? reviewerFor(agent, review, projectPairing) : null);
 	let busy = $state(false);
 	// The heading's verb walks through the kinds of task a run can be, until you start typing.
 	const VERBS = ['run', 'investigate', 'build', 'fix', 'review', 'test', 'refactor', 'deploy', 'ship'];
@@ -146,6 +140,25 @@
 	// The remembered machine applies only where it has the repo and agent; otherwise any machine.
 	const pinned = $derived(machines.find((w) => w.id === machine));
 	const target = $derived(pinned ?? machines[0]);
+	const reviewTargets = $derived(pinned ? [pinned] : machines);
+	const canReviewWith = (a: AgentId) => reviewTargets.some((w) => usable(w, a));
+	const activeReviewer = $derived.by((): AgentId | null => {
+		if (!projects.reviewAvailable) return null;
+		const wanted = reviewerFor(agent, review, projectPairing);
+		if (!wanted) return null;
+		if (canReviewWith(wanted)) return wanted;
+		return FALLBACK_ORDER.find((id) => id !== agent && canReviewWith(id)) ?? null;
+	});
+	const reviewForRequest = $derived.by(() => {
+		if (!projects.reviewAvailable) return undefined;
+		const apiVal = toApiReview(review);
+		if (typeof apiVal === 'object') {
+			if (apiVal.agent === agent || !canReviewWith(apiVal.agent)) {
+				return activeReviewer ? 'auto' : 'off';
+			}
+		}
+		return apiVal;
+	});
 	const models = $derived(machineModels(pinned ? [pinned] : machines, agent));
 	const modelOk = $derived(modelValid(agent, model));
 	const canRun = $derived(!!task.trim() && !!repo && machines.length > 0 && modelOk && !busy);

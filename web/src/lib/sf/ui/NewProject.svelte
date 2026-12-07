@@ -5,6 +5,7 @@
 	import * as Select from '#lib/components/ui/select';
 	import { Button } from '#lib/components/ui/button';
 	import { Input } from '#lib/components/ui/input';
+	import { Textarea } from '#lib/components/ui/textarea';
 	import FolderPlus from '@lucide/svelte/icons/folder-plus';
 	import GitBranch from '@lucide/svelte/icons/git-branch';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
@@ -14,23 +15,36 @@
 	import { fleet } from '../state.svelte';
 	import { projects } from '../projects.svelte';
 	import { api } from '../api';
+	import { agentName } from '../format';
+	import { canOpenPr, localDate, NEW_PROJECT_QUESTIONS, newProjectTask, prBody, slug, treePreview } from '../agentFiles';
+	import { agentFilesPr, pickAgentFor } from '../agentFiles.svelte';
+	import type { Worker } from '../types';
+	import Switch from './Switch.svelte';
+	import AgentFilesInterview from './AgentFilesInterview.svelte';
 
 	type Mode = 'empty' | 'clone';
+	type Step = 'create' | 'interview' | 'brief';
 	interface Status { status: 'pending' | 'running' | 'done' | 'failed'; repo?: string; path?: string; error?: string; warning?: string }
 
 	const MACHINE = 'sidefleet_new_project_machine';
 
+	let step = $state<Step>('create');
 	let mode = $state<Mode>('empty');
 	let name = $state('');
 	let url = $state('');
 	/** The name was typed, so a pasted URL no longer fills it in. */
 	let nameTyped = $state(false);
+	let setupAgentFiles = $state(true);
 	let machineId = $state('');
 	let busy = $state(false);
 	let phase = $state<'' | 'waiting' | 'making'>('');
 	let error = $state('');
+	let created = $state<{ repo: string; project: string; machine: Worker } | null>(null);
+	let answers = $state<Record<string, string>>({});
+	let firstBrief = $state('');
 	let nameBox: HTMLInputElement | null = $state(null);
 	let urlBox: HTMLInputElement | null = $state(null);
+	let briefBox: HTMLTextAreaElement | null = $state(null);
 
 	/** The folder a name becomes: spaces to dashes, anything else git or the shell would mind dropped. */
 	function folder(n: string) {
@@ -47,6 +61,8 @@
 	const tooOld = $derived(fleet.myOnline.filter((w) => !w.capabilities.new_repos_root));
 	const machine = $derived(able.find((w) => w.id === machineId) ?? able[0]);
 	const target = $derived(folder(name));
+	const preview = $derived(treePreview(target || name || 'project'));
+	const picked = $derived(created ? pickAgentFor(created.machine) : null);
 	const path = $derived(machine?.capabilities.new_repos_root ? `${machine.capabilities.new_repos_root.replace(/\/+$/, '')}/${target || '…'}` : '');
 	const taken = $derived(!!target && !!machine?.capabilities.repos?.some((r) => r.name.toLowerCase() === target.toLowerCase()));
 	const canSubmit = $derived(!!machine && !!target && !taken && (mode === 'empty' || !!url.trim()) && !busy);
@@ -56,9 +72,14 @@
 		if (!fleet.newProjectOpen) return;
 		untrack(() => {
 			if (busy) return;
+			step = 'create';
 			name = '';
 			url = '';
 			nameTyped = false;
+			setupAgentFiles = mode === 'empty';
+			created = null;
+			answers = {};
+			firstBrief = '';
 			error = '';
 			try { machineId = localStorage.getItem(MACHINE) ?? ''; } catch { /* storage blocked */ }
 		});
@@ -66,6 +87,7 @@
 
 	function pickMode(m: Mode) {
 		mode = m;
+		setupAgentFiles = m === 'empty';
 		error = '';
 		queueMicrotask(() => (m === 'clone' ? urlBox : nameBox)?.focus());
 	}
@@ -95,11 +117,18 @@
 			}
 			if (s.status !== 'done' || !s.repo) throw new Error(s.error || 'The machine didn’t say how it went.');
 			await fleet.refresh();
-			fleet.newProjectOpen = false;
 			toast.success(mode === 'clone' ? `Cloned ${target} on ${on.display_name}` : `Created ${target} on ${on.display_name}`, { description: s.path });
 			if (s.warning) toast.warning(s.warning);
-			projects.composeIn = s.repo;
-			await goto('#/');
+			if (!setupAgentFiles) {
+				fleet.newProjectOpen = false;
+				projects.composeIn = s.repo;
+				await goto('#/');
+				return;
+			}
+			created = { repo: s.repo, project: name.trim() || target, machine: on };
+			answers = {};
+			firstBrief = '';
+			step = 'interview';
 		} catch (err) {
 			error = (err as Error).message;
 		} finally {
@@ -107,15 +136,147 @@
 			phase = '';
 		}
 	}
+
+	async function skipSetup() {
+		if (!created || busy) return;
+		const repo = created.repo;
+		fleet.newProjectOpen = false;
+		projects.composeIn = repo;
+		await goto('#/');
+	}
+
+	function toBrief() {
+		error = '';
+		step = 'brief';
+		queueMicrotask(() => briefBox?.focus());
+	}
+
+	async function startSetup(e: SubmitEvent) {
+		e.preventDefault();
+		if (!created || !picked || busy) return;
+		busy = true;
+		error = '';
+		try {
+			const date = localDate();
+			const brief = firstBrief.trim();
+			const setupPrompt = newProjectTask(answers, {
+				project: created.project,
+				slug: slug(created.project),
+				date,
+				firstBrief: brief || undefined
+			});
+			const setupRun = await api<{ id: string }>('/v1/runs', {
+				method: 'POST',
+				body: JSON.stringify({
+					task: setupPrompt,
+					agent: picked.agent,
+					model: picked.model,
+					repo: created.repo,
+					permission_mode: 'acceptEdits',
+					isolation: 'worktree',
+					worker_id: created.machine.id
+				})
+			});
+			agentFilesPr.watch(
+				setupRun.id,
+				setupRun.id,
+				created.repo,
+				prBody({ project: created.project, kind: 'new' })
+			);
+			let openRunId = setupRun.id;
+			if (brief) {
+				try {
+					const briefRun = await api<{ id: string }>('/v1/runs', {
+						method: 'POST',
+						body: JSON.stringify({
+							task: brief,
+							agent: picked.agent,
+							model: picked.model,
+							repo: created.repo,
+							permission_mode: 'acceptEdits',
+							isolation: 'worktree',
+							worker_id: created.machine.id
+						})
+					});
+					openRunId = briefRun.id;
+				} catch (err) {
+					toast.error('Agent files setup started, but the first task could not start', {
+						description: (err as Error).message
+					});
+				}
+			}
+			void fleet.refresh();
+			fleet.newProjectOpen = false;
+			await goto('#/runs/' + openRunId);
+		} catch (err) {
+			error = (err as Error).message;
+		} finally {
+			busy = false;
+		}
+	}
 </script>
 
 <Dialog.Root bind:open={fleet.newProjectOpen}>
 	<Dialog.Content
-		class="sm:max-w-[30rem]"
+		class={step === 'interview' ? 'flex max-h-[85vh] flex-col sm:max-w-[36rem]' : 'sm:max-w-[30rem]'}
 		interactOutsideBehavior={busy ? 'ignore' : 'close'}
 		escapeKeydownBehavior={busy ? 'ignore' : 'close'}
-		onOpenAutoFocus={(e) => { e.preventDefault(); (mode === 'clone' ? urlBox : nameBox)?.focus(); }}
+		onOpenAutoFocus={(e) => { if (step === 'create') { e.preventDefault(); (mode === 'clone' ? urlBox : nameBox)?.focus(); } }}
 	>
+		{#if step === 'interview' && created}
+			<Dialog.Header>
+				<Dialog.Title>Set up agent files for {created.project}</Dialog.Title>
+				<Dialog.Description>Every question is optional. Skip any you’d rather leave blank; nothing is invented.</Dialog.Description>
+			</Dialog.Header>
+			<div class="min-h-0 flex-1 overflow-y-auto pr-1 [scrollbar-width:thin]">
+				<AgentFilesInterview questions={NEW_PROJECT_QUESTIONS} bind:answers disabled={busy} />
+			</div>
+			<div class="flex items-center justify-between gap-3 pt-1">
+				<button type="button" class="text-left text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" disabled={busy} onclick={skipSetup}>
+					Skip setup
+				</button>
+				<Button type="button" class="h-9 rounded-full px-4" disabled={busy} onclick={toBrief}>
+					Continue
+				</Button>
+			</div>
+		{:else if step === 'brief' && created}
+			<Dialog.Header>
+				<Dialog.Title>What’s one task you’d hand an agent today?</Dialog.Title>
+				<Dialog.Description>
+					Leave it blank to just set up the files. An answer is saved to <span class="font-mono text-[12px] text-foreground">briefs/</span> and starts right away.
+				</Dialog.Description>
+			</Dialog.Header>
+			<form onsubmit={startSetup} class="flex flex-col gap-4">
+				<label for="new-project-first-brief" class="sr-only">First brief</label>
+				<Textarea
+					id="new-project-first-brief"
+					bind:ref={briefBox}
+					bind:value={firstBrief}
+					rows={4}
+					placeholder="For example: set up the project structure, add a health check endpoint, or write a test for the main flow."
+					class="min-h-24 text-[13.5px]"
+					disabled={busy}
+				/>
+				<p class="text-xs leading-relaxed text-muted-foreground" aria-live="polite">
+					{#if error}
+						<span class="text-err-ink">{error}</span>
+					{:else if !picked}
+						<span class="text-err-ink">No signed-in agent is available on {created.machine.display_name}.</span> Sign one in from Machines, then start from the repo.
+					{:else if firstBrief.trim()}
+						Runs the setup and this task with {agentName(picked.agent)} on <span class="text-foreground">{created.machine.display_name}</span>, then opens your task.{canOpenPr(created.repo) ? ' A pull request opens once setup finishes.' : ''}
+					{:else}
+						Runs setup with {agentName(picked.agent)} on <span class="text-foreground">{created.machine.display_name}</span> on its own branch.{canOpenPr(created.repo) ? ' A pull request opens once it finishes.' : ''}
+					{/if}
+				</p>
+				<div class="flex items-center justify-between gap-3">
+					<Button type="button" variant="ghost" class="h-9 rounded-full" disabled={busy} onclick={() => { error = ''; step = 'interview'; }}>Back</Button>
+					<Button type="submit" class="h-9 rounded-full px-4" disabled={busy || !picked}>
+						{#if busy}<LoaderCircle class="size-4 animate-spin" />{/if}
+						{busy ? 'Starting…' : firstBrief.trim() ? 'Set up and start task' : 'Set up agent files'}
+					</Button>
+				</div>
+			</form>
+		{:else}
 		<Dialog.Header>
 			<Dialog.Title>New project</Dialog.Title>
 			<Dialog.Description>Start a git repo or clone one on your machine, then start a task in it.</Dialog.Description>
@@ -174,6 +335,27 @@
 					/>
 				</label>
 
+				<div class="flex flex-col gap-2 rounded-lg border bg-muted/30 px-3 py-2.5">
+					<div class="flex items-center justify-between gap-3">
+						<span id="new-project-agent-files-label" class="text-[13px] font-medium">Set up agent files for this repo</span>
+						<Switch
+							checked={setupAgentFiles}
+							onchange={(v) => { if (!busy) setupAgentFiles = v; }}
+							aria-labelledby="new-project-agent-files-label"
+						/>
+					</div>
+					{#if mode === 'clone'}
+						<p class="text-xs leading-relaxed text-muted-foreground">If the repo already has CLAUDE.md or AGENTS.md, they’re left alone.</p>
+					{/if}
+					{#if setupAgentFiles}
+						<div class="flex flex-wrap gap-1 pt-0.5 font-mono text-[11px] text-muted-foreground">
+							{#each preview as item (item)}
+								<span class="rounded bg-card px-1.5 py-0.5 ring-1 ring-border">{item}</span>
+							{/each}
+						</div>
+					{/if}
+				</div>
+
 				{#if able.length > 1}
 					<div class="flex items-center justify-between gap-3 text-[13px]">
 						<span class="font-medium">Machine</span>
@@ -211,6 +393,7 @@
 					</Button>
 				</div>
 			</form>
+		{/if}
 		{/if}
 	</Dialog.Content>
 </Dialog.Root>

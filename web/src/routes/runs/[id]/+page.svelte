@@ -4,6 +4,7 @@
 	import { untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import { Button } from '#lib/components/ui/button';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu';
 	import { Conversation, ConversationContent, ConversationScrollButton } from '#lib/components/ai-elements/conversation';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import GitBranch from '@lucide/svelte/icons/git-branch';
@@ -11,13 +12,21 @@
 	import Square from '@lucide/svelte/icons/square';
 	import CircleStop from '@lucide/svelte/icons/circle-stop';
 	import Paperclip from '@lucide/svelte/icons/paperclip';
+	import Eye from '@lucide/svelte/icons/eye';
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { api } from '#lib/sf/api';
-	import type { AgentId, MergeMethod, PrOptions, Run } from '#lib/sf/types';
-	import { agentName, defaultModel, duration, hasAgent, machineModels, modelValid, repoLabel, scheduled, startTime } from '#lib/sf/format';
+	import type { AgentId, MergeMethod, PrOptions, Run, Verdict } from '#lib/sf/types';
+	import { AGENTS, agentName, defaultModel, duration, hasAgent, machineModels, modelValid, repoLabel, scheduled, startTime } from '#lib/sf/format';
+	import { fixMessage, isReviewEnabled, reviewerFor } from '#lib/sf/review';
+	import { projects } from '#lib/sf/projects.svelte';
+	import { isSignedOut } from '#lib/sf/signin.svelte';
 	import { Thread } from '#lib/sf/thread.svelte';
 	import StatusPill from '#lib/sf/ui/StatusPill.svelte';
 	import StatusDot from '#lib/sf/ui/StatusDot.svelte';
+	import AgentIcon from '#lib/sf/ui/AgentIcon.svelte';
+	import Switch from '#lib/sf/ui/Switch.svelte';
 	import CopyButton from '#lib/sf/ui/CopyButton.svelte';
 	import PrIcon from '#lib/sf/ui/PrIcon.svelte';
 	import PrSection from '#lib/sf/thread/PrSection.svelte';
@@ -147,6 +156,56 @@
 	// Only Claude Code can ask you about tool calls; the others fall back to editing files.
 	const replyPerm = $derived(perm === 'ask' && agent !== 'claude' ? 'acceptEdits' : perm);
 	const host = $derived(fleet.workers.filter((w) => w.id === thread?.machine));
+	/** Cross-model review controls hide when connected to a control plane without this feature. */
+	const reviewSupported = $derived(projects.reviewAvailable || (!!root && ('review' in root || 'review_of' in root)));
+	const reviewEnabled = $derived(isReviewEnabled(root?.review));
+	const reviewWorkAgent = $derived(thread?.latestWork?.agent ?? root?.agent ?? 'claude');
+	const reviewPairing = $derived(root ? projects.reviewPairing(root.repo) : null);
+	const defaultReviewer = $derived(reviewerFor(reviewWorkAgent, 'auto', reviewPairing));
+	const reviewToggleTitle = $derived(
+		defaultReviewer
+			? `When a work turn finishes, ${agentName(defaultReviewer)} reviews it before notifying you`
+			: 'Review with another agent when a work turn finishes'
+	);
+	const reviewerChoices = $derived(
+		AGENTS.filter((a) => a.id !== reviewWorkAgent).map((a) => {
+			const w = host[0];
+			const why =
+				w && !hasAgent(w, a.id)
+					? `Not on ${thread?.machine}`
+					: w && isSignedOut(w, a.id)
+						? `Signed out on ${thread?.machine}`
+						: '';
+			return { ...a, why };
+		})
+	);
+	let startingReview = $state(false);
+	let togglingReview = $state(false);
+	async function reviewNow(chosen?: AgentId) {
+		if (!thread || startingReview) return;
+		startingReview = true;
+		try {
+			await thread.startReview(chosen ? { agent: chosen } : undefined);
+		} catch (err) {
+			toast.error('Could not start review', { description: (err as Error).message });
+		}
+		startingReview = false;
+	}
+	async function toggleReview(on: boolean) {
+		if (!thread || togglingReview) return;
+		togglingReview = true;
+		try {
+			await thread.setReview(on ? 'auto' : 'off');
+		} catch (err) {
+			toast.error('Could not update review setting', { description: (err as Error).message });
+		}
+		togglingReview = false;
+	}
+	function sendFixes(v: Verdict, reviewer: AgentId, work: Run) {
+		if (!thread || live) return;
+		const msg = fixMessage(v, agentName(reviewer));
+		thread.reply(msg, undefined, undefined, { agent: work.agent, model: work.model }, work.effort ?? undefined);
+	}
 	/** The model this agent last used in the thread, else its default. */
 	const lastModel = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a)?.model ?? defaultModel(a);
 	const lastEffort = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a)?.effort ?? '';
@@ -310,6 +369,8 @@
 						{#if thread?.held}
 							<!-- A command waits for someone's OK: say so, not "Running". -->
 							<StatusPill status="queued" label="Waiting for approval" extra={thread.held > 1 ? `${thread.held} commands` : ''} />
+						{:else if latest.review_of && (latest.status === 'running' || latest.status === 'queued')}
+							<StatusPill status={latest.status} label="In review" extra={latest.status === 'running' ? duration(latest.started_at, null, fleet.now) : ''} />
 						{:else}
 							<StatusPill status={latest.status} extra={latest.status === 'running' ? duration(latest.started_at, null, fleet.now) : ''} />
 						{/if}
@@ -359,6 +420,51 @@
 							<DiffStat add={thread.changes.additions} del={thread.changes.deletions} blocks={false} class="text-[11px]" />
 						</button>
 					{/if}
+					{#if !theirs && reviewSupported && thread.canReviewNow}
+						<span class="inline-flex items-stretch">
+							<button
+								type="button"
+								disabled={startingReview}
+								onclick={() => reviewNow()}
+								title={defaultReviewer ? `Review with ${agentName(defaultReviewer)}` : 'Review with another agent'}
+								class="inline-flex items-center gap-1.5 rounded-l-md border border-r-0 bg-card py-0.5 pr-2 pl-2 text-foreground/85 transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+							>
+								{#if startingReview}<LoaderCircle class="size-3.5 animate-spin" />{:else}<Eye class="size-3.5" />{/if}
+								<span>{startingReview ? 'Starting…' : 'Review now'}</span>
+							</button>
+							<DropdownMenu.Root>
+								<DropdownMenu.Trigger
+									disabled={startingReview}
+									aria-label="Choose reviewer"
+									title="Choose reviewer"
+									class="inline-flex items-center rounded-r-md border bg-card px-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+								>
+									<ChevronDown class="size-3" />
+								</DropdownMenu.Trigger>
+								<DropdownMenu.Content align="end" class="w-56">
+									<DropdownMenu.Label class="text-xs font-normal text-muted-foreground">Review with</DropdownMenu.Label>
+									{#each reviewerChoices as choice (choice.id)}
+										<DropdownMenu.Item disabled={!!choice.why} onclick={() => reviewNow(choice.id)}>
+											<AgentIcon agent={choice.id} class="size-3.5" />
+											<span class="flex min-w-0 flex-1 flex-col">
+												<span class="flex items-center gap-1.5">
+													<span>{choice.name}</span>
+													{#if choice.id === defaultReviewer}<span class="text-[11px] text-muted-foreground">default</span>{/if}
+												</span>
+												{#if choice.why}<span class="text-[11px] text-muted-foreground">{choice.why}</span>{/if}
+											</span>
+										</DropdownMenu.Item>
+									{/each}
+								</DropdownMenu.Content>
+							</DropdownMenu.Root>
+						</span>
+					{/if}
+					{#if !theirs && reviewSupported}
+						<label for="thread-review-toggle" class="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground hover:text-foreground" title={reviewToggleTitle}>
+							<Switch id="thread-review-toggle" checked={reviewEnabled} onchange={toggleReview} aria-label="Review when it finishes" />
+							<span>Review when it finishes</span>
+						</label>
+					{/if}
 				</div>
 			{:else}
 				<div class="h-6 w-2/3 animate-pulse rounded bg-muted"></div>
@@ -389,6 +495,7 @@
 			<ConversationContent class="mx-auto w-full max-w-3xl gap-10 px-4 py-6">
 				{#if thread}
 					{#each thread.turns as turn, i (turn.run.id)}
+						{@const reviewedWork = turn.run.review_of ? thread.runs.find((r) => r.id === turn.run.review_of) ?? thread.latestWork : null}
 						<TurnView
 							{turn}
 							first={i === 0}
@@ -400,11 +507,13 @@
 							oncancel={() => cancel(turn.run.id)}
 							onstartnow={theirs ? undefined : () => startNow(turn.run.id)}
 							onopendiff={openDiff}
-							onrestore={!live && !theirs && turn.run.isolation === 'worktree' ? () => restore(turn.run.id) : undefined}
+							onrestore={!live && !theirs && !turn.run.review_of && turn.run.isolation === 'worktree' ? () => restore(turn.run.id) : undefined}
 							onretry={!theirs && thread.canRetry(turn)
 								? () => thread!.reply(turn.run.task, turn.run.permission_mode ?? undefined, undefined, { agent: turn.run.agent, model: turn.run.model }, turn.run.effort ?? undefined)
 								: undefined}
 							ondecide={theirs ? undefined : (item, approve) => thread!.decide(item, approve).then(() => void fleet.refresh())}
+							reviewWorkAgent={reviewedWork?.agent ?? null}
+							onsendfixes={!theirs && !live && turn.run.review_of && reviewedWork ? (v) => sendFixes(v, turn.run.agent, reviewedWork) : undefined}
 						/>
 					{/each}
 					{#each thread.outbox as m (m.key)}

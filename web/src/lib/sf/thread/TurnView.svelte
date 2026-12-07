@@ -11,19 +11,23 @@
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 	import GitMerge from '@lucide/svelte/icons/git-merge';
 	import AlarmClock from '@lucide/svelte/icons/alarm-clock';
+	import CircleX from '@lucide/svelte/icons/circle-x';
 	import { fleet } from '../state.svelte';
-	import { agentModel, agentName, clock, durationMs, effortName, permName, repoLabel, scheduled, startTime, until, plural } from '../format';
+	import { agentModel, agentName, clock, durationMs, effortName, modelName, permName, repoLabel, scheduled, startTime, until, plural } from '../format';
+	import { MAX_AUTO_REVIEWS } from '../review';
 	import ToolGroup from './ToolGroup.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
 	import PolicyNote from './PolicyNote.svelte';
+	import VerdictCard from './VerdictCard.svelte';
 	import SignedOutNotice from '../ui/SignedOutNotice.svelte';
 	import SuspendedNotice from '../ui/SuspendedNotice.svelte';
+	import AgentIcon from '../ui/AgentIcon.svelte';
 	import ToolImages from './ToolImages.svelte';
 	import AttachedFiles from './AttachedFiles.svelte';
 	import ChangesCard from '../diff/ChangesCard.svelte';
 	import ForkDialog from './ForkDialog.svelte';
 	import type { Turn } from '../thread.svelte';
-	import type { BusyBlock, SuspendedBlock } from '../types';
+	import type { AgentId, BusyBlock, SuspendedBlock, Verdict } from '../types';
 	import BusyNotice from '../ui/BusyNotice.svelte';
 
 	let {
@@ -39,7 +43,9 @@
 		onopendiff,
 		onrestore,
 		onretry,
-		ondecide
+		ondecide,
+		reviewWorkAgent = null,
+		onsendfixes
 	}: {
 		turn: Turn;
 		first: boolean;
@@ -61,8 +67,13 @@
 		onretry?: () => void;
 		/** Approve or deny a tool call the agent is waiting on. */
 		ondecide?: (item: Extract<Turn['items'][number], { kind: 'approval' }>, approve: boolean) => Promise<void>;
+		/** For a review turn: the work agent that did the work being reviewed. */
+		reviewWorkAgent?: AgentId | null;
+		/** Post the review's findings back to the work agent; absent when not allowed now. */
+		onsendfixes?: (verdict: Verdict) => void;
 	} = $props();
 	const run = $derived(turn.run);
+	const isReview = $derived(!!run.review_of);
 	const isRestore = $derived(run.kind === 'restore');
 	/** Opening, pushing to or merging the thread's pull request. */
 	const isPr = $derived(run.kind === 'pr' || run.kind === 'merge');
@@ -119,6 +130,23 @@
 	const meta = $derived(
 		[run.parent_id ? null : clock(run.created_at), run.permission_mode ? permName(run.permission_mode) : null, run.effort ? `${effortName(run.agent, run.effort)} effort` : null, !run.parent_id && run.isolation === 'checkout' ? 'In place' : null].filter(Boolean)
 	);
+	const reviewError = $derived.by(() => {
+		if (!isReview) return '';
+		const note = turn.items.findLast((it) => it.kind === 'note' && it.tone === 'err');
+		if (note && note.kind === 'note') return note.text;
+		if (typeof run.result?.error === 'string' && run.result.error) return run.result.error;
+		return '';
+	});
+	function skippedText(s: NonNullable<Turn['reviewSkipped']>): string {
+		const machine = s.machine ?? turn.machine;
+		if (s.reason === 'no_other_agent') {
+			return machine
+				? `Review skipped: ${machine} has no other agent to review with.`
+				: 'Review skipped: this machine has no other agent to review with.';
+		}
+		if (s.reason === 'cap') return `Review skipped: reviewed ${MAX_AUTO_REVIEWS} times already.`;
+		return s.reason ? `Review skipped: ${s.reason}.` : 'Review skipped.';
+	}
 </script>
 
 <div class="flex flex-col gap-4">
@@ -168,6 +196,29 @@
 		</p>
 	{:else if isRestore || isPr}
 		<p class="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">{#if run.kind === 'merge'}<GitMerge class="size-3" />{:else if isPr}<GitPullRequest class="size-3" />{:else}<RotateCcw class="size-3" />{/if}{run.task}</p>
+	{:else if isReview}
+		<div class="flex flex-col gap-1 border-t pt-4">
+			<div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+				<AgentIcon agent={run.agent} class="size-3.5" />
+				<span class="font-medium text-foreground">Review by {agentName(run.agent)}</span>
+				{#if turn.sessionModel || run.model}
+					<span>· {modelName(turn.sessionModel || run.model, run.agent)}</span>
+				{/if}
+				{#if run.effort}
+					<span>· {effortName(run.agent, run.effort)} effort</span>
+				{/if}
+				<span class="tnum text-faint">· {clock(run.created_at)}</span>
+			</div>
+			{#if turn.reviewStarted?.fellBack && turn.reviewStarted.wanted}
+				<p class="text-xs text-muted-foreground">
+					{#if turn.reviewStarted.machine || turn.machine}
+						{agentName(turn.reviewStarted.wanted)} isn’t on {turn.reviewStarted.machine ?? turn.machine}, so {agentName(turn.reviewStarted.agent)} reviewed.
+					{:else}
+						{agentName(turn.reviewStarted.wanted)} wasn’t available, so {agentName(turn.reviewStarted.agent)} reviewed.
+					{/if}
+				</p>
+			{/if}
+		</div>
 	{:else if !first}
 		<Message from="user">
 			<MessageContent class="max-w-[85%] rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-primary-foreground group-[.is-user]:bg-primary group-[.is-user]:text-primary-foreground">{run.task}</MessageContent>
@@ -199,7 +250,7 @@
 			<BusyNotice block={blocked} />
 		{:else if blocked?.reason === 'agent_suspended' && !waiting && turn.activity === 'queued' && !turn.machine}
 			<SuspendedNotice agent={blocked.agent} machine={blocked.machine} agent_id={blocked.agent_id} name={blocked.agent_name} by={blocked.by} why={blocked.why} at={blocked.at} />
-		{:else if !waiting && !isRestore && !isPr && !isIntegrate && !isHandoff && ((turn.activity === 'queued' && !turn.machine) || (turn.machine && (relocated || switched)))}
+		{:else if !waiting && !isRestore && !isPr && !isIntegrate && !isHandoff && ((turn.activity === 'queued' && !turn.machine) || (!isReview && turn.machine && (relocated || switched)))}
 			<Collapsible.Root class="group/setup">
 				<Collapsible.Trigger class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-left text-xs text-muted-foreground hover:text-foreground">
 					{#if turn.activity === 'queued' && !turn.machine}
@@ -277,6 +328,28 @@
 				{#if turn.result.turns != null}<span>{turn.result.turns} turn{turn.result.turns === 1 ? '' : 's'}</span>{/if}
 				{#if turn.result.cost != null}<span>${turn.result.cost.toFixed(2)}</span>{:else if turn.result.tokens}<span>{plural(turn.result.tokens, 'token')}</span>{/if}
 			</p>
+		{/if}
+
+		{#if isReview && turn.verdict}
+			<VerdictCard
+				verdict={turn.verdict}
+				reviewer={run.agent}
+				workAgent={reviewWorkAgent}
+				canSend={!!onsendfixes}
+				onsend={onsendfixes ? () => onsendfixes(turn.verdict!) : undefined}
+			/>
+		{:else if isReview && (run.status === 'failed' || run.status === 'stopped')}
+			<div class="mt-2 flex items-start gap-2 rounded-xl border border-err/30 bg-err-soft/40 px-3.5 py-2.5 text-xs text-err-ink" role="status">
+				<CircleX class="mt-0.5 size-3.5 shrink-0" />
+				<div class="min-w-0 flex-1">
+					<p class="font-medium">The review didn’t finish</p>
+					{#if reviewError}<p class="mt-0.5 text-muted-foreground">{reviewError}</p>{/if}
+				</div>
+			</div>
+		{/if}
+
+		{#if !isReview && turn.reviewSkipped}
+			<p class="pt-1 text-xs text-muted-foreground">{skippedText(turn.reviewSkipped)}</p>
 		{/if}
 
 		{#if finished && !live && !isPr && !isIntegrate && !isHandoff}

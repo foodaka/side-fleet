@@ -1,8 +1,9 @@
 import { api } from './api';
 import { followRun } from './sse';
 import { fleet } from './state.svelte';
-import type { AgentId, ApprovalStatus, MergeMethod, PrOptions, Run, RunEvent } from './types';
+import type { AgentId, ApprovalStatus, MergeMethod, PrOptions, ReviewSetting, Run, RunEvent, Verdict, VerdictKind } from './types';
 import { agentName } from './format';
+import { MAX_REVIEWS } from './review';
 import type { DiffSet } from './diff/parse';
 import type { AttachedPayload } from './attach.svelte';
 import type { PageRef } from './page';
@@ -138,6 +139,12 @@ export interface Turn {
 	diff: { turn: DiffSet; total: DiffSet | null } | null;
 	/** Snapshots (commits) of the files before and after this turn, to restore to or fork from. */
 	snapshot: { before: string; after: string } | null;
+	/** On a review run: fallback details when another reviewer stepped in (`review_started`). */
+	reviewStarted: { agent: AgentId; wanted: AgentId | null; fellBack: boolean; machine: string | null } | null;
+	/** On a review run: the parsed verdict (`run.verdict` or `review_verdict` event). */
+	verdict: Verdict | null;
+	/** On a work run: why an automatic review was skipped (`review_skipped` event). */
+	reviewSkipped: { reason: string; wanted: AgentId | null; machine: string | null } | null;
 }
 
 /** Tokens in the agent's context window, and the window's size when known. */
@@ -164,7 +171,10 @@ function newTurn(run: Run): Turn {
 		liveText: '',
 		reconnecting: false,
 		diff: null,
-		snapshot: null
+		snapshot: null,
+		reviewStarted: null,
+		verdict: run.verdict ?? null,
+		reviewSkipped: null
 	};
 }
 
@@ -192,6 +202,18 @@ export class Thread {
 	branch = $derived(this.turns.find((t) => t.branch)?.branch ?? null);
 	machine = $derived(this.turns.findLast((t) => t.machine)?.machine ?? null);
 	hasSession = $derived(this.runs.some((r) => !!r.session_id));
+	/** How many review runs have already run or been queued in this thread. */
+	reviewCount = $derived(this.runs.filter((r) => !!r.review_of).length);
+	/** The latest non-review agent run in the thread. */
+	latestWork = $derived(this.runs.findLast((r) => r.kind === 'agent' && !r.review_of) ?? null);
+	/** Whether "Review now" is allowed: latest run finished, latest work run succeeded, under cap. */
+	canReviewNow = $derived(
+		!this.live &&
+			!!this.latest &&
+			isTerminal(this.latest) &&
+			this.latestWork?.status === 'succeeded' &&
+			this.reviewCount < MAX_REVIEWS
+	);
 	/** Everything the thread has changed: the latest turn that changed anything knows the total. */
 	changes = $derived.by(() => {
 		const d = this.turns.findLast((t) => t.diff)?.diff;
@@ -311,9 +333,51 @@ export class Thread {
 		await api(`/v1/runs/${this.root!.id}/pr/check`, { method: 'POST' });
 	}
 
+	/** Start a cross-model review now on this finished thread. */
+	async startReview(opts?: { agent?: AgentId; model?: string; effort?: string | null }) {
+		const body = opts && Object.keys(opts).length ? opts : {};
+		await this.#action(`/v1/runs/${this.root!.id}/review`, body);
+		void fleet.refresh();
+	}
+
+	/** Change whether this thread is reviewed when future work runs finish. */
+	async setReview(setting: ReviewSetting) {
+		if (!this.root) return;
+		const updated = await api<Run>(`/v1/runs/${this.root.id}/review`, {
+			method: 'PUT',
+			body: JSON.stringify({ review: setting })
+		});
+		if (this.runs[0]) {
+			const nextReview = updated && typeof updated === 'object' && 'review' in updated ? updated.review : setting;
+			this.runs[0] = { ...this.runs[0], review: nextReview };
+			if (this.turns[0]) this.turns[0].run = this.runs[0];
+		}
+		void fleet.refresh();
+	}
+
+	/** Pick up follow-up runs queued on the server (such as an automatic review after a work run finishes). */
+	async sync() {
+		const root = this.root;
+		if (!root || this.#abort.signal.aborted) return;
+		try {
+			const latest = await api<Run[]>(`/v1/runs/${root.id}/thread`);
+			if (this.#abort.signal.aborted) return;
+			const known = new Set(this.runs.map((r) => r.id));
+			for (const r of latest) {
+				if (known.has(r.id)) continue;
+				this.runs.push(r);
+				this.turns.push(newTurn(r));
+				void this.#follow(this.runs.length - 1);
+			}
+		} catch {
+			/* keep what we have */
+		}
+	}
+
 	async #action(path: string, body?: object) {
 		const r = await api<{ id: string }>(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
 		const run = await api<Run>(`/v1/runs/${r.id}`);
+		if (this.#abort.signal.aborted || this.runs.some((x) => x.id === run.id)) return;
 		this.runs.push(run);
 		this.turns.push(newTurn(run));
 		void this.#follow(this.runs.length - 1);
@@ -368,6 +432,7 @@ export class Thread {
 			this.hasSession &&
 			this.latest?.id === r.id &&
 			r.kind === 'agent' &&
+			!r.review_of &&
 			r.status === 'failed' &&
 			r.task.trim().length > 0 &&
 			!r.images?.length &&
@@ -406,8 +471,11 @@ export class Thread {
 			this.#abort.signal,
 			() => (turn.reconnecting = true)
 		).then(() => {
-			// A run that just finished changes the lists and machine slots: refresh now.
-			if (live && !this.#abort.signal.aborted) void fleet.refresh();
+			// A run that just finished changes the lists and machine slots: refresh now, and check for an automatic review.
+			if (live && !this.#abort.signal.aborted) {
+				void fleet.refresh();
+				if (this.runs[i]?.kind === 'agent' && !this.runs[i]?.review_of) void this.sync();
+			}
 		});
 	}
 }
@@ -625,6 +693,40 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 				kind: 'note', key, tone: 'muted', at: ev.at,
 				text: `Some of the agent's output isn't shown here: the server refused it${p.status ? ` (${p.status})` : ''}. A firewall in front of the server can mistake code or logs for an attack.`
 			});
+			break;
+		case 'review_started':
+			t.reviewStarted = {
+				agent: (p.agent ?? run.agent) as AgentId,
+				wanted: typeof p.wanted === 'string' ? (p.wanted as AgentId) : null,
+				fellBack: !!p.fell_back,
+				machine: typeof p.machine === 'string' ? p.machine : null
+			};
+			break;
+		case 'review_verdict': {
+			const kind: VerdictKind =
+				p.verdict === 'ship' || p.verdict === 'fix' || p.verdict === 'start_over' || p.verdict === 'unknown'
+					? p.verdict
+					: 'unknown';
+			const v: Verdict = {
+				verdict: kind,
+				summary: typeof p.summary === 'string' ? p.summary : '',
+				reasons: Array.isArray(p.reasons) ? p.reasons.filter((x: unknown): x is string => typeof x === 'string') : [],
+				checks: Array.isArray(p.checks)
+					? p.checks
+							.filter((c: unknown): c is Record<string, any> => !!c && typeof c === 'object' && typeof (c as any).name === 'string')
+							.map((c) => ({ name: String(c.name), ok: !!c.ok, ...(typeof c.note === 'string' && c.note ? { note: c.note } : {}) }))
+					: []
+			};
+			t.verdict = v;
+			run.verdict = v;
+			break;
+		}
+		case 'review_skipped':
+			t.reviewSkipped = {
+				reason: typeof p.reason === 'string' ? p.reason : '',
+				wanted: typeof p.wanted === 'string' ? (p.wanted as AgentId) : null,
+				machine: typeof p.machine === 'string' ? p.machine : null
+			};
 			break;
 	}
 }

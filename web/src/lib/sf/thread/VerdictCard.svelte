@@ -1,6 +1,7 @@
 <script lang="ts">
-	// Structured verdict shown under a cross-model review turn, with one-tap "Send to <work agent>"
-	// when fixes or a fresh start are needed.
+	// Structured verdict shown under a cross-model review turn. When it asks for changes, one tap on
+	// "Fix this" (or "Start over") sends the findings to the agent that did the work.
+	import { toast } from 'svelte-sonner';
 	import { Button } from '#lib/components/ui/button';
 	import Check from '@lucide/svelte/icons/check';
 	import X from '@lucide/svelte/icons/x';
@@ -9,7 +10,7 @@
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import Eye from '@lucide/svelte/icons/eye';
 	import { agentName } from '../format';
-	import { verdictLabel, verdictTone } from '../review';
+	import { canFix, fixLabel, verdictLabel, verdictTone } from '../review';
 	import type { AgentId, Verdict } from '../types';
 	import AgentIcon from '../ui/AgentIcon.svelte';
 
@@ -17,26 +18,42 @@
 		verdict,
 		reviewer,
 		workAgent = null,
-		canSend = false,
-		sending = false,
-		onsend
+		isLatestReview = false,
+		canAct = false,
+		onfix
 	}: {
 		verdict: Verdict;
 		/** The agent that performed the review. */
 		reviewer: AgentId;
-		/** The agent that did the work, for the "Send to <agent>" button. */
+		/** The agent that did the work, which "Fix this" goes to. */
 		workAgent?: AgentId | null;
-		/** Whether the person can send fixes back now (their thread, nothing running). */
-		canSend?: boolean;
-		sending?: boolean;
-		onsend?: () => void;
+		/** The thread's latest review, with nothing run after it. */
+		isLatestReview?: boolean;
+		/** The person can act now: their thread, nothing running or queued. */
+		canAct?: boolean;
+		/** Send the findings to the work agent. Throws what the server said. */
+		onfix?: () => Promise<void>;
 	} = $props();
 
 	const tone = $derived(verdictTone(verdict));
 	const label = $derived(verdictLabel(verdict));
 	const reasons = $derived((verdict.reasons ?? []).filter((r) => r.trim().length > 0));
 	const checks = $derived(verdict.checks ?? []);
-	const actionable = $derived(verdict.verdict === 'fix' || verdict.verdict === 'start_over');
+	const fixable = $derived(!!onfix && canFix(verdict, isLatestReview, canAct));
+	let sending = $state(false);
+	let sent = $state(false);
+
+	async function fix() {
+		if (!onfix || sending) return;
+		sending = true;
+		try {
+			await onfix();
+			sent = true;
+		} catch (err) {
+			toast.error(workAgent ? `Could not send it to ${agentName(workAgent)}` : 'Could not send it', { description: (err as Error).message });
+		}
+		sending = false;
+	}
 
 	const pillClass = $derived(
 		tone === 'ok'
@@ -102,12 +119,23 @@
 		{/if}
 	</div>
 
-	{#if actionable && workAgent && canSend && onsend}
-		<div class="flex items-center justify-end border-t bg-muted/30 px-3.5 py-2.5">
-			<Button size="sm" class="h-8 rounded-full px-3.5 text-xs" disabled={sending} onclick={onsend}>
-				<AgentIcon agent={workAgent} class="size-3.5" />
-				<span>{sending ? 'Sending…' : `Send to ${agentName(workAgent)}`}</span>
-			</Button>
+	<!-- The new run ends this being the latest review, so what was sent (or is being sent) keeps the row. -->
+	{#if workAgent && (fixable || sending || sent)}
+		<div class="flex items-center gap-2.5 border-t bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground">
+			{#if sent}
+				<span class="inline-flex items-center gap-1.5" role="status">
+					<AgentIcon agent={workAgent} class="size-3.5" />
+					<span>Sent to {agentName(workAgent)}</span>
+				</span>
+			{:else}
+				<Button size="sm" class="h-8 rounded-full px-3.5 text-xs" disabled={sending} onclick={fix}>
+					{sending ? 'Sending…' : fixLabel(verdict)}
+				</Button>
+				<span class="inline-flex items-center gap-1.5">
+					<AgentIcon agent={workAgent} class="size-3.5" />
+					<span>with {agentName(workAgent)}</span>
+				</span>
+			{/if}
 		</div>
 	{/if}
 </section>

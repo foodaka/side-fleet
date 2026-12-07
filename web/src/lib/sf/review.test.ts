@@ -4,10 +4,15 @@ import {
 	DEFAULT_PAIRING,
 	MAX_AUTO_REVIEWS,
 	MAX_REVIEWS,
+	canFix,
 	defaultPairing,
-	fixMessage,
+	fixLabel,
 	isReviewEnabled,
+	likelyReviewer,
+	reviewButtonLabel,
 	reviewState,
+	reviewerBlocked,
+	reviewerChoices,
 	reviewerFor,
 	settingChoice,
 	stripVerdictBlock,
@@ -110,39 +115,106 @@ describe('verdictLabel and verdictTone', () => {
 	});
 });
 
-describe('fixMessage', () => {
-	it('lists reasons for a fix verdict', () => {
-		const msg = fixMessage(
-			{
-				verdict: 'fix',
-				summary: 'Two small issues.',
-				reasons: ['Handle empty input in parser', 'Add a test for null settings']
-			},
-			'Codex'
-		);
+describe('reviewButtonLabel', () => {
+	it('says again once the latest work run has a review', () => {
+		assert.equal(reviewButtonLabel(false), 'Review');
+		assert.equal(reviewButtonLabel(true), 'Review again');
+	});
+});
+
+describe('reviewerBlocked', () => {
+	const now = Date.parse('2026-01-01T12:00:00Z');
+
+	it('is empty when the agent can review', () => {
+		assert.equal(reviewerBlocked({ installed: true }, 'box', now), '');
 		assert.equal(
-			msg,
-			'A review by Codex found these. Fix them, then run the checks again:\n\n- Handle empty input in parser\n- Add a test for null settings'
+			reviewerBlocked({ installed: true, signedOut: false, limitedUntil: null, suspended: false }, 'box', now),
+			''
 		);
 	});
 
-	it('falls back to summary when a fix verdict has no reasons', () => {
-		const msg = fixMessage({ verdict: 'fix', summary: 'Tests fail on empty repos.', reasons: [] }, 'Claude Code');
-		assert.ok(msg.includes('A review by Claude Code'));
-		assert.ok(msg.includes('Tests fail on empty repos.'));
+	it('gives the reason when it cannot', () => {
+		assert.equal(reviewerBlocked({ installed: false }, 'box', now), 'Not on box');
+		assert.equal(reviewerBlocked({ installed: true, signedOut: true }, 'box', now), 'Signed out on box');
+		assert.equal(
+			reviewerBlocked({ installed: true, limitedUntil: '2026-01-01T13:00:00Z' }, 'box', now),
+			'At its usage limit on box'
+		);
+		assert.equal(reviewerBlocked({ installed: true, suspended: true }, 'box', now), 'Suspended on box');
 	});
 
-	it('formats start_over verdicts with reasons', () => {
-		const msg = fixMessage(
-			{
-				verdict: 'start_over',
-				summary: 'Wrong layer.',
-				reasons: ['Put validation in the API handler, not the client']
-			},
-			'Codex'
-		);
-		assert.ok(msg.includes('A review by Codex recommended starting over'));
-		assert.ok(msg.includes('- Put validation in the API handler, not the client'));
+	it('ignores a usage limit that has reset', () => {
+		assert.equal(reviewerBlocked({ installed: true, limitedUntil: '2026-01-01T11:00:00Z' }, 'box', now), '');
+	});
+
+	it('names the first thing to sort out when several apply', () => {
+		assert.equal(reviewerBlocked({ installed: false, signedOut: true, suspended: true }, 'box', now), 'Not on box');
+	});
+});
+
+describe('reviewerChoices', () => {
+	const agents = [
+		{ id: 'claude' as const, name: 'Claude Code' },
+		{ id: 'codex' as const, name: 'Codex' },
+		{ id: 'opencode' as const, name: 'opencode' }
+	];
+
+	it('leaves out the work agent and says why the others cannot review', () => {
+		const choices = reviewerChoices(agents, 'claude', (a) => (a === 'opencode' ? 'Not on box' : ''));
+		assert.deepEqual(choices, [
+			{ id: 'codex', name: 'Codex', why: '' },
+			{ id: 'opencode', name: 'opencode', why: 'Not on box' }
+		]);
+	});
+});
+
+describe('likelyReviewer', () => {
+	it('is the preferred agent when it can review', () => {
+		const choices = [
+			{ id: 'codex' as const, why: '' },
+			{ id: 'antigravity' as const, why: '' }
+		];
+		assert.equal(likelyReviewer('antigravity', choices), 'antigravity');
+	});
+
+	it('falls back in the order the server uses', () => {
+		const choices = [
+			{ id: 'opencode' as const, why: '' },
+			{ id: 'antigravity' as const, why: '' },
+			{ id: 'codex' as const, why: 'Signed out on box' }
+		];
+		assert.equal(likelyReviewer('codex', choices), 'antigravity');
+	});
+
+	it('is null when no agent can review', () => {
+		assert.equal(likelyReviewer('codex', [{ id: 'codex', why: 'Not on box' }]), null);
+		assert.equal(likelyReviewer('codex', []), null);
+	});
+});
+
+describe('canFix', () => {
+	it('is for fix and start over only', () => {
+		assert.equal(canFix('fix', true, true), true);
+		assert.equal(canFix('start_over', true, true), true);
+		assert.equal(canFix({ verdict: 'fix', summary: 'One bug.' }, true, true), true);
+		assert.equal(canFix('ship', true, true), false);
+		assert.equal(canFix('unknown', true, true), false);
+		assert.equal(canFix('something new', true, true), false);
+		assert.equal(canFix(null, true, true), false);
+	});
+
+	it('needs the latest review and someone who can act', () => {
+		assert.equal(canFix('fix', false, true), false);
+		assert.equal(canFix('fix', true, false), false);
+		assert.equal(canFix('start_over', false, false), false);
+	});
+});
+
+describe('fixLabel', () => {
+	it('names the action for the verdict', () => {
+		assert.equal(fixLabel('fix'), 'Fix this');
+		assert.equal(fixLabel('start_over'), 'Start over');
+		assert.equal(fixLabel({ verdict: 'start_over', summary: '' }), 'Start over');
 	});
 });
 

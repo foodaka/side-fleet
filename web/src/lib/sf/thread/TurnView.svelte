@@ -27,7 +27,7 @@
 	import ChangesCard from '../diff/ChangesCard.svelte';
 	import ForkDialog from './ForkDialog.svelte';
 	import type { Turn } from '../thread.svelte';
-	import type { AgentId, BusyBlock, SuspendedBlock, Verdict } from '../types';
+	import type { AgentId, BusyBlock, SuspendedBlock } from '../types';
 	import BusyNotice from '../ui/BusyNotice.svelte';
 
 	let {
@@ -45,7 +45,9 @@
 		onretry,
 		ondecide,
 		reviewWorkAgent = null,
-		onsendfixes
+		isLatestReview = false,
+		canAct = false,
+		onfix
 	}: {
 		turn: Turn;
 		first: boolean;
@@ -69,8 +71,12 @@
 		ondecide?: (item: Extract<Turn['items'][number], { kind: 'approval' }>, approve: boolean) => Promise<void>;
 		/** For a review turn: the work agent that did the work being reviewed. */
 		reviewWorkAgent?: AgentId | null;
-		/** Post the review's findings back to the work agent; absent when not allowed now. */
-		onsendfixes?: (verdict: Verdict) => void;
+		/** For a review turn: it is the thread's latest review, with nothing run after it. */
+		isLatestReview?: boolean;
+		/** For a review turn: you can send its findings back now (your thread, nothing running or queued). */
+		canAct?: boolean;
+		/** Send the review's findings back to the work agent. */
+		onfix?: () => Promise<void>;
 	} = $props();
 	const run = $derived(turn.run);
 	const isReview = $derived(!!run.review_of);
@@ -351,8 +357,9 @@
 				verdict={turn.verdict}
 				reviewer={run.agent}
 				workAgent={reviewWorkAgent}
-				canSend={!!onsendfixes}
-				onsend={onsendfixes ? () => onsendfixes(turn.verdict!) : undefined}
+				{isLatestReview}
+				{canAct}
+				{onfix}
 			/>
 		{:else if isReview && (run.status === 'failed' || run.status === 'stopped')}
 			<div class="mt-2 flex items-start gap-2 rounded-xl border border-err/30 bg-err-soft/40 px-3.5 py-2.5 text-xs text-err-ink" role="status">

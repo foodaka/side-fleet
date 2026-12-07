@@ -39,3 +39,5 @@
 - **PR number and draft on `GET /v1/briefs`**: the spec defines `pr` as `{ url, state }`. The UI works with just `{ url, state }` and will also show `#<number>` and `Draft` if the server includes optional `number` and `draft` fields.
 - **Worker pinning on "Queue again"**: "Queue again" forwards `prev.pinned_worker_id` (not `prev.worker_id`) as `worker_id`, so a failed run that wasn’t pinned can be picked up by any free machine on retry.
 - **Checks not run in this environment**: shell commands (`pnpm`, `node`, `svelte-check`, `vite build`) were unavailable here, so `pnpm --dir web check`, `pnpm --dir web build`, and `node --test web/src/lib/sf/briefs.test.ts` still need to be run.
+
+Review round done: addressed findings 8, 9 (web), 10, 11 (web), 13 and 18 (fixed `svelte-check` in-flight guard).

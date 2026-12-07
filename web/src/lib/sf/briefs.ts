@@ -16,7 +16,7 @@ export interface BriefItem {
 	worker_id?: string | null;
 	created_at: string;
 	finished_at?: string | null;
-	pr?: { url: string; state: string; number?: number; draft?: boolean } | null;
+	pr?: { url: string; state: string; number?: number | null; draft?: boolean | null } | null;
 }
 
 export interface BriefGroup<T extends BriefItem = BriefItem> {
@@ -93,7 +93,7 @@ export function briefGroupLabel(id: BriefGroupId): string {
 }
 
 /** Short label for a row's PR state (`Draft`, `Open`, `Merged`, `Closed`). */
-export function briefPrLabel(pr: { state: string; draft?: boolean } | null | undefined): string {
+export function briefPrLabel(pr: { state: string; draft?: boolean | null } | null | undefined): string {
 	if (!pr) return '';
 	if (pr.state === 'open' && pr.draft) return 'Draft';
 	return PR_STATE_LABELS[pr.state] ?? pr.state;
@@ -118,6 +118,11 @@ export function briefTitleFromPath(path: string | null | undefined): string {
 export function briefTitle(row: Pick<BriefItem, 'path' | 'title'>): string {
 	const t = row.title?.trim();
 	return t || briefTitleFromPath(row.path) || row.path;
+}
+
+/** Display title for a run: its brief title when present, else the task text. */
+export function runDisplayTitle(run: { task: string; brief?: { title?: string | null } | null }): string {
+	return run.brief?.title?.trim() || run.task;
 }
 
 /** How many briefs are running or queued (for the sidebar count). */

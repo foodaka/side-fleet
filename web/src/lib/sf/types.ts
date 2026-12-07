@@ -74,8 +74,8 @@ export interface BriefRef {
 export interface BriefPr {
 	url: string;
 	state: PullRequest['state'];
-	number?: number;
-	draft?: boolean;
+	number?: number | null;
+	draft?: boolean | null;
 }
 
 /** Latest root run for one brief file (`GET /v1/briefs`). */

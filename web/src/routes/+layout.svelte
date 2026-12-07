@@ -20,6 +20,7 @@
 	import RenameOrgDialog from '#lib/sf/ui/RenameOrgDialog.svelte';
 	import RepoPicker from '#lib/sf/ui/RepoPicker.svelte';
 	import NewProject from '#lib/sf/ui/NewProject.svelte';
+	import AddAgentFiles from '#lib/sf/ui/AddAgentFiles.svelte';
 	import FeedbackDialog from '#lib/sf/ui/FeedbackDialog.svelte';
 	import AgentSignIn from '#lib/sf/ui/AgentSignIn.svelte';
 	import InboxBell from '#lib/sf/ui/InboxBell.svelte';
@@ -34,6 +35,7 @@
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import { control } from '#lib/sf/control.svelte';
+	import { agentFilesPr } from '#lib/sf/agentFiles.svelte';
 	import { signinLink } from '#lib/sf/signin-link.svelte';
 	import type { LayoutProps } from './$types';
 
@@ -90,6 +92,11 @@
 	// Opening a run marks it seen, and keeps it seen as new replies land while it's open.
 	$effect(() => {
 		if (fleet.loaded) untrack(() => seen.init(fleet.runs));
+	});
+	// Open a pull request once a watched agent-files run finishes.
+	$effect(() => {
+		const runs = fleet.runs;
+		if (fleet.loaded && !fleet.needsSignIn) untrack(() => agentFilesPr.check(runs));
 	});
 	$effect(() => {
 		const id = /^\/runs\/([^/?#]+)/.exec(path)?.[1];
@@ -248,6 +255,7 @@
 {#if fleet.needsSignIn && !joining && !linking}<SignIn />{/if}
 <RepoPicker />
 <NewProject />
+<AddAgentFiles />
 <NewOrgDialog />
 <MyMachinesDialog />
 <RenameOrgDialog />

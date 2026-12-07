@@ -157,6 +157,17 @@ pub struct Run {
     /// that doesn't send it predates the control plane: `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enforcement: Option<String>,
+    /// For a review run: the work run it reviews.
+    #[serde(default)]
+    pub review_of: Option<Uuid>,
+    /// On a root run: the thread's cross-model review setting (null = off,
+    /// `{"agent": null}` = auto, or `{"agent": "codex", "model": "", "effort": null}`).
+    /// Skipped when None so `RunSummary` (which flattens `Run`) emits a single `review` key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Value>,
+    /// On a finished review run: the parsed verdict `{verdict, summary, reasons, checks}`.
+    #[serde(default)]
+    pub verdict: Option<Value>,
 }
 
 /// A GitHub pull request for a thread's branch. Everything after `state` is what the
@@ -436,6 +447,10 @@ pub struct RunSummary {
     /// first such machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<Value>,
+    /// The thread's review state for the list: `{setting, state, agent, verdict}`,
+    /// or null when there's no review and the thread's review setting is off.
+    #[serde(default)]
+    pub review: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -946,6 +961,10 @@ pub struct CreateRunRequest {
     /// `MAX_START_DELAY_DAYS` ahead). Absent: as soon as a machine can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_at: Option<DateTime<Utc>>,
+    /// Cross-model review setting: `"off"`, `"auto"`, or `{agent, model?, effort?}`.
+    /// Absent: use the project's setting (default off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Value>,
 }
 
 /// How far ahead a task can be scheduled to start.
@@ -1009,6 +1028,49 @@ pub struct PinRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnoozeRequest {
     pub until: Option<DateTime<Utc>>,
+}
+
+/// Change a thread's automatic cross-model review setting (`PUT /v1/runs/:id/review`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetReviewRequest {
+    /// `"off"`, `"auto"`, `{agent, model?, effort?}`, or `null` (off).
+    pub review: Value,
+}
+
+/// Start a review now on a finished thread (`POST /v1/runs/:id/review`). All fields optional.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StartReviewRequest {
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+/// A repo's cross-model review defaults (`GET /v1/project-settings`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectSettings {
+    pub repo: String,
+    /// Stored review setting: null (off), `{"agent": null}` (auto), or `{agent, model, effort}`.
+    #[serde(default)]
+    pub review: Option<Value>,
+    /// Optional work-agent -> reviewer-agent overrides; null means the default pairing.
+    #[serde(default)]
+    pub pairing: Option<BTreeMap<String, String>>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Update a repo's cross-model review defaults (`PUT /v1/project-settings`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetProjectSettingsRequest {
+    pub repo: String,
+    /// `"off"`, `"auto"`, `{agent, model?, effort?}`, or `null` (off).
+    #[serde(default)]
+    pub review: Value,
+    /// Optional work-agent -> reviewer-agent overrides; absent or null resets to default pairing.
+    #[serde(default)]
+    pub pairing: Option<BTreeMap<String, String>>,
 }
 
 pub const PERMISSION_MODES: &[&str] = &["acceptEdits", "bypassPermissions", "plan", ASK_MODE, "default", "dontAsk"];

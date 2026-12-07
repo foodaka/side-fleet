@@ -780,7 +780,7 @@ async fn fetch_server_briefs(
     token: &str,
     repo: &str,
 ) -> Result<HashMap<String, ServerBrief>, String> {
-    let url = format!("{}/v1/briefs", control_url.trim_end_matches('/'));
+    let url = format!("{}/v1/briefs", clean_control_url(control_url));
     let resp = client
         .get(&url)
         .query(&[("repo", repo)])
@@ -817,17 +817,23 @@ fn map_list_state(state: &str) -> &'static str {
     }
 }
 
-/// Build the web URL for a run, stripping any embedded `user:password@` from `control_url`.
-pub fn run_url(control_url: &str, run_id: &str) -> String {
-    let base = match reqwest::Url::parse(control_url.trim()) {
+/// Strip any embedded `user:password@` from `control_url` and trim trailing slashes,
+/// so credentials are never printed and reqwest never turns them into Basic auth
+/// in place of the Bearer token.
+fn clean_control_url(control_url: &str) -> String {
+    match reqwest::Url::parse(control_url.trim()) {
         Ok(mut u) => {
             let _ = u.set_username("");
             let _ = u.set_password(None);
             u.as_str().trim_end_matches('/').to_string()
         }
         Err(_) => control_url.trim().trim_end_matches('/').to_string(),
-    };
-    format!("{base}/#/runs/{run_id}")
+    }
+}
+
+/// Build the web URL for a run, stripping any embedded `user:password@` from `control_url`.
+pub fn run_url(control_url: &str, run_id: &str) -> String {
+    format!("{}/#/runs/{run_id}", clean_control_url(control_url))
 }
 
 /// Format [`ListOutcome`] as the JSON object printed by `sidefleet brief list --json`.
@@ -1049,7 +1055,7 @@ pub async fn queue_briefs(
     let mut queued = Vec::new();
     let mut skipped = Vec::new();
     let mut warnings = Vec::new();
-    let post_url = format!("{}/v1/runs", control_url.trim_end_matches('/'));
+    let post_url = format!("{}/v1/runs", clean_control_url(&control_url));
 
     for brief in targets {
         if !brief.filled_in {

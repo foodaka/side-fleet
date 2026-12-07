@@ -374,7 +374,7 @@ async fn start_run(
     };
     check_run_limit(state, caller).await?;
     let (run, ev) = match db::create_run(&state.pool, caller.org_id(), new).await? {
-        CreateRunOutcome::Created(run, ev) => (run, ev),
+        CreateRunOutcome::Created(created) => *created,
         CreateRunOutcome::BriefConflict { run_id, message } => {
             let mut res = (StatusCode::CONFLICT, Json(json!({ "error": message, "run_id": run_id }))).into_response();
             res.extensions_mut().insert(crate::request_log::ErrorMessage(message.to_string()));

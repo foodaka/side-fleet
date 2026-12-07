@@ -83,3 +83,4 @@ When the latest run for the brief already succeeded and `again` is `false`, the 
 4. **Uncompiled environment:** Shell commands (`cargo`, `git`) were unavailable in this environment, so `cargo clippy` and `cargo test` have not been executed here. Also note `crates/cli/src/init.rs` expects `feat/sidefleet-init` (its template files under `crates/cli/templates/init/` and `pub` visibility on `sidefleet_worker::detect::SKIP_DIRS`).
 
 Review round is done.
+Check fixes done: clippy and the URL credentials auth header.

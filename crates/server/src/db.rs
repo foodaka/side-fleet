@@ -270,7 +270,7 @@ pub struct NewRun<'a> {
 }
 
 pub enum CreateRunOutcome {
-    Created(Run, RunEvent),
+    Created(Box<(Run, RunEvent)>),
     BriefConflict { run_id: Uuid, message: &'static str },
 }
 
@@ -320,7 +320,7 @@ pub async fn create_run(pool: &PgPool, org: Uuid, new: NewRun<'_>) -> sqlx::Resu
     }
     let ev = append_event_locked(&mut tx, id, "status", &payload).await?;
     tx.commit().await?;
-    Ok(CreateRunOutcome::Created(run, ev))
+    Ok(CreateRunOutcome::Created(Box::new((run, ev))))
 }
 
 /// Start a scheduled task now instead of at its time. Returns the run (unchanged

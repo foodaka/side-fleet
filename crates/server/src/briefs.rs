@@ -130,6 +130,7 @@ pub fn validate(brief: &BriefRef) -> Result<Value, String> {
 /// - Another root run in the org has the same `repo` and `brief.path` and its state
 ///   is queued or running (always blocked, even when `again` is true).
 /// - Its latest root run's state is succeeded and `again` is false.
+///
 /// Archived threads are included so re-queuing finished work stays guarded.
 pub async fn lock_and_find_conflict(
     tx: &mut Transaction<'_, Postgres>,

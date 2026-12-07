@@ -19,6 +19,7 @@ import {
 	groupBriefs,
 	groupBriefsByProject,
 	repoFromUrl,
+	runDisplayTitle,
 	type BriefItem
 } from './briefs.ts';
 
@@ -61,8 +62,10 @@ describe('briefGroupOf', () => {
 		assert.equal(briefGroupOf({ state: 'failed', pr: { url: 'https://github.com/o/r/pull/4', state: 'open' } }), 'failed');
 	});
 
-	it('places merged PR briefs in Done', () => {
+	it('places merged PR briefs in Done, even if the run failed or stopped', () => {
 		assert.equal(briefGroupOf({ state: 'succeeded', pr: { url: 'https://github.com/o/r/pull/5', state: 'merged' } }), 'done');
+		assert.equal(briefGroupOf({ state: 'failed', pr: { url: 'https://github.com/o/r/pull/6', state: 'merged' } }), 'done');
+		assert.equal(briefGroupOf({ state: 'stopped', pr: { url: 'https://github.com/o/r/pull/7', state: 'merged' } }), 'done');
 	});
 });
 
@@ -80,6 +83,7 @@ describe('labels and names', () => {
 		assert.equal(briefPrLabel(undefined), '');
 		assert.equal(briefPrLabel({ state: 'open' }), 'Open');
 		assert.equal(briefPrLabel({ state: 'open', draft: true }), 'Draft');
+		assert.equal(briefPrLabel({ state: 'open', draft: null }), 'Open');
 		assert.equal(briefPrLabel({ state: 'merged' }), 'Merged');
 		assert.equal(briefPrLabel({ state: 'closed' }), 'Closed');
 	});
@@ -93,6 +97,13 @@ describe('labels and names', () => {
 		assert.equal(briefTitle(row({ title: '  Custom title  ' })), 'Custom title');
 		assert.equal(briefTitle(row({ title: '' })), 'fix-login');
 		assert.equal(briefTitle(row({ title: undefined })), 'fix-login');
+	});
+
+	it('prefers brief title over raw task text when present', () => {
+		assert.equal(runDisplayTitle({ task: 'Work on the brief in briefs/a.md', brief: { title: 'Fix login' } }), 'Fix login');
+		assert.equal(runDisplayTitle({ task: 'Work on the brief in briefs/a.md', brief: { title: '  ' } }), 'Work on the brief in briefs/a.md');
+		assert.equal(runDisplayTitle({ task: 'Plain task', brief: null }), 'Plain task');
+		assert.equal(runDisplayTitle({ task: 'Plain task' }), 'Plain task');
 	});
 });
 

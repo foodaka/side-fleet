@@ -630,9 +630,10 @@ inbox with `review_ship` ("Reviewed: ready to ship"), `review_fix` ("Reviewed: n
 run, waits as `finished`. Because the review run is queued before the work run's finish events are
 published, no `finished` push or chat update goes out for the work run; the review run's finish
 (including a failed or stopped review) sends the chat update. In `GET /v1/runs`, each `RunSummary`
-includes `review`: `{setting, state, agent, verdict}` (`state` is `queued`, `running`, `done`,
-`failed`, `skipped`, or `null` before the first review starts), or `null` when there is no review
-and the setting is off.
+includes `review`: `{setting, state, agent, verdict, review_of, stale}` (`state` is `queued`,
+`running`, `done`, `failed`, `skipped`, or `null` before the first review starts; `review_of` is
+the id of the work run the latest review reviewed; `stale` is `true` when the thread has a newer
+work run created after `review_of`), or `null` when there is no review and the setting is off.
 
 ## Signing in on this machine
 

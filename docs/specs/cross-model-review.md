@@ -220,9 +220,11 @@ CREATE TABLE project_settings (
 `auto` is stored as `{"agent": null}`. `Run` gets `review_of: Option<Uuid>`, `review:
 Option<Value>` and `verdict: Option<Value>` (all `#[serde(default)]`, added to the `RUN_COLUMNS`
 list in `db.rs`). `RunSummary` gets `review: Option<Value>`, the thread's review state for the
-list: `{setting, state: "running" | "queued" | "done" | "failed" | "skipped", agent, verdict}`
-from the latest review run (or the latest `review_skipped` event), null when there's none and the
-setting is off.
+list: `{setting, state: "running" | "queued" | "done" | "failed" | "skipped", agent, verdict,
+review_of, stale}` from the latest review run (or the latest `review_skipped` event), null when
+there's none and the setting is off. `review_of` is the id of the work run the latest review
+reviewed, and `stale` is `true` when the thread has a newer work run (`kind = 'agent' AND
+review_of IS NULL`, created after that `review_of` run) than the one reviewed.
 
 ## Web
 

@@ -65,7 +65,9 @@
       "summary": "...",
       "reasons": ["..."],
       "checks": [{"name": "...", "ok": true, "note": "..."}]
-    }
+    },
+    "review_of": null | "<uuid>",
+    "stale": false | true
   }
   ```
 
@@ -108,3 +110,4 @@ Optional field `review`: omitted/`null` inherits project setting (default off), 
 - `Run.review` is omitted when off so `RunSummary`'s `#[serde(flatten)]` emits a single `"review"` key.
 - `review_started` includes `machine` and `review_skipped` includes `message`.
 - `db::finish_run` commits before `review::after_finish` locks the root row and queues the review (avoiding lock-order deadlocks on child->root locks); `after_finish` still runs before the work run's events are published so inbox/push/chat never fire for a reviewed work run.
+- RunSummary.review carries review_of and stale (see list_runs).

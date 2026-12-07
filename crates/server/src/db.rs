@@ -1419,7 +1419,8 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
                 rev.status AS rev_status,
                 rev.agent AS rev_agent,
                 rev.verdict AS rev_verdict,
-                rev.created_at AS rev_at
+                rev.created_at AS rev_at,
+                rev.review_of AS rev_review_of
          FROM runs r
          LEFT JOIN LATERAL (
              SELECT l.agent, l.model, l.effort FROM runs l
@@ -1427,7 +1428,7 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
              ORDER BY (l.status = 'running') DESC, l.created_at DESC LIMIT 1
          ) latest ON true
          LEFT JOIN LATERAL (
-             SELECT rv.status, rv.agent, rv.verdict, rv.created_at FROM runs rv
+             SELECT rv.status, rv.agent, rv.verdict, rv.created_at, rv.review_of FROM runs rv
              WHERE rv.parent_id = r.id AND rv.review_of IS NOT NULL
              ORDER BY rv.created_at DESC LIMIT 1
          ) rev ON true
@@ -1459,6 +1460,32 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
         .map(|r| (r.get("root_id"), r.get("at")))
         .collect()
     };
+    // Check which reviewed work runs have a newer work run in the same thread (post-LIMIT).
+    let reviewed_ids: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|r| r.get::<Option<Uuid>, _>("rev_review_of"))
+        .collect();
+    let stale_reviews: std::collections::HashSet<Uuid> = if reviewed_ids.is_empty() {
+        Default::default()
+    } else {
+        sqlx::query(
+            "SELECT w.id
+               FROM runs w
+              WHERE w.id = ANY($1)
+                AND EXISTS (
+                    SELECT 1 FROM runs n
+                     WHERE n.parent_id = COALESCE(w.parent_id, w.id)
+                       AND n.kind = 'agent' AND n.review_of IS NULL
+                       AND n.created_at > w.created_at
+                )",
+        )
+        .bind(&reviewed_ids)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|r| r.get("id"))
+        .collect()
+    };
     let mut out: Vec<RunSummary> = rows
         .iter()
         .map(|r| {
@@ -1472,11 +1499,18 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
             let rev_agent: Option<String> = r.get("rev_agent");
             let rev_verdict: Option<Value> = r.get("rev_verdict");
             let rev_at: Option<DateTime<Utc>> = r.get("rev_at");
+            let rev_review_of: Option<Uuid> = r.get("rev_review_of");
             let skip_at = skips.get(&run.id).copied();
+            let rev_stale = rev_review_of.is_some_and(|id| stale_reviews.contains(&id));
             let review = match (rev_status.as_deref(), rev_at, skip_at) {
-                (Some(_), Some(ra), Some(sa)) if sa > ra => {
-                    Some(json!({ "setting": setting, "state": "skipped", "agent": Value::Null, "verdict": Value::Null }))
-                }
+                (Some(_), Some(ra), Some(sa)) if sa > ra => Some(json!({
+                    "setting": setting,
+                    "state": "skipped",
+                    "agent": Value::Null,
+                    "verdict": Value::Null,
+                    "review_of": Value::Null,
+                    "stale": false,
+                })),
                 (Some(st), _, _) => {
                     let state = match st {
                         "running" => "running",
@@ -1484,14 +1518,33 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
                         "succeeded" => "done",
                         _ => "failed",
                     };
-                    Some(json!({ "setting": setting, "state": state, "agent": rev_agent, "verdict": rev_verdict }))
+                    Some(json!({
+                        "setting": setting,
+                        "state": state,
+                        "agent": rev_agent,
+                        "verdict": rev_verdict,
+                        "review_of": rev_review_of,
+                        "stale": rev_stale,
+                    }))
                 }
-                (None, _, Some(_)) => {
-                    Some(json!({ "setting": setting, "state": "skipped", "agent": Value::Null, "verdict": Value::Null }))
-                }
-                (None, _, None) => {
-                    setting.map(|s| json!({ "setting": s, "state": Value::Null, "agent": Value::Null, "verdict": Value::Null }))
-                }
+                (None, _, Some(_)) => Some(json!({
+                    "setting": setting,
+                    "state": "skipped",
+                    "agent": Value::Null,
+                    "verdict": Value::Null,
+                    "review_of": Value::Null,
+                    "stale": false,
+                })),
+                (None, _, None) => setting.map(|s| {
+                    json!({
+                        "setting": s,
+                        "state": Value::Null,
+                        "agent": Value::Null,
+                        "verdict": Value::Null,
+                        "review_of": Value::Null,
+                        "stale": false,
+                    })
+                }),
             };
             RunSummary {
                 run,

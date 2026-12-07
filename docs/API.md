@@ -180,6 +180,7 @@ go into a path.
 | `POST` | `/v1/runs/:id/pin` `{pinned}` | `200` with the thread's root run: its `pinned_at` is when it was pinned, or `null` once unpinned. Any run of the thread may be named. A pin belongs to the thread, so everyone in the org sees it; `GET /v1/runs` lists pinned threads first, so the limit never leaves one out, and the page keeps them in a Pinned section at the top |
 | `PUT` | `/v1/runs/:id/review` `{review}` | `200` with the thread's root run: changes the thread's automatic review setting (`"off"`, `"auto"`, or `{agent, model?, effort?}`). Any run of the thread may be named |
 | `POST` | `/v1/runs/:id/review` `{agent?, model?, effort?}` | `202 {id, status}`: start a cross-model review now on a finished thread whose latest work run succeeded (see [Cross-model review](#cross-model-review)). Does not change the thread's review setting |
+| `POST` | `/v1/runs/:id/fix` | `202 {id, status}`: send a review's findings back to the agent that did the work, as a follow-up in the same thread (see [Cross-model review](#cross-model-review)). Only a person starts it |
 | `GET` | `/v1/project-icons` | the icons set for this org's projects (repos): `[{repo, kind, value, updated_at}]`. `kind` is `emoji` (value: the emoji), `letter` (value: the tile colour, `#rrggbb`) or `image` (value: a PNG, JPEG or WebP `data:` URL, at most 48 KB). A repo with none set gets a default the page picks |
 | `PUT` | `/v1/project-icons` `{repo, icon: {kind, value} \| null}` | set a repo's icon for everyone in the org, or `null` to go back to the default; `200` with every icon, as `GET` answers. `400` for a malformed icon |
 | `GET` | `/v1/project-settings` | cross-model review defaults set for this org's projects: `[{repo, review, pairing, updated_at}]` |
@@ -634,6 +635,25 @@ includes `review`: `{setting, state, agent, verdict, review_of, stale}` (`state`
 `running`, `done`, `failed`, `skipped`, or `null` before the first review starts; `review_of` is
 the id of the work run the latest review reviewed; `stale` is `true` when the thread has a newer
 work run created after `review_of`), or `null` when there is no review and the setting is off.
+
+### Fix this
+
+`POST /v1/runs/:id/fix` (scope `tasks`, no body) sends a review's findings back to the agent that
+did the work. `:id` is the review, or any run of the thread (then its latest review). It answers
+`202 {id, status}` with the follow-up it queued: a normal message in the same thread, machine and
+worktree, with the latest work run's agent, model, effort and permission mode. The control plane
+writes the message from the stored verdict.
+
+Only a person starts it. The follow-up is reviewed only if the thread's review setting is on, and
+a review that says `fix` again waits for the next press.
+
+| Status | When |
+|---|---|
+| `409` | the thread has no review, or the review has no verdict or says `ship`; anything else ran in the thread after it, including an earlier fix; or there is no session to resume |
+| `403` | a teammate's thread, or an API token without the `full` scope on a full-access (`bypassPermissions`) thread |
+| `402` | the plan's limit on runs at once |
+| `400` | the thread's machine no longer has the agent |
+| `404` | no such run in this org |
 
 ## Signing in on this machine
 

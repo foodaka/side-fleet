@@ -293,6 +293,100 @@ export function reviewState(
 	return { state, inReview, agent, verdict, summary: summaryText, setting };
 }
 
+export type ReviewChoice = 'off' | 'auto' | ReviewAgent;
+
+export interface KnownReviewAgent {
+	id: ReviewAgent;
+	name: string;
+}
+
+export interface ReviewCommand {
+	agent?: ReviewAgent;
+	focus?: string;
+}
+
+const AGENT_NAMES: Record<ReviewAgent, string> = {
+	claude: 'Claude Code',
+	codex: 'Codex',
+	opencode: 'opencode',
+	antigravity: 'Antigravity'
+};
+
+const DEFAULT_KNOWN_AGENTS: readonly KnownReviewAgent[] = [
+	{ id: 'claude', name: 'Claude Code' },
+	{ id: 'codex', name: 'Codex' },
+	{ id: 'opencode', name: 'opencode' },
+	{ id: 'antigravity', name: 'Antigravity' }
+];
+
+function escapeRegex(s: string): string {
+	return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Effective choice shown in the composer's Review picker for `setting` and `workAgent`,
+ * given the agents ready to review on the target machine(s).
+ * Naming `workAgent` or an unavailable agent falls back to `'auto'` (or `'off'` when none is ready).
+ */
+export function reviewChoiceFor(
+	setting: ReviewSettingValue | null | undefined,
+	workAgent: ReviewAgent,
+	installedAgents: readonly ReviewAgent[]
+): ReviewChoice {
+	const choice = settingChoice(setting);
+	if (choice === 'off') return 'off';
+	const ready = installedAgents.filter((id) => id !== workAgent);
+	if (!ready.length) return 'off';
+	if (choice === 'auto' || choice === workAgent) return 'auto';
+	return ready.includes(choice) ? choice : 'auto';
+}
+
+/** Short label on the composer's Review pill: "Review: Off", "Review: Auto", or "Review: Codex". */
+export function reviewPillLabel(choice: ReviewChoice, autoReviewer?: ReviewAgent | null): string {
+	if (choice === 'off') return 'Review: Off';
+	if (choice === 'auto') return autoReviewer === null ? 'Review: Off' : 'Review: Auto';
+	return `Review: ${AGENT_NAMES[choice]}`;
+}
+
+/**
+ * Parse a `/review` command typed in the reply composer.
+ * Returns `null` when `text` is not the command (must start with `/review` followed by
+ * end of text or whitespace; `/reviewer` is not the command).
+ * Matches an optional agent by id or display name (case-insensitive, including two-word
+ * names like "claude code"), with any remaining text as the focus note.
+ */
+export function parseReviewCommand(
+	text: string,
+	knownAgents: readonly KnownReviewAgent[] = DEFAULT_KNOWN_AGENTS
+): ReviewCommand | null {
+	const trimmed = text.trim();
+	const match = /^\/review(?:$|\s+([\s\S]*))$/i.exec(trimmed);
+	if (!match) return null;
+	const rest = (match[1] ?? '').trim();
+	if (!rest) return {};
+
+	const candidates: { id: ReviewAgent; words: string[]; len: number }[] = [];
+	for (const agent of knownAgents) {
+		for (const raw of [agent.name, agent.id]) {
+			const words = raw.trim().toLowerCase().split(/\s+/).filter(Boolean);
+			if (words.length) candidates.push({ id: agent.id, words, len: words.join(' ').length });
+		}
+	}
+	// Longer names first so "claude code" matches before "claude".
+	candidates.sort((a, b) => b.words.length - a.words.length || b.len - a.len);
+
+	for (const c of candidates) {
+		const re = new RegExp(`^${c.words.map(escapeRegex).join('\\s+')}(?:$|\\s+([\\s\\S]*))$`, 'i');
+		const hit = re.exec(rest);
+		if (hit) {
+			const focus = (hit[1] ?? '').trim();
+			return focus ? { agent: c.id, focus } : { agent: c.id };
+		}
+	}
+
+	return { focus: rest };
+}
+
 /**
  * Remove the last fenced `json` block from a review run’s text once its verdict is parsed,
  * keeping all surrounding prose and any earlier code blocks intact.

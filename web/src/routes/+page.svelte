@@ -16,13 +16,14 @@
 	import { fleet } from '#lib/sf/state.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
 	import { AGENTS, MODELS, permsFor, agentName, defaultModel, effortValid, hasAgent, machineModels, modelValid, rel, duration, repoKey, repoLabel, startTime, plural } from '#lib/sf/format';
-	import { FALLBACK_ORDER, reviewerFor, reviewState, settingChoice, toApiReview } from '#lib/sf/review';
+	import { FALLBACK_ORDER, reviewForRequest, reviewerBlocked, reviewerFor, reviewState, settingChoice } from '#lib/sf/review';
 	import type { AgentId, ReviewSetting } from '#lib/sf/types';
 	import AddMachine from '#lib/sf/ui/AddMachine.svelte';
 	import Onboarding from '#lib/sf/ui/Onboarding.svelte';
 	import AttachedImages from '#lib/sf/ui/AttachedImages.svelte';
 	import { Attachments } from '#lib/sf/attach.svelte';
 	import AgentModelPicker from '#lib/sf/ui/AgentModelPicker.svelte';
+	import ReviewPicker from '#lib/sf/ui/ReviewPicker.svelte';
 	import ComposerOptions from '#lib/sf/ui/ComposerOptions.svelte';
 	import StartAtPicker from '#lib/sf/ui/StartAtPicker.svelte';
 	import StatusDot from '#lib/sf/ui/StatusDot.svelte';
@@ -141,7 +142,20 @@
 	const pinned = $derived(machines.find((w) => w.id === machine));
 	const target = $derived(pinned ?? machines[0]);
 	const reviewTargets = $derived(pinned ? [pinned] : machines);
-	const canReviewWith = (a: AgentId) => reviewTargets.some((w) => usable(w, a));
+	const canReviewWith = (a: AgentId) =>
+		reviewTargets.some((w) => {
+			const info = w.capabilities.agents?.[a];
+			return !reviewerBlocked(
+				{
+					installed: hasAgent(w, a),
+					signedOut: isSignedOut(w, a) || (!!info && 'signed_in' in info && info.signed_in === false),
+					limitedUntil: w.limited_until?.[a],
+					suspended: !!control.suspendedOn(w.id, a)
+				},
+				w.display_name,
+				fleet.now
+			);
+		});
 	const activeReviewer = $derived.by((): AgentId | null => {
 		if (!projects.reviewAvailable) return null;
 		const wanted = reviewerFor(agent, review, projectPairing);
@@ -150,16 +164,7 @@
 		return FALLBACK_ORDER.find((id) => id !== agent && canReviewWith(id)) ?? null;
 	});
 	/** Only send `review` when the person overrode the project's default, so a stale tab never beats a newer project setting. */
-	const reviewForRequest = $derived.by(() => {
-		if (!projects.reviewAvailable || reviewOverride === null) return undefined;
-		const apiVal = toApiReview(reviewOverride);
-		if (typeof apiVal === 'object') {
-			if (apiVal.agent === agent || !canReviewWith(apiVal.agent)) {
-				return activeReviewer ? 'auto' : 'off';
-			}
-		}
-		return apiVal;
-	});
+	const reviewRequest = $derived(projects.reviewAvailable ? reviewForRequest(reviewOverride, agent) : undefined);
 	function pickReview(v: ReviewSetting) {
 		reviewOverride = settingChoice(v) === settingChoice(projectReview) ? null : v;
 	}
@@ -225,7 +230,7 @@
 		try {
 			const r = await api<{ id: string }>('/v1/runs', {
 				method: 'POST',
-				body: JSON.stringify({ task: task.trim(), agent, model, effort: effort || undefined, repo, permission_mode: effectivePerm, isolation: iso, worker_id: pinned?.id, failover: iso === 'worktree' && failover, review: reviewForRequest, ...(await attachments.payload()), start_at: startAt || undefined })
+				body: JSON.stringify({ task: task.trim(), agent, model, effort: effort || undefined, repo, permission_mode: effectivePerm, isolation: iso, worker_id: pinned?.id, failover: iso === 'worktree' && failover, review: reviewRequest, ...(await attachments.payload()), start_at: startAt || undefined })
 			});
 			task = '';
 			startAt = '';
@@ -396,6 +401,18 @@
 						oneffort={pickEffort}
 					/>
 
+					{#if projects.reviewAvailable}
+						<ReviewPicker
+							{agent}
+							{review}
+							defaultReview={projectReview}
+							pairing={projectPairing}
+							{machines}
+							machine={pinned?.id ?? ''}
+							onreview={pickReview}
+						/>
+					{/if}
+
 					<Select.Root type="single" value={repo} onValueChange={pickRepo}>
 						<Select.Trigger size="sm" class="h-8 max-w-[15rem] rounded-full border-transparent bg-transparent px-2.5 font-mono text-[12.5px] shadow-none hover:bg-accent dark:bg-transparent dark:hover:bg-accent data-[state=open]:bg-accent [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-60" aria-label="Repo">
 							{#if repo}<ProjectIcon {repo} size={14} />{/if}<span class="truncate">{repoLabel(repo) || 'Choose a repo'}</span>
@@ -422,10 +439,6 @@
 						{iso}
 						oniso={(v) => (iso = v)}
 						bind:failover
-						review={projects.reviewAvailable ? review : undefined}
-						defaultReview={projectReview}
-						pairing={projectPairing}
-						onreview={pickReview}
 					/>
 					<StartAtPicker bind:value={startAt} />
 					</div>

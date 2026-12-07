@@ -7,11 +7,17 @@ import {
 	canFix,
 	defaultPairing,
 	fixLabel,
+	focusNoteFromTask,
 	hasReviewOfLatestWork,
 	isReviewEnabled,
 	likelyReviewer,
+	matchLocalCommands,
+	parseReviewCommand,
 	reviewButtonLabel,
+	reviewChoiceFor,
+	reviewForRequest,
 	reviewOffReason,
+	reviewPillLabel,
 	reviewState,
 	reviewerBlocked,
 	reviewerChoices,
@@ -391,5 +397,178 @@ describe('stripVerdictBlock', () => {
 	it('leaves text untouched when there is no fenced json block', () => {
 		const text = 'Looks good.\n\n```ts\nconst ok = true;\n```';
 		assert.equal(stripVerdictBlock(text), text);
+	});
+});
+
+describe('reviewChoiceFor', () => {
+	it('returns off when the setting is off or absent', () => {
+		assert.equal(reviewChoiceFor('off', 'claude'), 'off');
+		assert.equal(reviewChoiceFor(null, 'claude'), 'off');
+		assert.equal(reviewChoiceFor(undefined, 'claude'), 'off');
+	});
+
+	it('returns auto for auto, stored auto, or a setting naming the work agent', () => {
+		assert.equal(reviewChoiceFor('auto', 'claude'), 'auto');
+		assert.equal(reviewChoiceFor({ agent: null }, 'claude'), 'auto');
+		assert.equal(reviewChoiceFor({ agent: 'claude' }, 'claude'), 'auto');
+	});
+
+	it('returns a named reviewer as it is when different from the work agent', () => {
+		assert.equal(reviewChoiceFor({ agent: 'codex' }, 'claude'), 'codex');
+		assert.equal(reviewChoiceFor({ agent: 'opencode' }, 'claude'), 'opencode');
+	});
+});
+
+describe('reviewForRequest', () => {
+	it('returns undefined when there is no override', () => {
+		assert.equal(reviewForRequest(null, 'claude'), undefined);
+		assert.equal(reviewForRequest(undefined, 'claude'), undefined);
+	});
+
+	it('returns the setting as it is, turning only the work agent into auto', () => {
+		assert.equal(reviewForRequest('off', 'claude'), 'off');
+		assert.equal(reviewForRequest('auto', 'claude'), 'auto');
+		assert.equal(reviewForRequest({ agent: null }, 'claude'), 'auto');
+		assert.equal(reviewForRequest({ agent: 'claude' }, 'claude'), 'auto');
+		assert.deepEqual(reviewForRequest({ agent: 'codex' }, 'claude'), {
+			agent: 'codex',
+			model: '',
+			effort: null
+		});
+	});
+});
+
+describe('reviewPillLabel', () => {
+	it('formats off, auto, and specific agents for the composer pill', () => {
+		assert.equal(reviewPillLabel('off'), 'Review: Off');
+		assert.equal(reviewPillLabel('auto'), 'Review: Auto');
+		assert.equal(reviewPillLabel('codex'), 'Review: Codex');
+		assert.equal(reviewPillLabel('claude'), 'Review: Claude Code');
+		assert.equal(reviewPillLabel('opencode'), 'Review: opencode');
+		assert.equal(reviewPillLabel('antigravity'), 'Review: Antigravity');
+	});
+});
+
+describe('matchLocalCommands', () => {
+	const local = [{ name: 'review', description: 'Review the latest work with another agent' }];
+
+	it('matches by name prefix only and ignores descriptions', () => {
+		assert.deepEqual(matchLocalCommands(local, ''), local);
+		assert.deepEqual(matchLocalCommands(local, 'r'), local);
+		assert.deepEqual(matchLocalCommands(local, 'REV'), local);
+		assert.deepEqual(matchLocalCommands(local, 'review'), local);
+		assert.deepEqual(matchLocalCommands(local, 'test'), []);
+		assert.deepEqual(matchLocalCommands(local, 'latest'), []);
+		assert.deepEqual(matchLocalCommands(local, 'view'), []);
+	});
+});
+
+describe('focusNoteFromTask', () => {
+	it('returns null when there is no focus paragraph', () => {
+		assert.equal(focusNoteFromTask(''), null);
+		assert.equal(focusNoteFromTask(null), null);
+		assert.equal(focusNoteFromTask('Review the diff and run checks.'), null);
+		assert.equal(
+			focusNoteFromTask('The person who asked for this review wants you to focus on:\n\nStill check the criteria.'),
+			null
+		);
+	});
+
+	it('reads the quoted focus note following the focus intro paragraph', () => {
+		const task = [
+			'You are reviewing work Claude Code just did.',
+			'',
+			'The person who asked for this review wants you to focus on:',
+			'',
+			'> check the migration and rollback safety',
+			'',
+			'Still check the criteria, but look hardest there.'
+		].join('\n');
+		assert.equal(focusNoteFromTask(task), 'check the migration and rollback safety');
+	});
+
+	it('preserves > characters inside the focus note', () => {
+		const task = [
+			'The person who asked for this review wants you to focus on:',
+			'> verify count > 0 and x >= 10 -> ok',
+			'',
+			'Still check the criteria.'
+		].join('\n');
+		assert.equal(focusNoteFromTask(task), 'verify count > 0 and x >= 10 -> ok');
+
+		const leadingGt = [
+			'The person who asked for this review wants you to focus on:',
+			'',
+			'> > quoted snippet'
+		].join('\n');
+		assert.equal(focusNoteFromTask(leadingGt), '> quoted snippet');
+	});
+});
+
+describe('parseReviewCommand', () => {
+	const known = [
+		{ id: 'claude' as const, name: 'Claude Code' },
+		{ id: 'codex' as const, name: 'Codex' },
+		{ id: 'opencode' as const, name: 'opencode' },
+		{ id: 'antigravity' as const, name: 'Antigravity' }
+	];
+
+	it('returns null when text is not the /review command', () => {
+		assert.equal(parseReviewCommand('', known), null);
+		assert.equal(parseReviewCommand('hello', known), null);
+		assert.equal(parseReviewCommand('please /review', known), null);
+		assert.equal(parseReviewCommand('/reviewer', known), null);
+		assert.equal(parseReviewCommand('/reviewer codex', known), null);
+		assert.equal(parseReviewCommand('/review-now', known), null);
+	});
+
+	it('parses bare /review with or without extra whitespace', () => {
+		assert.deepEqual(parseReviewCommand('/review', known), {});
+		assert.deepEqual(parseReviewCommand('  /review   ', known), {});
+		assert.deepEqual(parseReviewCommand('/REVIEW', known), {});
+	});
+
+	it('matches an agent by id or display name, ignoring case', () => {
+		assert.deepEqual(parseReviewCommand('/review codex', known), { agent: 'codex' });
+		assert.deepEqual(parseReviewCommand('/review CODEX', known), { agent: 'codex' });
+		assert.deepEqual(parseReviewCommand('/review claude', known), { agent: 'claude' });
+		assert.deepEqual(parseReviewCommand('/review claude code', known), { agent: 'claude' });
+		assert.deepEqual(parseReviewCommand('/review Claude Code', known), { agent: 'claude' });
+		assert.deepEqual(parseReviewCommand('/review opencode', known), { agent: 'opencode' });
+		assert.deepEqual(parseReviewCommand('/review Antigravity', known), { agent: 'antigravity' });
+	});
+
+	it('parses agent plus focus note, including extra spaces and two-word names', () => {
+		assert.deepEqual(parseReviewCommand('/review codex focus on the migration', known), {
+			agent: 'codex',
+			focus: 'focus on the migration'
+		});
+		assert.deepEqual(parseReviewCommand('  /review   codex   check the tests  ', known), {
+			agent: 'codex',
+			focus: 'check the tests'
+		});
+		assert.deepEqual(parseReviewCommand('/review claude code check the migration', known), {
+			agent: 'claude',
+			focus: 'check the migration'
+		});
+		assert.deepEqual(parseReviewCommand('/review  claude   code   check auth ', known), {
+			agent: 'claude',
+			focus: 'check auth'
+		});
+	});
+
+	it('treats everything after /review as the focus note when the first word is not an agent', () => {
+		assert.deepEqual(parseReviewCommand('/review focus on the migration', known), {
+			focus: 'focus on the migration'
+		});
+		assert.deepEqual(parseReviewCommand('/review   check error handling  ', known), {
+			focus: 'check error handling'
+		});
+		assert.deepEqual(parseReviewCommand('/review codex-cli check diff', known), {
+			focus: 'codex-cli check diff'
+		});
+		assert.deepEqual(parseReviewCommand('/review claudecode check diff', known), {
+			focus: 'claudecode check diff'
+		});
 	});
 });

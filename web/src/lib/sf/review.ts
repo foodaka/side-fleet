@@ -293,6 +293,147 @@ export function reviewState(
 	return { state, inReview, agent, verdict, summary: summaryText, setting };
 }
 
+export type ReviewChoice = 'off' | 'auto' | ReviewAgent;
+
+export interface KnownReviewAgent {
+	id: ReviewAgent;
+	name: string;
+}
+
+export interface ReviewCommand {
+	agent?: ReviewAgent;
+	focus?: string;
+}
+
+const AGENT_NAMES: Record<ReviewAgent, string> = {
+	claude: 'Claude Code',
+	codex: 'Codex',
+	opencode: 'opencode',
+	antigravity: 'Antigravity'
+};
+
+const DEFAULT_KNOWN_AGENTS: readonly KnownReviewAgent[] = (Object.keys(AGENT_NAMES) as ReviewAgent[]).map((id) => ({
+	id,
+	name: AGENT_NAMES[id]
+}));
+
+const FOCUS_INTRO = 'The person who asked for this review wants you to focus on:';
+
+function escapeRegex(s: string): string {
+	return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Effective choice shown in the composer's Review picker for `setting` and `workAgent`.
+ * Returns the setting as it is, except naming `workAgent` itself turns into `'auto'`.
+ */
+export function reviewChoiceFor(
+	setting: ReviewSettingValue | null | undefined,
+	workAgent: ReviewAgent
+): ReviewChoice {
+	const choice = settingChoice(setting);
+	if (choice === 'off') return 'off';
+	if (choice === 'auto' || choice === workAgent) return 'auto';
+	return choice;
+}
+
+/**
+ * Build the `review` value for `POST /v1/runs` from a per-task override, or `undefined` when
+ * using the project default. Only a choice naming `workAgent` itself turns into `'auto'`;
+ * availability and usage-limit fallback happen on the server.
+ */
+export function reviewForRequest(
+	override: ReviewSettingValue | null | undefined,
+	workAgent: ReviewAgent
+): 'off' | 'auto' | { agent: ReviewAgent; model: string; effort: string | null } | undefined {
+	if (override === null || override === undefined) return undefined;
+	const apiVal = toApiReview(override);
+	if (typeof apiVal === 'object' && apiVal.agent === workAgent) return 'auto';
+	return apiVal;
+}
+
+/** Short label on the composer's Review pill: "Review: Off", "Review: Auto", or "Review: Codex". */
+export function reviewPillLabel(choice: ReviewChoice): string {
+	if (choice === 'off') return 'Review: Off';
+	if (choice === 'auto') return 'Review: Auto';
+	return `Review: ${AGENT_NAMES[choice]}`;
+}
+
+/** Filter local slash commands by name prefix (case-insensitive), never by description. */
+export function matchLocalCommands<T extends { name: string }>(commands: readonly T[], query: string): T[] {
+	const q = query.toLowerCase();
+	if (!q) return [...commands];
+	return commands.filter((c) => c.name.toLowerCase().startsWith(q));
+}
+
+/**
+ * Extract the on-demand review focus note from a review run's task prompt.
+ * Reads the quoted lines (`> ...`) that follow the focus intro paragraph, or returns `null`.
+ */
+export function focusNoteFromTask(task: string | null | undefined): string | null {
+	if (!task) return null;
+	const lines = task.replace(/\r\n/g, '\n').split('\n');
+	let introIdx = -1;
+	for (let k = lines.length - 1; k >= 0; k--) {
+		if (lines[k].trim() === FOCUS_INTRO) {
+			introIdx = k;
+			break;
+		}
+	}
+	if (introIdx < 0) return null;
+
+	let i = introIdx + 1;
+	while (i < lines.length && !lines[i].trim()) i++;
+	if (i >= lines.length || !lines[i].startsWith('>')) return null;
+
+	const quoted: string[] = [];
+	while (i < lines.length && lines[i].startsWith('>')) {
+		quoted.push(lines[i].replace(/^> ?/, ''));
+		i++;
+	}
+	const note = quoted.join('\n').trim();
+	return note || null;
+}
+
+/**
+ * Parse a `/review` command typed in the reply composer.
+ * Returns `null` when `text` is not the command (must start with `/review` followed by
+ * end of text or whitespace; `/reviewer` is not the command).
+ * Matches an optional agent by id or display name (case-insensitive, including two-word
+ * names like "claude code"), with any remaining text as the focus note.
+ */
+export function parseReviewCommand(
+	text: string,
+	knownAgents: readonly KnownReviewAgent[] = DEFAULT_KNOWN_AGENTS
+): ReviewCommand | null {
+	const trimmed = text.trim();
+	const match = /^\/review(?:$|\s+([\s\S]*))$/i.exec(trimmed);
+	if (!match) return null;
+	const rest = (match[1] ?? '').trim();
+	if (!rest) return {};
+
+	const candidates: { id: ReviewAgent; words: string[]; len: number }[] = [];
+	for (const agent of knownAgents) {
+		for (const raw of [agent.name, agent.id]) {
+			const words = raw.trim().toLowerCase().split(/\s+/).filter(Boolean);
+			if (words.length) candidates.push({ id: agent.id, words, len: words.join(' ').length });
+		}
+	}
+	// Longer names first so "claude code" matches before "claude".
+	candidates.sort((a, b) => b.words.length - a.words.length || b.len - a.len);
+
+	for (const c of candidates) {
+		const re = new RegExp(`^${c.words.map(escapeRegex).join('\\s+')}(?:$|\\s+([\\s\\S]*))$`, 'i');
+		const hit = re.exec(rest);
+		if (hit) {
+			const focus = (hit[1] ?? '').trim();
+			return focus ? { agent: c.id, focus } : { agent: c.id };
+		}
+	}
+
+	return { focus: rest };
+}
+
 /**
  * Remove the last fenced `json` block from a review run’s text once its verdict is parsed,
  * keeping all surrounding prose and any earlier code blocks intact.

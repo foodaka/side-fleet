@@ -341,9 +341,22 @@ export class Thread {
 	}
 
 	/** Start a cross-model review now on this finished thread. */
-	async startReview(opts?: { agent?: AgentId; model?: string; effort?: string | null }) {
-		const body = opts && Object.keys(opts).length ? opts : {};
-		await this.#action(`/v1/runs/${this.root!.id}/review`, body);
+	async startReview(opts?: { agent?: AgentId; model?: string; effort?: string | null; focus?: string }) {
+		const body: Record<string, unknown> = {};
+		if (opts?.agent) body.agent = opts.agent;
+		if (opts?.model !== undefined) body.model = opts.model;
+		if (opts?.effort !== undefined) body.effort = opts.effort;
+		if (opts?.focus?.trim()) body.focus = opts.focus.trim();
+		const r = await api<{ id: string }>(`/v1/runs/${this.root!.id}/review`, {
+			method: 'POST',
+			body: JSON.stringify(body)
+		});
+		// It is started now: not being able to show its run yet isn't a failure to start.
+		try {
+			await this.#adopt(r.id);
+		} catch {
+			void this.sync();
+		}
 		void fleet.refresh();
 	}
 

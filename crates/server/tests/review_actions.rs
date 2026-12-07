@@ -4,13 +4,14 @@
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use serde_json::{json, Value};
 use sidefleet_core::{Agent, Capabilities, ClaudeAgent, CodexAgent, RepoInfo, Run, RunStatus};
-use sidefleet_server::review::MAX_REVIEWS;
+use sidefleet_server::review::{MAX_FOCUS_CHARS, MAX_REVIEWS};
 use sidefleet_server::test_support::{TestEnv, DEV_KEY, WORKER_TOKEN};
 use uuid::Uuid;
 
 const NO_VERDICT: &str = "the review has no verdict";
 const NOTHING_TO_FIX: &str = "the review found nothing to fix";
 const ALREADY_RAN: &str = "something already ran after this review";
+const FOCUS_INTRO: &str = "The person who asked for this review wants you to focus on:";
 
 /// Someone using the control plane, and their one machine: `w1`, with repo `r`, Claude Code and Codex.
 #[derive(Clone)]
@@ -76,6 +77,14 @@ impl Api {
         assert_eq!(s, StatusCode::ACCEPTED, "{what}: {body}");
         assert_eq!(body["status"], "queued");
         self.get_run(id_of(&body)).await
+    }
+
+    /// `POST /v1/runs/:id/review` with a JSON body, expecting 202.
+    async fn review_with(&self, id: Uuid, body: Value) -> Run {
+        let (s, resp) = self.post(&format!("/v1/runs/{id}/review"), body).await;
+        assert_eq!(s, StatusCode::ACCEPTED, "review: {resp}");
+        assert_eq!(resp["status"], "queued");
+        self.get_run(id_of(&resp)).await
     }
 
     /// An action that must be refused: the status and the error.
@@ -563,6 +572,73 @@ async fn only_the_threads_owner_within_the_plans_run_limit() {
     let me: Value = alice.dev(Method::GET, "/v1/me").send().await.unwrap().json().await.unwrap();
     let fix = alice.accepted(review, "fix").await;
     assert_eq!(fix.created_by, Some(id_of(&me["user"])));
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn manual_review_focus_note_reaches_the_prompt_and_respects_the_limit() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env);
+    api.register().await;
+
+    let root = api.worked(json!({})).await;
+
+    // Manual review with a focus note includes it in the review run's task.
+    let focused = api.review_with(root, json!({"focus": "focus on the migration"})).await;
+    assert_eq!((focused.agent, focused.review_of), (Agent::Codex, Some(root)));
+    assert!(focused.task.contains(FOCUS_INTRO), "{}", focused.task);
+    assert!(focused.task.contains("focus on the migration"), "{}", focused.task);
+    assert!(focused.task.contains("Still check the criteria, but look hardest there."), "{}", focused.task);
+    api.review("ship").await;
+
+    // A JSON body without focus leaves the focus paragraph out.
+    let plain = api.review_with(root, json!({})).await;
+    assert_eq!(plain.review_of, Some(root));
+    assert!(!plain.task.contains(FOCUS_INTRO), "{}", plain.task);
+    api.review("ship").await;
+
+    // Whitespace-only focus counts as none.
+    let blank = api.review_with(root, json!({"focus": "   \n\t  "})).await;
+    assert_eq!(blank.review_of, Some(root));
+    assert!(!blank.task.contains(FOCUS_INTRO), "{}", blank.task);
+    api.review("ship").await;
+
+    // Explicit agent and focus work together, collapsing runs of whitespace.
+    let named = api
+        .review_with(root, json!({"agent": "codex", "focus": "  check the\n\nrollback   path  "}))
+        .await;
+    assert_eq!((named.agent, named.review_of), (Agent::Codex, Some(root)));
+    assert!(named.task.contains(FOCUS_INTRO), "{}", named.task);
+    assert!(named.task.contains("> check the rollback path"), "{}", named.task);
+    api.review("ship").await;
+
+    // Over 1000 characters gives 400 and queues nothing.
+    let fresh = api.worked(json!({})).await;
+    let over = "x".repeat(MAX_FOCUS_CHARS + 1);
+    let (s, body) = api.post(&format!("/v1/runs/{fresh}/review"), json!({"focus": over})).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"].as_str(),
+        Some("the focus note is too long (1001 characters; the limit is 1000)")
+    );
+    assert_eq!(api.thread(fresh).await.len(), 1);
+    assert!(api.claim().await.is_none());
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn automatic_review_has_no_focus() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env);
+    api.register().await;
+
+    let root = api.worked(json!({"review": "auto"})).await;
+    let auto_review = api.review("ship").await;
+    assert_eq!(auto_review.review_of, Some(root));
+    assert!(!auto_review.task.contains(FOCUS_INTRO), "{}", auto_review.task);
+    assert!(!auto_review.task.contains("Still check the criteria"), "{}", auto_review.task);
 
     env.teardown().await;
 }

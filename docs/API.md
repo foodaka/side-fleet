@@ -239,21 +239,27 @@ Tasks queued from a repo's `briefs/` folder (for example with `sidefleet brief q
 }
 ```
 
-- **Validation (`400`).** `path` must be a relative path starting with `briefs/`, ending with
-  `.md`, with no `..`, and at most 300 bytes. `title` is at most 300 characters. `sha256` is 64 hex
-  characters or empty (stored lowercase). `brief` is for root runs only and is not allowed on room
-  tasks (`POST /v1/rooms/:id/tasks`).
-- **Duplicate guard (`409`).** When another root run in the org has the same `repo` and
-  `brief.path` and its thread is `queued` or `running`, `POST /v1/runs` answers
+- **Validation (`400`).** `path` must be strictly `briefs/<name>.md` (relative, lowercase `.md`,
+  no subfolders or `..`, no control characters, at most 300 bytes). `title` is at most 300
+  characters. `sha256` is 64 hex characters or empty (stored lowercase). `brief` is for root runs
+  only and is not allowed on room tasks (`POST /v1/rooms/:id/tasks`).
+- **State.** A brief's `state` is `running` or `queued` when any run in its thread is active
+  (`running` first), else the status of the thread's latest `kind = 'agent'` run. Auxiliary runs
+  (`pr`, `merge`, `integrate`, `handoff`, `restore`) therefore do not overwrite a finished or failed
+  agent result.
+- **Duplicate guard (`409`).** Checked atomically inside the run-creation transaction (serialised
+  per org, repo and path). When another root run in the org has the same `repo` and `brief.path`
+  and its state is `queued` or `running`, `POST /v1/runs` answers
   `409 {"error": "this brief is already queued", "run_id": "<uuid>"}`. When its latest root run's
-  thread `succeeded`, it answers `409 {"error": "this brief already succeeded", "run_id": "<uuid>"}`
+  state is `succeeded`, it answers `409 {"error": "this brief already succeeded", "run_id": "<uuid>"}`
   unless the request sets `again: true`. Failed and stopped briefs can be queued again without
-  `again`.
-- **On runs.** Root runs created with a brief return `brief: {path, title, sha256}` in
-  `GET /v1/runs`, `GET /v1/runs/:id` and `GET /v1/runs/:id/thread` (omitted when null).
+  `again`. Archived threads still participate in the guard.
+- **On runs and inbox.** Root runs created with a brief return `brief: {path, title, sha256}` in
+  `GET /v1/runs`, `GET /v1/runs/:id` and `GET /v1/runs/:id/thread` (omitted when null). Inbox items
+  and web push notifications use `brief.title` when present.
 - **Listing.** `GET /v1/briefs?repo=<identity>` (allowed for `read` API tokens; `repo` optional)
-  returns the latest root run for each `(repo, brief.path)` in the caller's org, newest first, up
-  to 500:
+  returns the latest root run for each `(repo, brief.path)` in the caller's org, leaving out
+  archived threads that are no longer active, newest first, up to 500:
 
 ```json
 [
@@ -277,10 +283,11 @@ Tasks queued from a repo's `briefs/` folder (for example with `sidefleet brief q
 ]
 ```
 
-`state` is the thread status (`queued`, `running`, `succeeded`, `failed`, `stopped`), `agent` and
-`model` come from the thread's latest agent run, `worker_id` is the latest machine that ran a
-message in the thread (or `null`), `finished_at` is the latest run's finish time (or `null` while
-active), and `pr` is `{url, state}` when the thread has a pull request (else `null`).
+`state` is the brief state above (`queued`, `running`, `succeeded`, `failed`, `stopped`), `agent`
+and `model` come from the thread's latest agent run, `worker_id` is the latest machine that ran a
+message in the thread (or `null`), `finished_at` is the latest agent run's finish time (or `null`
+while any run in the thread is active), and `pr` is `{url, state}` when the thread has a pull
+request (else `null`).
 
 ## Tool approvals ("Ask me")
 

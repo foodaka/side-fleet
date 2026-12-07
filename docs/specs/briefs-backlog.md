@@ -60,7 +60,7 @@ same way `init` finds it (walk up to the git checkout root; without one, `PATH` 
 - Contents: the repo's `briefs/TEMPLATE.md` when it exists, with `<short name>` in its first
   heading replaced by the title; else the built-in template (the same text `init` writes, from
   `crates/cli/templates/init/briefs/TEMPLATE.md`).
-- Never overwrites: when the file exists, try `-2`, `-3`, ... up to `-99`.
+- Never overwrites: when the file exists in `briefs/` or `briefs/done/`, try `-2`, `-3`, ... up to `-99`.
 - Creates `briefs/` when missing and says "No briefs/ folder yet, so I made one. Run `sidefleet
   init` for the rest of the setup."
 - Prints the path (or `{path}` with `--json`). Exit 0, or 1 on an error.
@@ -86,8 +86,8 @@ Queues the given briefs, or every brief when none are given.
 
 | Flag | Default | |
 |---|---|---|
-| `--agent <name>` | front matter, else `claude` | claude, codex, opencode or antigravity |
-| `--model <id>` | front matter, else empty (the agent's default) | |
+| `--agent <name>` | front matter, else `claude` | claude, codex, opencode or antigravity; when it differs from front matter's agent, front matter's model and effort are ignored |
+| `--model <id>` | front matter, else `sonnet` for claude or empty (the agent's default) for others | |
 | `--effort <level>` | front matter, else none | |
 | `--worker <id>` | any machine | Pin every brief to one machine. |
 | `--permission-mode <mode>` | the machine's default | |
@@ -97,13 +97,16 @@ Queues the given briefs, or every brief when none are given.
 
 For each brief, in file name order:
 
-1. Skip it when it isn't filled in, or when the control plane says its latest task is queued or
-   running, or succeeded (unless `--again`). Say why.
-2. Else `POST /v1/runs` with `task` (below), `agent`, `model`, `effort`, `repo` (the repo identity,
-   the same `sidefleet_worker::detect::identity_for` that `init` uses), `isolation: "worktree"`,
-   `failover: true`, `worker_id` when `--worker` is given, `permission_mode` when given, and
-   `brief: {path, title, sha256}` (`sha256` of the file's bytes, hex).
-3. Print `Queued briefs/<file>  <url>` where the url is `<control>/#/runs/<id>`.
+1. Skip it when it isn't filled in, fails validation (path, title length, task size, agent, model,
+   effort, or permission mode), or when the control plane says its latest task is queued or running,
+   or succeeded (unless `--again`). Say why.
+2. Else warn if the brief isn't on `origin` yet, and `POST /v1/runs` with `task` (below), `agent`,
+   `model`, `effort`, `repo` (the repo identity, the same `sidefleet_worker::detect::identity_for`
+   that `init` uses), `isolation: "worktree"`, `failover: true`, `worker_id` when `--worker` is
+   given, `permission_mode` when given, and `brief: {path, title, sha256}` (`sha256` of the file's
+   bytes, hex).
+3. Print `Queued briefs/<file>  <url>` where the url is `<control>/#/runs/<id>` (with any embedded
+   URL credentials stripped).
 
 A 409 from the server (another task for the same brief is active, see Server) is reported as
 skipped, not as an error. Any other HTTP error stops the command with exit 1 after printing what
@@ -118,7 +121,8 @@ Work on the brief in `<path>`. Its full text is below.
 - Run everything under How to check, and say what you ran and what it printed.
 - Read AGENTS.md (or CLAUDE.md) first and follow it.
 - As the last step of your change, move the brief to `briefs/done/<file name>` (git mv), so
-  merging this work marks the brief done. Don't push to the main branch.
+  merging this work marks the brief done. If the file isn't in your checkout, create
+  `briefs/done/<file name>` with the text below. Don't push to the main branch.
 
 ---- <path> ----
 <contents without front matter>
@@ -151,18 +155,24 @@ CREATE INDEX runs_brief ON runs (org_id, repo, (brief->>'path')) WHERE brief IS 
 ```
 
 - `CreateRunRequest` gets `brief: Option<BriefRef>` (`{path, title, sha256}`) and `again: bool`.
-  Validation: `path` is relative, starts with `briefs/`, ends with `.md`, has no `..`, at most 300
-  bytes; `title` at most 300 characters; `sha256` 64 hex characters or empty. Not allowed with a
-  room task.
-- Duplicate guard: when another root run in the org has the same `repo` and `brief.path` and its
-  thread is queued or running, return 409 `{error: "this brief is already queued", run_id}`.
-  When its latest one succeeded, 409 too unless `again: true`.
-- `Run` gets `brief: Option<Value>` (in `RUN_COLUMNS`), so the list and thread carry it.
+  Validation: `path` is strictly `briefs/<name>.md` (relative, lowercase `.md`, no subfolders, no
+  `..`, no control characters, at most 300 bytes); `title` at most 300 characters; `sha256` 64 hex
+  characters or empty. Not allowed with a room task.
+- Brief state (shared by the duplicate guard and `GET /v1/briefs`): if any run in the thread is
+  active (`running` before `queued`), use that state; otherwise use the latest `kind = 'agent'` run
+  (so auxiliary runs such as `pr`, `merge`, `integrate`, `handoff` or `restore` do not mask a
+  finished agent run or flip a failed one).
+- Duplicate guard: inside `create_run`'s transaction (serialised per org, repo and path with an
+  advisory lock), when another root run in the org has the same `repo` and `brief.path` and its
+  state is queued or running, return 409 `{error: "this brief is already queued", run_id}`. When
+  its latest one succeeded, 409 too unless `again: true`. Archived threads still participate.
+- `Run` gets `brief: Option<Value>` (in `RUN_COLUMNS`), so the list and thread carry it. Inbox
+  items and push notifications use `brief.title` when present.
 - `GET /v1/briefs?repo=<identity>` (repo optional): for each `(repo, brief.path)`, the latest root
-  run: `[{repo, path, title, sha256, run_id, state, agent, model, worker_id, created_at,
-  finished_at, pr}]`, where `state` is the thread status (`queued`, `running`, `succeeded`,
-  `failed`, `stopped`) and `pr` is the thread's pull request (`{url, state}`) when it has one.
-  Newest first, at most 500.
+  run (omitting archived threads that are no longer active): `[{repo, path, title, sha256, run_id,
+  state, agent, model, worker_id, created_at, finished_at, pr}]`, where `state` is computed as
+  above (`queued`, `running`, `succeeded`, `failed`, `stopped`) and `pr` is the thread's pull
+  request (`{url, state}`) when it has one. Newest first, at most 500.
 - `docs/API.md`: a "Briefs" section.
 
 The MCP server and the Mac app are out of scope (they ignore the new field).

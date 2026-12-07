@@ -18,6 +18,7 @@
 		reviewer = null,
 		choices = [],
 		busy = false,
+		why = '',
 		label = '',
 		success = '',
 		variant = 'primary',
@@ -29,10 +30,12 @@
 		again?: boolean;
 		/** Who reviews when none is picked. */
 		reviewer?: AgentId | null;
-		/** The menu's agents; `why` says why one can't be picked. */
+		/** The menu's agents (primary only); `why` says why one can't be picked. */
 		choices?: { id: AgentId; name: string; why: string }[];
 		/** A review of this thread is being started from another button. */
 		busy?: boolean;
+		/** Why it can't be pressed now: disables it, with this as its title. */
+		why?: string;
 		/** Instead of "Review" or "Review again". */
 		label?: string;
 		/** A toast once it started, for pages that don't show the thread. */
@@ -48,7 +51,8 @@
 	};
 
 	let starting = $state(false);
-	const off = $derived(starting || busy);
+	const waiting = $derived(starting || busy);
+	const off = $derived(waiting || !!why);
 
 	async function start(agent?: AgentId) {
 		if (off) return;
@@ -68,28 +72,23 @@
 		type="button"
 		disabled={off}
 		onclick={() => start()}
-		title={reviewer ? `Review with ${agentName(reviewer)}` : 'Review with another agent'}
+		title={why || (reviewer ? `Review with ${agentName(reviewer)}` : 'Review with another agent')}
 		class={cn(
 			'inline-flex items-center gap-1.5 font-medium whitespace-nowrap transition-colors disabled:opacity-50',
 			STYLES[variant],
 			choices.length ? 'rounded-r-none' : ''
 		)}
 	>
-		{#if off}<LoaderCircle class="size-3.5 animate-spin" />{:else if variant !== 'text'}<Eye class="size-3.5" />{/if}
-		<span>{off ? 'Starting…' : label || reviewButtonLabel(again)}</span>
+		{#if waiting}<LoaderCircle class="size-3.5 animate-spin" />{:else if variant !== 'text'}<Eye class="size-3.5" />{/if}
+		<span>{waiting ? 'Starting…' : label || reviewButtonLabel(again)}</span>
 	</button>
 	{#if choices.length}
 		<DropdownMenu.Root>
 			<DropdownMenu.Trigger
 				disabled={off}
 				aria-label="Choose reviewer"
-				title="Choose reviewer"
-				class={cn(
-					'inline-flex items-center font-medium transition-colors disabled:opacity-50',
-					STYLES[variant],
-					'rounded-l-none px-1.5',
-					variant === 'primary' ? 'border-l border-primary-foreground/25' : variant === 'outline' ? 'border-l-0' : ''
-				)}
+				title={why || 'Choose reviewer'}
+				class={cn('inline-flex items-center transition-colors disabled:opacity-50', STYLES.primary, 'rounded-l-none border-l border-primary-foreground/25 px-1.5')}
 			>
 				<ChevronDown class="size-3" />
 			</DropdownMenu.Trigger>

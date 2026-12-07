@@ -17,7 +17,8 @@
 	import { api } from '#lib/sf/api';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { rel, plural } from '#lib/sf/format';
-	import type { AuthoredPr, PullRequestsPage } from '#lib/sf/types';
+	import { hasReviewOfLatestWork, reviewOffReason, reviewState } from '#lib/sf/review';
+	import type { AuthoredPr, PullRequestsPage, RunSummary } from '#lib/sf/types';
 	import PrIcon from '#lib/sf/ui/PrIcon.svelte';
 	import ReviewButton from '#lib/sf/ui/ReviewButton.svelte';
 	import { cn } from '#lib/utils';
@@ -120,7 +121,16 @@
 	/** Have another agent review the task that made a pull request; the server picks which. */
 	async function review(thread: string) {
 		await api(`/v1/runs/${thread}/review`, { method: 'POST' });
+		started = { ...started, [thread]: fleet.runs };
 		void fleet.refresh();
+	}
+	/** Threads whose review was just started, with the task list as it was then: until it is replaced it doesn't show the review. */
+	let started = $state.raw<Record<string, RunSummary[]>>({});
+	/** Why a thread can't be reviewed now; empty when it can, or when the list doesn't have it. */
+	function reviewWhy(thread: string, t: RunSummary | undefined): string {
+		if (started[thread] === fleet.runs) return 'Review started';
+		const working = t?.thread_status === 'queued' || t?.thread_status === 'running';
+		return reviewOffReason({ working, inReview: working && !!reviewState(t)?.inReview });
 	}
 
 	function checksTitle(c: NonNullable<AuthoredPr['checks']>) {
@@ -267,7 +277,10 @@
 									{/if}
 									{#if p.thread && p.state === 'open'}
 										{@const threadId = p.thread.id}
-										<ReviewButton variant="outline" success="Review started" onstart={() => review(threadId)} class="relative z-10" />
+										{@const t = fleet.runs.find((r) => r.id === threadId)}
+										{#if !t || !fleet.othersRun(t)}
+											<ReviewButton variant="outline" success="Review started" again={hasReviewOfLatestWork(t)} why={reviewWhy(threadId, t)} onstart={() => review(threadId)} class="relative z-10" />
+										{/if}
 									{/if}
 								</p>
 							</div>

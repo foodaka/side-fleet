@@ -351,7 +351,13 @@ export class Thread {
 	async fix() {
 		const review = this.latestReview;
 		if (!review) throw new Error('There is no review of the latest work.');
-		await this.#action(`/v1/runs/${review.id}/fix`);
+		const r = await api<{ id: string }>(`/v1/runs/${review.id}/fix`, { method: 'POST' });
+		// It is sent now: not being able to show its run yet isn't a failure to send.
+		try {
+			await this.#adopt(r.id);
+		} catch {
+			void this.sync();
+		}
 		void fleet.refresh();
 	}
 

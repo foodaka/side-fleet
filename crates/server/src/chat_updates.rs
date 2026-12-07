@@ -27,7 +27,8 @@ pub const KINDS: &[&str] = &["hermes", "openclaw", "webhook"];
 
 /// A message of the thread finished: tell its connections, unless another message waits behind it.
 pub fn run_finished(state: &AppState, org: Uuid, run: &Run) {
-    if run.kind == "restore" || run.status == RunStatus::Stopped {
+    // Stopped reviews still send an update because the work run's update was skipped.
+    if run.kind == "restore" || (run.status == RunStatus::Stopped && run.review_of.is_none()) {
         return;
     }
     let (state, run) = (state.clone(), run.clone());
@@ -354,10 +355,13 @@ fn reviewed_text(task: &Value, run: &Run) -> String {
     } else {
         format!(" Findings: {}.", reasons.join("; "))
     };
-    let next = if verdict == "ship" && task["pr"].is_null() && task["changed_files"]["count"].as_i64().unwrap_or(0) > 0 {
-        "Offer to open a pull request (Sidefleet's open_pull_request tool) or reply to the agent."
-    } else {
-        "Offer to send the findings back to the coding agent or reply with changes."
+    let next = match verdict {
+        "ship" if task["pr"].is_null() && task["changed_files"]["count"].as_i64().unwrap_or(0) > 0 => {
+            "Offer to open a pull request (Sidefleet's open_pull_request tool) or reply to the agent."
+        }
+        "ship" => "Tell the user it is ready to ship and offer to reply if they want anything else.",
+        "fix" | "start_over" => "Offer to send the findings back to the coding agent or reply with changes.",
+        _ => "Offer to reply to the agent if they want more.",
     };
     format!(
         "Sidefleet update: the task \"{}\" in {} is done ({label} by {}).{summary}{notes} {} Tell the user in a short message, in your own words. {next} Task id: {}.{}",

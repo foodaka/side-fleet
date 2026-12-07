@@ -416,12 +416,13 @@ pub const MAX_QUEUED_MESSAGES: usize = 10;
 
 /// The session `agent` can continue in a thread: the latest one since the
 /// thread last switched to that agent (optionally only one held by `worker`).
-/// None when another agent spoke more recently than any session of this one:
-/// that session is missing the turns since, so the agent gets a transcript instead.
+/// Review runs (`review_of IS NOT NULL`) are skipped so a review never breaks
+/// the work agent's session, and a review never reuses an earlier review session.
 pub fn session_for(thread: &[Run], agent: Agent, worker: Option<&str>) -> Option<String> {
     thread
         .iter()
         .rev()
+        .filter(|r| r.review_of.is_none())
         .take_while(|r| r.agent == agent)
         .filter(|r| worker.is_none() || r.worker_id.as_deref() == worker)
         .find_map(|r| r.session_id.clone())
@@ -432,7 +433,7 @@ pub fn session_for(thread: &[Run], agent: Agent, worker: Option<&str>) -> Option
 /// earlier message is still queued or running, the new one waits behind it:
 /// its session and machine are settled when it is claimed (`claim_run`).
 ///
-/// With another `agent` than the thread's latest message, the thread switches
+/// With another `agent` than the thread's latest work message, the thread switches
 /// agents: the new one starts a session of its own in the same worktree, with
 /// a transcript of the thread so far (written at claim time, once the messages
 /// before it have finished).
@@ -456,24 +457,92 @@ pub async fn create_follow_up(
         return Ok(FollowUpOutcome::NotFound);
     };
     let root_id = any.parent_id.unwrap_or(any.id);
-    let thread = thread_runs(pool, org, root_id).await?;
+    let mut tx = pool.begin().await?;
+    if lock_run(&mut tx, Some(org), root_id).await?.is_none() {
+        return Ok(FollowUpOutcome::NotFound);
+    }
+    let outcome = create_follow_up_tx(
+        &mut tx,
+        org,
+        root_id,
+        task,
+        agent,
+        model,
+        effort,
+        permission_mode,
+        images,
+        files,
+        created_by,
+        context,
+        review_of,
+    )
+    .await?;
+    if matches!(outcome, FollowUpOutcome::Created(..)) {
+        tx.commit().await?;
+    }
+    Ok(outcome)
+}
+
+/// Inner [`create_follow_up`] running inside `tx`, with the thread's root row already locked.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn create_follow_up_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    run_id: Uuid,
+    task: &str,
+    agent: Option<Agent>,
+    model: Option<&str>,
+    effort: Option<&str>,
+    permission_mode: Option<&str>,
+    images: &[ImageUpload],
+    files: &[FileUpload],
+    created_by: Option<Uuid>,
+    context: Option<&str>,
+    review_of: Option<Uuid>,
+) -> sqlx::Result<FollowUpOutcome> {
+    let Some(root_id) = sqlx::query_scalar::<_, Uuid>("SELECT COALESCE(parent_id, id) FROM runs WHERE id = $1 AND org_id = $2")
+        .bind(run_id)
+        .bind(org)
+        .fetch_optional(&mut **tx)
+        .await?
+    else {
+        return Ok(FollowUpOutcome::NotFound);
+    };
+    let thread = thread_runs_tx(tx, org, root_id).await?;
     let Some(latest) = thread.last().cloned() else {
         return Ok(FollowUpOutcome::NotFound);
     };
-    let agent = agent.unwrap_or(latest.agent);
-    // Without a model: the one this agent last used in the thread, else its default.
+    // Inherit agent, model, effort, permission mode, and failover from the latest work run
+    // (not a review run), so a reply after a review goes back to the work agent in its mode.
+    let work_latest = thread
+        .iter()
+        .rev()
+        .find(|r| r.kind == "agent" && r.review_of.is_none())
+        .cloned()
+        .unwrap_or_else(|| latest.clone());
+    let agent = agent.unwrap_or(work_latest.agent);
+    // Without a model: the one this agent last used in a work run in the thread, else its default.
     let model = match model {
         Some(m) => m.to_string(),
-        None => thread.iter().rev().find(|r| r.agent == agent).map(|r| r.model.clone()).unwrap_or_else(|| default_model(agent).into()),
+        None => thread
+            .iter()
+            .rev()
+            .find(|r| r.kind == "agent" && r.review_of.is_none() && r.agent == agent)
+            .map(|r| r.model.clone())
+            .unwrap_or_else(|| default_model(agent).into()),
     };
     if let Err(e) = agent.check_model(&model) {
         return Ok(FollowUpOutcome::BadModel(e));
     }
-    // Without an effort: the one this agent last used in the thread; empty means its default.
+    // Without an effort: the one this agent last used in a work run in the thread; empty means its default.
     let effort = match effort {
         Some("") => None,
         Some(e) => Some(e.to_string()),
-        None => thread.iter().rev().find(|r| r.agent == agent).and_then(|r| r.effort.clone()),
+        None => thread
+            .iter()
+            .rev()
+            .find(|r| r.kind == "agent" && r.review_of.is_none() && r.agent == agent)
+            .and_then(|r| r.effort.clone()),
     };
     if let Some(Err(e)) = effort.as_deref().map(|e| agent.check_effort(e)) {
         return Ok(FollowUpOutcome::BadModel(e));
@@ -489,9 +558,9 @@ pub async fn create_follow_up(
         return Ok(FollowUpOutcome::NoSession(latest));
     }
     let machine = thread.iter().rev().find_map(|r| r.worker_id.clone());
-    if agent != latest.agent {
+    if agent != latest.agent || agent != work_latest.agent {
         if let Some(w) = &machine {
-            if !worker_has_agent(pool, org, w, agent).await? {
+            if !worker_has_agent_tx(tx, org, w, agent).await? {
                 return Ok(FollowUpOutcome::AgentMissing(w.clone()));
             }
         }
@@ -499,8 +568,9 @@ pub async fn create_follow_up(
     // Behind a busy run the session and machine may still change (or not exist yet): settle them at claim time.
     let session = if busy { None } else { session };
     let worker = if busy { None } else { machine };
+    // Review runs never fail over to another machine (moving one would lose review_of / context).
+    let failover = if review_of.is_some() { false } else { work_latest.failover };
     let id = Uuid::new_v4();
-    let mut tx = pool.begin().await?;
     let row = sqlx::query(&format!(
         "INSERT INTO runs (id, task, model, repo, status, parent_id, resume_session_id, pinned_worker_id, permission_mode, isolation, agent, failover, images, org_id, effort,
                            created_by, room_id, context, review_of)
@@ -513,10 +583,10 @@ pub async fn create_follow_up(
     .bind(root_id)
     .bind(&session)
     .bind(&worker)
-    .bind(permission_mode.or(latest.permission_mode.as_deref()))
+    .bind(permission_mode.or(work_latest.permission_mode.as_deref()))
     .bind(&latest.isolation)
     .bind(agent.as_str())
-    .bind(latest.failover)
+    .bind(failover)
     .bind(json!([]))
     .bind(org)
     .bind(&effort)
@@ -524,25 +594,29 @@ pub async fn create_follow_up(
     .bind(latest.room_id)
     .bind(context)
     .bind(review_of)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     let mut run = row_to_run(&row);
-    run.images = attach_uploads(&mut tx, id, images).await?;
-    run.files = attach_files(&mut tx, id, files).await?;
+    run.images = attach_uploads(tx, id, images).await?;
+    run.files = attach_files(tx, id, files).await?;
     let mut payload = json!({"status": "queued", "task": task, "resumes": session});
     if busy {
         payload["after"] = json!(latest.id);
     }
-    if agent != latest.agent {
-        payload["switched_from"] = json!(latest.agent);
+    if agent != work_latest.agent {
+        payload["switched_from"] = json!(work_latest.agent);
     }
     if let Some(work_id) = review_of {
         payload["review_of"] = json!(work_id);
     }
-    let ev = append_event_locked(&mut tx, id, "status", &payload).await?;
-    // Writing in an archived or snoozed thread brings it back.
-    sqlx::query("UPDATE runs SET archived_at = NULL, snoozed_until = NULL, snoozed_at = NULL WHERE id = $1").bind(root_id).execute(&mut *tx).await?;
-    tx.commit().await?;
+    let ev = append_event_locked(tx, id, "status", &payload).await?;
+    // Writing in an archived or snoozed thread brings it back; automatic/manual reviews leave those alone.
+    if review_of.is_none() {
+        sqlx::query("UPDATE runs SET archived_at = NULL, snoozed_until = NULL, snoozed_at = NULL WHERE id = $1")
+            .bind(root_id)
+            .execute(&mut **tx)
+            .await?;
+    }
     Ok(FollowUpOutcome::Created(run, ev))
 }
 
@@ -557,6 +631,15 @@ pub fn default_model(agent: Agent) -> &'static str {
 /// Whether a machine can run `agent`. Workers from before multi-agent support report no agents and run Claude Code.
 pub async fn worker_has_agent(pool: &PgPool, org: Uuid, worker: &str, agent: Agent) -> sqlx::Result<bool> {
     let caps = sqlx::query("SELECT capabilities FROM workers WHERE id = $1 AND org_id = $2").bind(worker).bind(org).fetch_optional(pool).await?;
+    let caps: Option<Capabilities> = caps.and_then(|r| serde_json::from_value(r.get::<Value, _>("capabilities")).ok());
+    Ok(caps.is_some_and(|c| {
+        let a = c.agents.runnable();
+        a.contains(&agent) || (a.is_empty() && agent == Agent::Claude)
+    }))
+}
+
+async fn worker_has_agent_tx(tx: &mut Transaction<'_, Postgres>, org: Uuid, worker: &str, agent: Agent) -> sqlx::Result<bool> {
+    let caps = sqlx::query("SELECT capabilities FROM workers WHERE id = $1 AND org_id = $2").bind(worker).bind(org).fetch_optional(&mut **tx).await?;
     let caps: Option<Capabilities> = caps.and_then(|r| serde_json::from_value(r.get::<Value, _>("capabilities")).ok());
     Ok(caps.is_some_and(|c| {
         let a = c.agents.runnable();
@@ -676,7 +759,11 @@ pub async fn create_pr_run(pool: &PgPool, org: Uuid, run_id: Uuid, created_by: O
             exclude: opts.exclude.clone(),
             fallback_title: title,
             fallback_body: format!("{body}\n\nOpened from Sidefleet."),
-            messages: thread.iter().filter(|r| r.kind == "agent").map(|r| r.task.chars().take(4000).collect()).collect(),
+            messages: thread
+                .iter()
+                .filter(|r| r.kind == "agent" && r.review_of.is_none())
+                .map(|r| r.task.chars().take(4000).collect())
+                .collect(),
         };
         if caps.is_some_and(|c| c.can_manage_prs) {
             return Ok((task.to_string(), serde_json::to_string(&req).unwrap_or_default()));
@@ -986,6 +1073,8 @@ pub struct NewFork<'a> {
     pub context_budget: usize,
     /// Who forks it: only their machines run the fork.
     pub created_by: Option<Uuid>,
+    /// Resolved project review setting for the new root run.
+    pub review: Option<Value>,
 }
 
 pub enum ForkOutcome {
@@ -1048,8 +1137,8 @@ pub async fn create_fork(pool: &PgPool, org: Uuid, run_id: Uuid, new: NewFork<'_
     let mut tx = pool.begin().await?;
     let row = sqlx::query(&format!(
         "INSERT INTO runs (id, task, model, repo, status, permission_mode, isolation, pinned_worker_id, agent, forked_from, fork_commit, context, org_id, effort,
-                           created_by, room_id, resume_from_branch)
-         VALUES ($1, $2, $3, $4, 'queued', $5, 'worktree', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING {RUN_COLS}"
+                           created_by, room_id, resume_from_branch, review)
+         VALUES ($1, $2, $3, $4, 'queued', $5, 'worktree', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING {RUN_COLS}"
     ))
     .bind(id)
     .bind(new.task)
@@ -1066,6 +1155,7 @@ pub async fn create_fork(pool: &PgPool, org: Uuid, run_id: Uuid, new: NewFork<'_
     .bind(new.created_by)
     .bind(target.room_id)
     .bind(&resume_from_branch)
+    .bind(&new.review)
     .fetch_one(&mut *tx)
     .await?;
     let run = row_to_run(&row);
@@ -1215,6 +1305,18 @@ pub async fn thread_runs(pool: &PgPool, org: Uuid, root_id: Uuid) -> sqlx::Resul
     Ok(rows.iter().map(row_to_run).collect())
 }
 
+/// Same as [`thread_runs`], inside an open transaction.
+pub(crate) async fn thread_runs_tx(tx: &mut Transaction<'_, Postgres>, org: Uuid, root_id: Uuid) -> sqlx::Result<Vec<Run>> {
+    let rows = sqlx::query(&format!(
+        "SELECT {RUN_COLS} FROM runs WHERE (id = $1 OR parent_id = $1) AND org_id = $2 ORDER BY created_at"
+    ))
+    .bind(root_id)
+    .bind(org)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows.iter().map(row_to_run).collect())
+}
+
 /// A run of `org`; runs of other orgs read as missing.
 pub async fn get_run(pool: &PgPool, org: Uuid, id: Uuid) -> sqlx::Result<Option<Run>> {
     let row = sqlx::query(&format!("SELECT {RUN_COLS} FROM runs WHERE id = $1 AND org_id = $2"))
@@ -1317,8 +1419,7 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
                 rev.status AS rev_status,
                 rev.agent AS rev_agent,
                 rev.verdict AS rev_verdict,
-                rev.created_at AS rev_at,
-                skip.at AS skip_at
+                rev.created_at AS rev_at
          FROM runs r
          LEFT JOIN LATERAL (
              SELECT l.agent, l.model, l.effort FROM runs l
@@ -1330,11 +1431,6 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
              WHERE rv.parent_id = r.id AND rv.review_of IS NOT NULL
              ORDER BY rv.created_at DESC LIMIT 1
          ) rev ON true
-         LEFT JOIN LATERAL (
-             SELECT e.at FROM run_events e JOIN runs w ON w.id = e.run_id
-             WHERE (w.id = r.id OR w.parent_id = r.id) AND w.review_of IS NULL AND e.kind = 'review_skipped'
-             ORDER BY e.at DESC, e.seq DESC LIMIT 1
-         ) skip ON true
          WHERE r.parent_id IS NULL AND r.org_id = $3 AND (r.archived_at IS NOT NULL) = $2
          ORDER BY (r.pinned_at IS NOT NULL) DESC, last_activity_at DESC LIMIT $1"
     ))
@@ -1343,6 +1439,26 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
     .bind(org)
     .fetch_all(pool)
     .await?;
+    // Look up latest `review_skipped` only for the returned page of threads, backed by
+    // the `run_events_review_skipped` partial index.
+    let root_ids: Vec<Uuid> = rows.iter().map(|r| r.get("id")).collect();
+    let skips: std::collections::HashMap<Uuid, DateTime<Utc>> = if root_ids.is_empty() {
+        Default::default()
+    } else {
+        sqlx::query(
+            "SELECT DISTINCT ON (root_id) COALESCE(w.parent_id, w.id) AS root_id, e.at
+               FROM run_events e JOIN runs w ON w.id = e.run_id
+              WHERE (w.id = ANY($1) OR w.parent_id = ANY($1))
+                AND w.review_of IS NULL AND e.kind = 'review_skipped'
+              ORDER BY root_id, e.at DESC, e.seq DESC",
+        )
+        .bind(&root_ids)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .map(|r| (r.get("root_id"), r.get("at")))
+        .collect()
+    };
     let mut out: Vec<RunSummary> = rows
         .iter()
         .map(|r| {
@@ -1356,7 +1472,7 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
             let rev_agent: Option<String> = r.get("rev_agent");
             let rev_verdict: Option<Value> = r.get("rev_verdict");
             let rev_at: Option<DateTime<Utc>> = r.get("rev_at");
-            let skip_at: Option<DateTime<Utc>> = r.get("skip_at");
+            let skip_at = skips.get(&run.id).copied();
             let review = match (rev_status.as_deref(), rev_at, skip_at) {
                 (Some(_), Some(ra), Some(sa)) if sa > ra => {
                     Some(json!({ "setting": setting, "state": "skipped", "agent": Value::Null, "verdict": Value::Null }))
@@ -1940,11 +2056,13 @@ pub async fn finish_run(
     if run.status != RunStatus::Running {
         return Ok(FinishOutcome::AlreadyFinished(run));
     }
+    let mut result = result;
     // Whatever the agent was still waiting on can no longer be answered.
     let mut events = crate::approvals::cancel_pending(&mut tx, run_id).await?;
     if let (Some(message), RunStatus::Failed) = (signed_out, status) {
         // The agent's sign-in on this machine expired: that machine takes no more tasks for
-        // it (until it is signed in again), and this one goes back in the queue.
+        // it (until it is signed in again). A review run finishes as failed instead of
+        // requeueing so it doesn't block the thread.
         let message: String = sidefleet_core::redact(message).chars().take(300).collect();
         sqlx::query(
             "UPDATE workers SET capabilities = jsonb_set(capabilities, '{signed_out}',
@@ -1958,44 +2076,50 @@ pub async fn finish_run(
         .bind(org)
         .execute(&mut *tx)
         .await?;
-        let machine: String = sqlx::query_scalar("SELECT display_name FROM workers WHERE org_id = $1 AND id = $2")
-            .bind(org)
-            .bind(worker_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .unwrap_or_else(|| worker_id.to_string());
-        // Another machine may take it now, unless the thread must stay on this one.
-        let elsewhere: bool = run.pinned_worker_id.is_none()
-            && sqlx::query(&format!("SELECT EXISTS (SELECT 1 FROM workers w WHERE w.id <> $2 AND {CAN_RUN}) AS ok FROM runs r WHERE r.id = $1"))
-                .bind(run_id)
-                .bind(worker_id)
-                .fetch_one(&mut *tx)
-                .await?
-                .get::<bool, _>("ok");
-        let row = sqlx::query(&format!(
-            "UPDATE runs SET status = 'queued', worker_id = NULL, started_at = NULL, session_id = NULL WHERE id = $1 RETURNING {RUN_COLS}"
-        ))
-        .bind(run_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        let name = run.agent.display_name();
-        let waiting = if elsewhere {
-            format!("{name} is signed out on {machine}; another machine will take it.")
+        if run.review_of.is_some() {
+            if result.is_none() {
+                result = Some(json!({"error": format!("{} is signed out on this machine: {message}", run.agent.display_name())}));
+            }
         } else {
-            format!("{name} is signed out on {machine}, and no other machine can take it. It waits until {name} is signed in again.")
-        };
-        events.push(
-            append_event_locked(
-                &mut tx,
-                run_id,
-                "status",
-                &json!({"status": "queued", "reason": "signed out", "agent": run.agent.as_str(), "worker_id": worker_id,
-                        "machine": machine, "message": message, "elsewhere": elsewhere, "note": waiting}),
-            )
-            .await?,
-        );
-        tx.commit().await?;
-        return Ok(FinishOutcome::Requeued(row_to_run(&row), events));
+            let machine: String = sqlx::query_scalar("SELECT display_name FROM workers WHERE org_id = $1 AND id = $2")
+                .bind(org)
+                .bind(worker_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .unwrap_or_else(|| worker_id.to_string());
+            // Another machine may take it now, unless the thread must stay on this one.
+            let elsewhere: bool = run.pinned_worker_id.is_none()
+                && sqlx::query(&format!("SELECT EXISTS (SELECT 1 FROM workers w WHERE w.id <> $2 AND {CAN_RUN}) AS ok FROM runs r WHERE r.id = $1"))
+                    .bind(run_id)
+                    .bind(worker_id)
+                    .fetch_one(&mut *tx)
+                    .await?
+                    .get::<bool, _>("ok");
+            let row = sqlx::query(&format!(
+                "UPDATE runs SET status = 'queued', worker_id = NULL, started_at = NULL, session_id = NULL WHERE id = $1 RETURNING {RUN_COLS}"
+            ))
+            .bind(run_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            let name = run.agent.display_name();
+            let waiting = if elsewhere {
+                format!("{name} is signed out on {machine}; another machine will take it.")
+            } else {
+                format!("{name} is signed out on {machine}, and no other machine can take it. It waits until {name} is signed in again.")
+            };
+            events.push(
+                append_event_locked(
+                    &mut tx,
+                    run_id,
+                    "status",
+                    &json!({"status": "queued", "reason": "signed out", "agent": run.agent.as_str(), "worker_id": worker_id,
+                            "machine": machine, "message": message, "elsewhere": elsewhere, "note": waiting}),
+                )
+                .await?,
+            );
+            tx.commit().await?;
+            return Ok(FinishOutcome::Requeued(row_to_run(&row), events));
+        }
     }
     if let (Some(limit), RunStatus::Failed) = (usage_limit, status) {
         // The reset time the agent reported, if it is ahead of us; otherwise an hour.
@@ -2235,7 +2359,7 @@ async fn move_lost_run(
     lost_worker: &str,
     why: &str,
 ) -> sqlx::Result<Option<Vec<RunEvent>>> {
-    if !run.failover || run.moved_from.is_some() || run.stop_requested {
+    if !run.failover || run.moved_from.is_some() || run.stop_requested || run.review_of.is_some() {
         return Ok(None);
     }
     let root_id = run.parent_id.unwrap_or(run.id);
@@ -2320,14 +2444,15 @@ async fn move_lost_run(
 /// used. The lost run's own message is left out (it heads the new task). Keeps
 /// the most recent part when over the cap.
 async fn thread_digest(tx: &mut Transaction<'_, Postgres>, root_id: Uuid, lost_id: Uuid) -> sqlx::Result<String> {
-    let runs = sqlx::query("SELECT id, task FROM runs WHERE id = $1 OR parent_id = $1 ORDER BY created_at")
+    let runs = sqlx::query("SELECT id, task, review_of FROM runs WHERE id = $1 OR parent_id = $1 ORDER BY created_at")
         .bind(root_id)
         .fetch_all(&mut **tx)
         .await?;
     let mut lines: Vec<String> = Vec::new();
     for r in &runs {
         let id: Uuid = r.get("id");
-        if id != lost_id {
+        let is_review = r.get::<Option<Uuid>, _>("review_of").is_some();
+        if id != lost_id && !is_review {
             lines.push(format!("User: {}", clip(r.get::<&str, _>("task"), 600)));
         }
         let evs = sqlx::query(

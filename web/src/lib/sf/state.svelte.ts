@@ -32,6 +32,8 @@ class Fleet {
 	pickerOpen = $state(false);
 	/** The New project dialog. */
 	newProjectOpen = $state(false);
+	/** The repo being set up with agent files from its project menu; null when closed. */
+	agentFilesRepo = $state<string | null>(null);
 	addMachineOpen = $state(false);
 	/** Archived threads; null until the sidebar's archived list is first opened. */
 	archived = $state<RunSummary[] | null>(null);
@@ -263,6 +265,7 @@ class Fleet {
 		this.workers = [];
 		this.runs = [];
 		this.archived = null;
+		this.agentFilesRepo = null;
 		this.pending = [];
 		this.members = [];
 		this.#membersFor = '';

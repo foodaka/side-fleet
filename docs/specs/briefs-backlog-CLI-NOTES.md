@@ -84,3 +84,4 @@ When the latest run for the brief already succeeded and `again` is `false`, the 
 
 Review round is done.
 Check fixes done: clippy and the URL credentials auth header.
+API test fixed: seeded the agent session before the follow-up.

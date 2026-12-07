@@ -2856,6 +2856,12 @@ async fn brief_duplicate_guard_and_list_endpoint() {
     // Register the dev viewer in inbox_cleared before id1 finishes so id1 appears in /v1/inbox.
     assert_eq!(api.dev(reqwest::Method::GET, "/v1/inbox").send().await.unwrap().status(), StatusCode::OK);
 
+    // Record the agent session while id1 is running so follow-ups can resume it.
+    assert_eq!(
+        api.post_events("w1", id1, json!([{"kind": "agent_init", "payload": {"model": "sonnet", "session_id": "s1"}}])).await.0,
+        StatusCode::OK
+    );
+
     // 3. Succeeded + PR reported: inbox uses brief.title, and 409 unless again: true.
     let (s, _) = api.finish("w1", id1, "succeeded", json!({"session_id": "s1"})).await;
     assert_eq!(s, StatusCode::OK);

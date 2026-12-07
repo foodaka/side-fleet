@@ -47,6 +47,9 @@ fn row_to_run(r: &PgRow) -> Run {
         room_id: r.get("room_id"),
         start_at: r.get("start_at"),
         enforcement: None,
+        review_of: r.get("review_of"),
+        review: r.get("review"),
+        verdict: r.get("verdict"),
     }
 }
 
@@ -204,7 +207,7 @@ fn row_to_worker(r: &PgRow) -> Worker {
 }
 
 const RUN_COLS: &str =
-    "id, task, agent, model, effort, repo, status, worker_id, stop_requested, created_at, started_at, finished_at, result, parent_id, session_id, resume_session_id, pinned_worker_id, permission_mode, isolation, failover, moved_from, resume_from_branch, images, files, kind, restore_to, forked_from, fork_commit, context, archived_at, snoozed_until, pinned_at, pr, created_by, room_id, start_at";
+    "id, task, agent, model, effort, repo, status, worker_id, stop_requested, created_at, started_at, finished_at, result, parent_id, session_id, resume_session_id, pinned_worker_id, permission_mode, isolation, failover, moved_from, resume_from_branch, images, files, kind, restore_to, forked_from, fork_commit, context, archived_at, snoozed_until, pinned_at, pr, created_by, room_id, start_at, review_of, review, verdict";
 
 /// Append an event inside `tx`. The caller must already hold the run row lock
 /// (`SELECT ... FOR UPDATE`) so seq assignment is serialised per run.
@@ -262,16 +265,18 @@ pub struct NewRun<'a> {
     pub resume_from_branch: Option<&'a str>,
     /// Start later: no machine claims it before then.
     pub start_at: Option<DateTime<Utc>>,
+    /// Resolved cross-model review setting stored on the root run (None = off).
+    pub review: Option<Value>,
 }
 
 pub async fn create_run(pool: &PgPool, org: Uuid, new: NewRun<'_>) -> sqlx::Result<(Run, RunEvent)> {
-    let NewRun { task, agent, model, effort, repo, permission_mode, isolation, pinned_worker_id, failover, images, files, created_by, room_id, context, resume_from_branch, start_at } = new;
+    let NewRun { task, agent, model, effort, repo, permission_mode, isolation, pinned_worker_id, failover, images, files, created_by, room_id, context, resume_from_branch, start_at, review } = new;
     let id = Uuid::new_v4();
     let mut tx = pool.begin().await?;
     let row = sqlx::query(&format!(
         "INSERT INTO runs (id, task, model, repo, status, permission_mode, isolation, pinned_worker_id, agent, failover, images, org_id, effort,
-                           created_by, room_id, context, resume_from_branch, start_at)
-         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING {RUN_COLS}"
+                           created_by, room_id, context, resume_from_branch, start_at, review)
+         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING {RUN_COLS}"
     ))
     .bind(id)
     .bind(task)
@@ -290,6 +295,7 @@ pub async fn create_run(pool: &PgPool, org: Uuid, new: NewRun<'_>) -> sqlx::Resu
     .bind(context)
     .bind(resume_from_branch)
     .bind(start_at)
+    .bind(review)
     .fetch_one(&mut *tx)
     .await?;
     let mut run = row_to_run(&row);
@@ -366,6 +372,21 @@ pub async fn set_snoozed(pool: &PgPool, org: Uuid, run_id: Uuid, until: Option<D
     Ok(row.as_ref().map(row_to_run))
 }
 
+/// Set the cross-model review setting on the thread `run_id` belongs to.
+/// Returns its root run, or None if there is no such run.
+pub async fn set_review(pool: &PgPool, org: Uuid, run_id: Uuid, review: Option<Value>) -> sqlx::Result<Option<Run>> {
+    let row = sqlx::query(&format!(
+        "UPDATE runs SET review = $2
+         WHERE id = (SELECT COALESCE(parent_id, id) FROM runs WHERE id = $1 AND org_id = $3) RETURNING {RUN_COLS}"
+    ))
+    .bind(run_id)
+    .bind(review)
+    .bind(org)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_run))
+}
+
 /// Wake a snoozed thread because it started waiting on you at `since`, after it was snoozed.
 /// Returns whether it was woken.
 pub async fn wake_if_snoozed_before(pool: &PgPool, root: Uuid, since: DateTime<Utc>) -> sqlx::Result<bool> {
@@ -429,6 +450,7 @@ pub async fn create_follow_up(
     files: &[FileUpload],
     created_by: Option<Uuid>,
     context: Option<&str>,
+    review_of: Option<Uuid>,
 ) -> sqlx::Result<FollowUpOutcome> {
     let Some(any) = get_run(pool, org, run_id).await? else {
         return Ok(FollowUpOutcome::NotFound);
@@ -481,8 +503,8 @@ pub async fn create_follow_up(
     let mut tx = pool.begin().await?;
     let row = sqlx::query(&format!(
         "INSERT INTO runs (id, task, model, repo, status, parent_id, resume_session_id, pinned_worker_id, permission_mode, isolation, agent, failover, images, org_id, effort,
-                           created_by, room_id, context)
-         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING {RUN_COLS}"
+                           created_by, room_id, context, review_of)
+         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING {RUN_COLS}"
     ))
     .bind(id)
     .bind(task)
@@ -501,6 +523,7 @@ pub async fn create_follow_up(
     .bind(created_by)
     .bind(latest.room_id)
     .bind(context)
+    .bind(review_of)
     .fetch_one(&mut *tx)
     .await?;
     let mut run = row_to_run(&row);
@@ -513,6 +536,9 @@ pub async fn create_follow_up(
     if agent != latest.agent {
         payload["switched_from"] = json!(latest.agent);
     }
+    if let Some(work_id) = review_of {
+        payload["review_of"] = json!(work_id);
+    }
     let ev = append_event_locked(&mut tx, id, "status", &payload).await?;
     // Writing in an archived or snoozed thread brings it back.
     sqlx::query("UPDATE runs SET archived_at = NULL, snoozed_until = NULL, snoozed_at = NULL WHERE id = $1").bind(root_id).execute(&mut *tx).await?;
@@ -521,7 +547,7 @@ pub async fn create_follow_up(
 }
 
 /// The model a switch to `agent` uses when none is given (the web's default too).
-fn default_model(agent: Agent) -> &'static str {
+pub fn default_model(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "sonnet",
         Agent::Codex | Agent::Opencode | Agent::Antigravity => "",
@@ -529,7 +555,7 @@ fn default_model(agent: Agent) -> &'static str {
 }
 
 /// Whether a machine can run `agent`. Workers from before multi-agent support report no agents and run Claude Code.
-async fn worker_has_agent(pool: &PgPool, org: Uuid, worker: &str, agent: Agent) -> sqlx::Result<bool> {
+pub async fn worker_has_agent(pool: &PgPool, org: Uuid, worker: &str, agent: Agent) -> sqlx::Result<bool> {
     let caps = sqlx::query("SELECT capabilities FROM workers WHERE id = $1 AND org_id = $2").bind(worker).bind(org).fetch_optional(pool).await?;
     let caps: Option<Capabilities> = caps.and_then(|r| serde_json::from_value(r.get::<Value, _>("capabilities")).ok());
     Ok(caps.is_some_and(|c| {
@@ -1287,13 +1313,28 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
                 coalesce(latest.agent, r.agent) AS latest_agent,
                 coalesce(latest.model, r.model) AS latest_model,
                 latest.effort AS latest_effort,
-                (SELECT l.worker_id FROM runs l WHERE (l.id = r.id OR l.parent_id = r.id) AND l.worker_id IS NOT NULL ORDER BY l.created_at DESC LIMIT 1) AS latest_worker_id
+                (SELECT l.worker_id FROM runs l WHERE (l.id = r.id OR l.parent_id = r.id) AND l.worker_id IS NOT NULL ORDER BY l.created_at DESC LIMIT 1) AS latest_worker_id,
+                rev.status AS rev_status,
+                rev.agent AS rev_agent,
+                rev.verdict AS rev_verdict,
+                rev.created_at AS rev_at,
+                skip.at AS skip_at
          FROM runs r
          LEFT JOIN LATERAL (
              SELECT l.agent, l.model, l.effort FROM runs l
              WHERE (l.id = r.id OR l.parent_id = r.id) AND l.kind = 'agent'
              ORDER BY (l.status = 'running') DESC, l.created_at DESC LIMIT 1
          ) latest ON true
+         LEFT JOIN LATERAL (
+             SELECT rv.status, rv.agent, rv.verdict, rv.created_at FROM runs rv
+             WHERE rv.parent_id = r.id AND rv.review_of IS NOT NULL
+             ORDER BY rv.created_at DESC LIMIT 1
+         ) rev ON true
+         LEFT JOIN LATERAL (
+             SELECT e.at FROM run_events e JOIN runs w ON w.id = e.run_id
+             WHERE (w.id = r.id OR w.parent_id = r.id) AND w.review_of IS NULL AND e.kind = 'review_skipped'
+             ORDER BY e.at DESC, e.seq DESC LIMIT 1
+         ) skip ON true
          WHERE r.parent_id IS NULL AND r.org_id = $3 AND (r.archived_at IS NOT NULL) = $2
          ORDER BY (r.pinned_at IS NOT NULL) DESC, last_activity_at DESC LIMIT $1"
     ))
@@ -1309,6 +1350,33 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
             let mut run = row_to_run(r);
             // The fork transcript is for the agent; the list doesn't need it.
             run.context = None;
+            // Move the root's setting into RunSummary.review so flattened Run doesn't emit a duplicate key.
+            let setting = run.review.take();
+            let rev_status: Option<String> = r.get("rev_status");
+            let rev_agent: Option<String> = r.get("rev_agent");
+            let rev_verdict: Option<Value> = r.get("rev_verdict");
+            let rev_at: Option<DateTime<Utc>> = r.get("rev_at");
+            let skip_at: Option<DateTime<Utc>> = r.get("skip_at");
+            let review = match (rev_status.as_deref(), rev_at, skip_at) {
+                (Some(_), Some(ra), Some(sa)) if sa > ra => {
+                    Some(json!({ "setting": setting, "state": "skipped", "agent": Value::Null, "verdict": Value::Null }))
+                }
+                (Some(st), _, _) => {
+                    let state = match st {
+                        "running" => "running",
+                        "queued" => "queued",
+                        "succeeded" => "done",
+                        _ => "failed",
+                    };
+                    Some(json!({ "setting": setting, "state": state, "agent": rev_agent, "verdict": rev_verdict }))
+                }
+                (None, _, Some(_)) => {
+                    Some(json!({ "setting": setting, "state": "skipped", "agent": Value::Null, "verdict": Value::Null }))
+                }
+                (None, _, None) => {
+                    setting.map(|s| json!({ "setting": s, "state": Value::Null, "agent": Value::Null, "verdict": Value::Null }))
+                }
+            };
             RunSummary {
                 run,
                 follow_ups: r.get("follow_ups"),
@@ -1320,6 +1388,7 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
                 latest_effort: r.get("latest_effort"),
                 latest_worker_id: r.get("latest_worker_id"),
                 blocked: None,
+                review,
             }
         })
         .collect();
@@ -1982,14 +2051,45 @@ pub async fn finish_run(
         }
     }
     let result = result.map(|r| sidefleet_core::redact::redact_json(&r));
+    let verdict = if run.review_of.is_some() && status == RunStatus::Succeeded {
+        let mut text = result
+            .as_ref()
+            .and_then(|r| r.get("result").and_then(Value::as_str))
+            .map(str::to_string)
+            .unwrap_or_default();
+        if text.trim().is_empty() {
+            text = sqlx::query_scalar::<_, String>(
+                "SELECT COALESCE(NULLIF(payload->>'result', ''), payload->>'text')
+                   FROM run_events
+                  WHERE run_id = $1 AND kind IN ('result', 'assistant_text')
+                    AND COALESCE(NULLIF(payload->>'result', ''), payload->>'text') IS NOT NULL
+                  ORDER BY (kind = 'result') DESC, seq DESC LIMIT 1",
+            )
+            .bind(run_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or_default();
+        }
+        let parsed = crate::review::parse_verdict(&text);
+        Some(json!(parsed))
+    } else {
+        None
+    };
     let row = sqlx::query(&format!(
-        "UPDATE runs SET status = $2, finished_at = now(), result = $3 WHERE id = $1 RETURNING {RUN_COLS}"
+        "UPDATE runs SET status = $2, finished_at = now(), result = $3, verdict = $4 WHERE id = $1 RETURNING {RUN_COLS}"
     ))
     .bind(run_id)
     .bind(status.as_str())
     .bind(result)
+    .bind(&verdict)
     .fetch_one(&mut *tx)
     .await?;
+    if let Some(v) = &verdict {
+        let mut payload = v.clone();
+        payload["review_of"] = json!(run.review_of);
+        payload["agent"] = json!(run.agent.as_str());
+        events.push(append_event_locked(&mut tx, run_id, "review_verdict", &payload).await?);
+    }
     events.push(append_event_locked(&mut tx, run_id, "status", &status_payload(status)).await?);
     tx.commit().await?;
     Ok(FinishOutcome::Finished(row_to_run(&row), events))

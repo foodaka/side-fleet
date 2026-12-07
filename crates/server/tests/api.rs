@@ -2716,3 +2716,1101 @@ async fn a_machine_makes_a_new_project_and_lists_it_at_once() {
     let s = api.dev(reqwest::Method::GET, &format!("/v1/new-repos/{clone_id}")).send().await.unwrap().json::<Value>().await.unwrap();
     assert_eq!((s["status"].clone(), s["error"].clone()), (json!("failed"), json!("Permission denied (publickey).")));
 }
+
+// ---- cross-model review ----
+
+async fn register_review_worker(api: &Api, id: &str, repos: &[&str], agents: &[Agent], signed_out: &[Agent]) {
+    let mut caps = Capabilities {
+        repos: repos
+            .iter()
+            .map(|r| RepoInfo { name: r.to_string(), path: format!("/tmp/{r}"), id: String::new(), commands: vec![], last_commit_at: None })
+            .collect(),
+        ..Default::default()
+    };
+    for &a in agents {
+        match a {
+            Agent::Claude => caps.agents.claude = Some(sidefleet_core::ClaudeAgent::default()),
+            Agent::Codex => caps.agents.codex = Some(sidefleet_core::CodexAgent::default()),
+            Agent::Opencode => caps.agents.opencode = Some(sidefleet_core::OpencodeAgent::default()),
+            Agent::Antigravity => caps.agents.antigravity = Some(sidefleet_core::AntigravityAgent::default()),
+        }
+    }
+    for &a in signed_out {
+        caps.signed_out.push(sidefleet_core::SignedOut {
+            agent: a,
+            since: chrono::Utc::now(),
+            message: "Not logged in".into(),
+        });
+    }
+    let r = api
+        .worker(reqwest::Method::POST, "/v1/worker/register")
+        .json(&json!({"id": id, "display_name": id, "capabilities": caps, "active_runs": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+async fn claim_with_agents(api: &Api, worker: &str, repos: &[&str], agents: &[&str]) -> Option<Run> {
+    let r = api
+        .worker(reqwest::Method::POST, "/v1/worker/claim")
+        .json(&json!({"worker_id": worker, "repos": repos, "busy_repos": [], "agents": agents, "kinds": ["agent", "fork"]}))
+        .send()
+        .await
+        .unwrap();
+    match r.status() {
+        StatusCode::NO_CONTENT => None,
+        StatusCode::OK => Some(r.json().await.unwrap()),
+        s => panic!("unexpected claim status {s}: {}", r.text().await.unwrap()),
+    }
+}
+
+async fn inbox_items(api: &Api) -> Vec<Value> {
+    let body: Value = api.dev(reqwest::Method::GET, "/v1/inbox").send().await.unwrap().json().await.unwrap();
+    body["items"].as_array().cloned().unwrap_or_default()
+}
+
+fn verdict_reply(verdict: &str, summary: &str) -> Value {
+    let text = format!(
+        "Reviewed the diff.\n```json\n{{\"verdict\": \"{verdict}\", \"summary\": \"{summary}\", \"reasons\": [\"Checked tests\"], \"checks\": [{{\"name\": \"cargo test\", \"ok\": true, \"note\": \"passed\"}}]}}\n```"
+    );
+    json!({"result": text})
+}
+
+#[tokio::test]
+async fn cross_model_review_off_queues_nothing() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    register_review_worker(&api, "w1", &["r"], &[Agent::Claude, Agent::Codex], &[]).await;
+
+    let (s, body) = api.create_run("build it", "r").await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{body}");
+    let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+
+    let claimed = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    assert_eq!(claimed.id, id);
+    api.finish("w1", id, "succeeded", json!({"result": "done"})).await;
+
+    let thread: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{id}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(thread.len(), 1);
+    assert!(claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.is_none());
+
+    let list: Vec<RunSummary> = api.dev(reqwest::Method::GET, "/v1/runs").send().await.unwrap().json().await.unwrap();
+    assert_eq!(list[0].run.id, id);
+    assert!(list[0].review.is_none());
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn cross_model_review_auto_runs_codex_and_notifies_with_verdict() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    register_review_worker(&api, "w1", &["r"], &[Agent::Claude, Agent::Codex], &[]).await;
+    // Initialise inbox viewer so subsequent waiting items show up.
+    assert!(inbox_items(&api).await.is_empty());
+
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "add login", "agent": "claude", "model": "sonnet", "repo": "r", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let root_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+
+    // Claim and finish the Claude work run.
+    let work = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    assert_eq!(work.id, root_id);
+    api.post_events("w1", root_id, json!([{"kind": "agent_init", "payload": {"session_id": "s-claude"}}])).await;
+    let (s, _) = api.finish("w1", root_id, "succeeded", json!({"result": "added login"})).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // A Codex review follow-up is queued in the thread, pinned to w1, with review_of set.
+    let thread: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{root_id}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(thread.len(), 2);
+    let rev = &thread[1];
+    assert_eq!(rev.agent, Agent::Codex);
+    assert_eq!(rev.review_of, Some(root_id));
+    assert_eq!(rev.pinned_worker_id.as_deref(), Some("w1"));
+    assert_eq!(rev.status, RunStatus::Queued);
+
+    // The inbox must not list the thread while the review is queued or running.
+    assert!(inbox_items(&api).await.is_empty(), "inbox must stay empty while review is queued");
+    let list: Vec<RunSummary> = api.dev(reqwest::Method::GET, "/v1/runs").send().await.unwrap().json().await.unwrap();
+    assert_eq!(list[0].review.as_ref().unwrap()["state"], "queued");
+    assert_eq!(list[0].review.as_ref().unwrap()["agent"], "codex");
+
+    // Claim the review run and verify it gets the handoff context.
+    let claimed_rev = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    assert_eq!(claimed_rev.id, rev.id);
+    assert!(claimed_rev.context.as_deref().is_some_and(|c| c.contains("add login")));
+    assert!(inbox_items(&api).await.is_empty(), "inbox must stay empty while review is running");
+
+    // Finish the review with a ship verdict.
+    let (s, finished_rev) = api.finish("w1", rev.id, "succeeded", verdict_reply("ship", "Ready to go")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(finished_rev["verdict"]["verdict"], "ship");
+    assert_eq!(finished_rev["verdict"]["summary"], "Ready to go");
+
+    // Review runs are never reviewed.
+    let thread: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{root_id}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(thread.len(), 2);
+
+    // review_verdict event was recorded on the review run.
+    let evs = sidefleet_server::db::events_since(&env.pool, rev.id, 0).await.unwrap();
+    let v_ev = evs.iter().find(|e| e.kind == "review_verdict").expect("review_verdict event");
+    assert_eq!(v_ev.payload["verdict"], "ship");
+    assert_eq!(v_ev.payload["review_of"], json!(root_id));
+    assert_eq!(v_ev.payload["agent"], "codex");
+
+    // The inbox now lists the thread with review_ship.
+    let items = inbox_items(&api).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], json!(root_id));
+    assert_eq!(items[0]["reason"], "review_ship");
+    assert_eq!(items[0]["label"], "Reviewed: ready to ship");
+
+    // List summary shows done + verdict, review_of, and stale = false.
+    let list: Vec<RunSummary> = api.dev(reqwest::Method::GET, "/v1/runs").send().await.unwrap().json().await.unwrap();
+    assert_eq!(list[0].review.as_ref().unwrap()["state"], "done");
+    assert_eq!(list[0].review.as_ref().unwrap()["verdict"]["verdict"], "ship");
+    assert_eq!(list[0].review.as_ref().unwrap()["review_of"], json!(root_id));
+    assert_eq!(list[0].review.as_ref().unwrap()["stale"], false);
+
+    // Check fix and start_over verdicts too.
+    for (verdict, expected_reason) in [("fix", "review_fix"), ("start_over", "review_start_over")] {
+        let r = api
+            .dev(reqwest::Method::POST, &format!("/v1/runs/{root_id}/messages"))
+            .json(&json!({"task": "address feedback", "agent": "claude"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::ACCEPTED);
+        // A newer work run makes the previous verdict stale until a fresh review replaces it.
+        let list: Vec<RunSummary> = api.dev(reqwest::Method::GET, "/v1/runs").send().await.unwrap().json().await.unwrap();
+        assert_eq!(list[0].review.as_ref().unwrap()["stale"], true);
+        let w = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+        api.finish("w1", w.id, "succeeded", json!({"result": "updated"})).await;
+        let rv = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+        assert_eq!(rv.review_of, Some(w.id));
+        api.finish("w1", rv.id, "succeeded", verdict_reply(verdict, "needs work")).await;
+        let list: Vec<RunSummary> = api.dev(reqwest::Method::GET, "/v1/runs").send().await.unwrap().json().await.unwrap();
+        assert_eq!(list[0].review.as_ref().unwrap()["review_of"], json!(w.id));
+        assert_eq!(list[0].review.as_ref().unwrap()["stale"], false);
+        let items = inbox_items(&api).await;
+        let item = items.iter().find(|i| i["id"] == json!(root_id)).expect("thread in inbox");
+        assert_eq!(item["reason"], expected_reason);
+    }
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn project_setting_applies_by_default_and_off_on_run_beats_it() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    register_review_worker(&api, "w1", &["r"], &[Agent::Claude, Agent::Codex, Agent::Antigravity], &[]).await;
+
+    // Set project review to auto with a custom pairing (claude -> antigravity).
+    let r = api
+        .dev(reqwest::Method::PUT, "/v1/project-settings")
+        .json(&json!({"repo": "r", "review": "auto", "pairing": {"claude": "antigravity"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // Run without review field inherits project setting and pairing.
+    let (s, body) = api.create_run("inherit project review", "r").await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{body}");
+    let id1: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let run1 = api.get_run(id1).await;
+    assert_eq!(run1.review, Some(json!({"agent": null})));
+    claim_with_agents(&api, "w1", &["r"], &["claude", "codex", "antigravity"]).await.unwrap();
+    api.finish("w1", id1, "succeeded", json!({"result": "done"})).await;
+
+    let thread1: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{id1}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(thread1.len(), 2);
+    assert_eq!(thread1[1].agent, Agent::Antigravity);
+    assert_eq!(thread1[1].review_of, Some(id1));
+    let rev1 = claim_with_agents(&api, "w1", &["r"], &["claude", "codex", "antigravity"]).await.unwrap();
+    api.finish("w1", rev1.id, "succeeded", verdict_reply("ship", "ok")).await;
+
+    // Run with review: "off" beats the project setting.
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "skip review", "agent": "claude", "model": "sonnet", "repo": "r", "review": "off"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let id2: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    assert!(api.get_run(id2).await.review.is_none());
+    claim_with_agents(&api, "w1", &["r"], &["claude", "codex", "antigravity"]).await.unwrap();
+    api.finish("w1", id2, "succeeded", json!({"result": "done"})).await;
+
+    let thread2: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{id2}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(thread2.len(), 1);
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn auto_review_cap_stops_fourth_review_and_records_skip_while_manual_still_works() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    register_review_worker(&api, "w1", &["r"], &[Agent::Claude, Agent::Codex], &[]).await;
+
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "work 1", "agent": "claude", "model": "sonnet", "repo": "r", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let root_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+
+    // Three work runs + three automatic reviews.
+    for i in 1..=3 {
+        if i > 1 {
+            let r = api
+                .dev(reqwest::Method::POST, &format!("/v1/runs/{root_id}/messages"))
+                .json(&json!({"task": format!("work {i}"), "agent": "claude"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::ACCEPTED);
+        }
+        let work = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+        assert_eq!(work.agent, Agent::Claude);
+        api.finish("w1", work.id, "succeeded", json!({"result": "done"})).await;
+
+        let rev = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+        assert_eq!(rev.agent, Agent::Codex);
+        assert_eq!(rev.review_of, Some(work.id));
+        api.finish("w1", rev.id, "succeeded", verdict_reply("fix", "try again")).await;
+        // Finishing a review never queues another review.
+        assert!(claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.is_none());
+    }
+
+    // Fourth work run hits MAX_AUTO_REVIEWS = 3: no automatic review, records review_skipped (cap).
+    let r = api
+        .dev(reqwest::Method::POST, &format!("/v1/runs/{root_id}/messages"))
+        .json(&json!({"task": "work 4", "agent": "claude"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let work4 = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    api.finish("w1", work4.id, "succeeded", json!({"result": "done 4"})).await;
+    assert!(claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.is_none());
+
+    let evs = sidefleet_server::db::events_since(&env.pool, work4.id, 0).await.unwrap();
+    let skip = evs.iter().find(|e| e.kind == "review_skipped").expect("review_skipped event");
+    assert_eq!(skip.payload["reason"], "cap");
+    assert_eq!(skip.payload["wanted"], "codex");
+
+    // Manual "Review now" is still allowed after the auto cap, up to MAX_REVIEWS = 6.
+    let r = api.dev(reqwest::Method::POST, &format!("/v1/runs/{root_id}/review")).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let manual = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    assert_eq!(manual.review_of, Some(work4.id));
+    api.finish("w1", manual.id, "succeeded", verdict_reply("ship", "good now")).await;
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn reviewer_fallback_and_skip_when_no_other_agent() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    assert!(inbox_items(&api).await.is_empty());
+
+    // Machine 1 has Claude + Antigravity (no Codex): Claude run falls back to Antigravity.
+    register_review_worker(&api, "w-fb", &["r1"], &[Agent::Claude, Agent::Antigravity], &[]).await;
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "task 1", "agent": "claude", "model": "sonnet", "repo": "r1", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let id1: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w-fb", &["r1"], &["claude", "antigravity"]).await.unwrap();
+    api.finish("w-fb", id1, "succeeded", json!({"result": "ok"})).await;
+
+    let thread1: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{id1}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(thread1.len(), 2);
+    assert_eq!(thread1[1].agent, Agent::Antigravity);
+    let rev_evs = sidefleet_server::db::events_since(&env.pool, thread1[1].id, 0).await.unwrap();
+    let started = rev_evs.iter().find(|e| e.kind == "review_started").expect("review_started event");
+    assert_eq!(started.payload["fell_back"], true);
+    assert_eq!(started.payload["wanted"], "codex");
+    assert_eq!(started.payload["agent"], "antigravity");
+
+    // Machine 2 has Claude + signed-out Codex: no other agent available -> review_skipped, waits as finished.
+    register_review_worker(&api, "w-solo", &["r2"], &[Agent::Claude, Agent::Codex], &[Agent::Codex]).await;
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "task 2", "agent": "claude", "model": "sonnet", "repo": "r2", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let id2: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w-solo", &["r2"], &["claude"]).await.unwrap();
+    api.finish("w-solo", id2, "succeeded", json!({"result": "ok"})).await;
+
+    let thread2: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{id2}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(thread2.len(), 1);
+    let evs2 = sidefleet_server::db::events_since(&env.pool, id2, 0).await.unwrap();
+    let skip = evs2.iter().find(|e| e.kind == "review_skipped").expect("review_skipped event");
+    assert_eq!(skip.payload["reason"], "no_other_agent");
+    assert_eq!(skip.payload["wanted"], "codex");
+    assert_eq!(skip.payload["machine"], "w-solo");
+
+    let items = inbox_items(&api).await;
+    let item = items.iter().find(|i| i["id"] == json!(id2)).expect("skipped thread waits in inbox");
+    assert_eq!(item["reason"], "finished");
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn queued_user_reply_prevents_automatic_review() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    register_review_worker(&api, "w1", &["r"], &[Agent::Claude, Agent::Codex], &[]).await;
+
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "first", "agent": "claude", "model": "sonnet", "repo": "r", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    api.post_events("w1", id, json!([{"kind": "agent_init", "payload": {"session_id": "s1"}}])).await;
+
+    // Person queues a reply before the work run finishes.
+    let r = api
+        .dev(reqwest::Method::POST, &format!("/v1/runs/{id}/messages"))
+        .json(&json!({"task": "also change X"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let reply_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+
+    api.finish("w1", id, "succeeded", json!({"result": "done first"})).await;
+
+    // No review was queued; the next run is the user's reply.
+    let thread: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{id}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(thread.len(), 2);
+    assert_eq!(thread[1].id, reply_id);
+    assert!(thread[1].review_of.is_none());
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn manual_review_endpoint_and_settings_endpoints() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    register_review_worker(&api, "w1", &["r"], &[Agent::Claude, Agent::Codex], &[]).await;
+
+    // Start a run with review off.
+    let (s, body) = api.create_run("manual review test", "r").await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+
+    // 409 while the thread is still running.
+    let r = api.dev(reqwest::Method::POST, &format!("/v1/runs/{id}/review")).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+
+    api.finish("w1", id, "succeeded", json!({"result": "done"})).await;
+
+    // 400 when naming the work agent or an agent missing on the machine.
+    let r = api
+        .dev(reqwest::Method::POST, &format!("/v1/runs/{id}/review"))
+        .json(&json!({"agent": "claude"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = api
+        .dev(reqwest::Method::POST, &format!("/v1/runs/{id}/review"))
+        .json(&json!({"agent": "opencode"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    // 202 on a finished thread with review off; does not change the thread's setting.
+    let r = api.dev(reqwest::Method::POST, &format!("/v1/runs/{id}/review")).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let rev_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    let rev = api.get_run(rev_id).await;
+    assert_eq!(rev.agent, Agent::Codex);
+    assert_eq!(rev.review_of, Some(id));
+    assert!(api.get_run(id).await.review.is_none());
+
+    // PUT /v1/runs/:id/review works with any run id in the thread and validates input.
+    let r = api
+        .dev(reqwest::Method::PUT, &format!("/v1/runs/{rev_id}/review"))
+        .json(&json!({"review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let updated: Run = r.json().await.unwrap();
+    assert_eq!(updated.id, id);
+    assert_eq!(updated.review, Some(json!({"agent": null})));
+
+    let r = api
+        .dev(reqwest::Method::PUT, &format!("/v1/runs/{id}/review"))
+        .json(&json!({"review": {"agent": "codex", "model": "gpt-6", "effort": "high"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.json::<Run>().await.unwrap().review, Some(json!({"agent": "codex", "model": "gpt-6", "effort": "high"})));
+
+    let r = api
+        .dev(reqwest::Method::PUT, &format!("/v1/runs/{id}/review"))
+        .json(&json!({"review": "bogus"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+    let r = api
+        .dev(reqwest::Method::PUT, &format!("/v1/runs/{id}/review"))
+        .json(&json!({"review": "off"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(r.json::<Run>().await.unwrap().review.is_none());
+
+    // GET / PUT /v1/project-settings and validation errors.
+    let list: Value = api.dev(reqwest::Method::GET, "/v1/project-settings").send().await.unwrap().json().await.unwrap();
+    assert_eq!(list, json!([]));
+
+    let r = api
+        .dev(reqwest::Method::PUT, "/v1/project-settings")
+        .json(&json!({"repo": "r", "review": {"agent": "codex", "model": "", "effort": "medium"}, "pairing": {"claude": "codex", "codex": "claude"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let list: Value = r.json().await.unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["repo"], "r");
+    assert_eq!(list[0]["review"]["agent"], "codex");
+    assert_eq!(list[0]["pairing"]["claude"], "codex");
+
+    // Validation errors: empty repo, self-pairing, unknown agent, invalid model, invalid effort.
+    for bad in [
+        json!({"repo": "", "review": "auto"}),
+        json!({"repo": "r", "review": "auto", "pairing": {"claude": "claude"}}),
+        json!({"repo": "r", "review": "auto", "pairing": {"claude": "nope"}}),
+        json!({"repo": "r", "review": {"agent": "claude", "model": "gpt-9"}}),
+        json!({"repo": "r", "review": {"agent": "opencode", "effort": "high"}}),
+    ] {
+        let r = api.dev(reqwest::Method::PUT, "/v1/project-settings").json(&bad).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "expected 400 for {bad}");
+    }
+
+    // Resetting review to off with no pairing removes the row.
+    let r = api
+        .dev(reqwest::Method::PUT, "/v1/project-settings")
+        .json(&json!({"repo": "r", "review": "off"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.json::<Value>().await.unwrap(), json!([]));
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn work_run_with_review_sends_no_push_or_chat_update_until_verdict() {
+    use axum::{body::Bytes, extract::OriginalUri, http::HeaderMap, routing::post, Router};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    use sidefleet_server::push::{generate_private_key, Vapid, DEFAULT_SUBJECT};
+
+    let key = generate_private_key();
+    let env = TestEnv::start_with(|c| {
+        c.vapid = Some(Vapid::from_private_key(&key, DEFAULT_SUBJECT).unwrap());
+    })
+    .await;
+    env.state.inbox.allow_any_push_host(true);
+    env.state.inbox.set_push_delay(Duration::from_millis(250));
+    let api = Api::new(&env.base_url);
+    register_review_worker(&api, "w1", &["r"], &[Agent::Claude, Agent::Codex], &[]).await;
+
+    // Stand-in push service.
+    let (push_tx, mut pushes) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let push_app = Router::new().route(
+        "/{*path}",
+        post(move |_uri: OriginalUri, _headers: HeaderMap, body: Bytes| {
+            let push_tx = push_tx.clone();
+            async move {
+                let _ = push_tx.send(body.to_vec());
+                StatusCode::CREATED
+            }
+        }),
+    );
+    let push_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let push_url = format!("http://{}/push/phone", push_l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(push_l, push_app).await.unwrap() });
+
+    let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
+    let auth: [u8; 16] = rand::random();
+    let sub = json!({
+        "endpoint": push_url,
+        "keys": {
+            "p256dh": URL_SAFE_NO_PAD.encode(secret.public_key().to_encoded_point(false).as_bytes()),
+            "auth": URL_SAFE_NO_PAD.encode(auth),
+        }
+    });
+    assert_eq!(api.dev(reqwest::Method::POST, "/v1/push/subscriptions").json(&sub).send().await.unwrap().status(), StatusCode::CREATED);
+
+    // Stand-in webhook for chat updates.
+    let (hook_tx, mut hooks) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let hook_app = Router::new().route(
+        "/hook",
+        post(move |body: Bytes| {
+            let hook_tx = hook_tx.clone();
+            async move {
+                if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                    let _ = hook_tx.send(v);
+                }
+                StatusCode::OK
+            }
+        }),
+    );
+    let hook_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook_url = format!("http://{}/hook", hook_l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(hook_l, hook_app).await.unwrap() });
+
+    let tok: Value = api
+        .dev(reqwest::Method::POST, "/v1/api-tokens")
+        .json(&json!({"name": "bot", "scope": "tasks"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tok_id = tok["id"].as_str().unwrap();
+    let r = api
+        .dev(reqwest::Method::PUT, &format!("/v1/api-tokens/{tok_id}/updates"))
+        .json(&json!({"kind": "webhook", "url": hook_url, "all_tasks": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // Start and finish a work run with auto review.
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "ship feature", "agent": "claude", "model": "sonnet", "repo": "r", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let root_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    api.finish("w1", root_id, "succeeded", json!({"result": "done"})).await;
+
+    // Wait past push delay: neither a Finished push nor a chat update may go out for the work run.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(pushes.try_recv().is_err(), "no push should go out while review is queued");
+    assert!(hooks.try_recv().is_err(), "no chat update should go out while review is queued");
+
+    // Finish the review with ship verdict -> exactly one push and one chat update with the verdict.
+    let rev = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    assert_eq!(rev.review_of, Some(root_id));
+    api.finish("w1", rev.id, "succeeded", verdict_reply("ship", "Looks great")).await;
+
+    let push_body = tokio::time::timeout(Duration::from_secs(5), pushes.recv()).await.expect("verdict push").unwrap();
+    let plain = web_push_native::decrypt(push_body, &secret, web_push_native::Auth::from_slice(&auth)).unwrap();
+    let msg: Value = serde_json::from_slice(&plain).unwrap();
+    assert_eq!(msg["reason"], "review_ship");
+    assert_eq!(msg["label"], "Reviewed: ready to ship");
+
+    let hook = tokio::time::timeout(Duration::from_secs(5), hooks.recv()).await.expect("verdict chat update").unwrap();
+    assert_eq!(hook["event_type"], "task.finished");
+    let text = hook["text"].as_str().unwrap();
+    assert!(text.contains("Reviewed: ready to ship"), "{text}");
+    assert!(!text.contains("send the findings back"), "ship should not offer to send findings back: {text}");
+
+    // Stopped review still sends a chat update since the work run's update was skipped.
+    let r = api
+        .dev(reqwest::Method::POST, &format!("/v1/runs/{root_id}/messages"))
+        .json(&json!({"task": "second pass"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let w2 = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    api.finish("w1", w2.id, "succeeded", json!({"result": "done 2"})).await;
+    let rev2 = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    api.finish("w1", rev2.id, "stopped", json!({"reason": "stopped"})).await;
+    let hook2 = tokio::time::timeout(Duration::from_secs(5), hooks.recv()).await.expect("stopped review chat update").unwrap();
+    assert_eq!(hook2["event_type"], "task.finished");
+    assert!(hook2["text"].as_str().unwrap().contains("didn't finish"), "{}", hook2["text"]);
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn failed_stopped_and_unknown_reviews_wait_as_finished_and_failed_work_is_not_reviewed() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    register_review_worker(&api, "w1", &["r"], &[Agent::Claude, Agent::Codex], &[]).await;
+    assert!(inbox_items(&api).await.is_empty());
+
+    // A failed work run is never reviewed.
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "broken", "agent": "claude", "model": "sonnet", "repo": "r", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let failed_work: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    api.finish("w1", failed_work, "failed", json!({"error": "boom"})).await;
+    let thread: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{failed_work}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(thread.len(), 1);
+    // Manual review on a thread whose latest work run failed -> 409.
+    assert_eq!(api.dev(reqwest::Method::POST, &format!("/v1/runs/{failed_work}/review")).send().await.unwrap().status(), StatusCode::CONFLICT);
+
+    // Three work runs whose reviews end failed, stopped, or with an unknown verdict: all wait as finished.
+    for (outcome, result, expect_verdict) in [
+        ("failed", json!({"error": "crash"}), None),
+        ("stopped", json!({"reason": "stopped"}), None),
+        ("succeeded", json!({"result": "just plain prose without json"}), Some("unknown")),
+    ] {
+        let r = api
+            .dev(reqwest::Method::POST, "/v1/runs")
+            .json(&json!({"task": format!("case {outcome}"), "agent": "claude", "model": "sonnet", "repo": "r", "review": "auto"}))
+            .send()
+            .await
+            .unwrap();
+        let root: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+        claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+        api.finish("w1", root, "succeeded", json!({"result": "ok"})).await;
+        let rev = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+        let (_, finished) = api.finish("w1", rev.id, outcome, result).await;
+        assert_eq!(finished["verdict"]["verdict"].as_str(), expect_verdict);
+        let items = inbox_items(&api).await;
+        let item = items.iter().find(|i| i["id"] == json!(root)).expect("waits in inbox");
+        assert_eq!(item["reason"], "finished", "case {outcome}");
+    }
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn replies_after_review_keep_work_agent_mode_session_and_pr_excludes_prompt() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    let mut caps = Capabilities {
+        repos: vec![RepoInfo { name: "r".into(), path: "/tmp/r".into(), id: String::new(), commands: vec![], last_commit_at: None }],
+        can_manage_prs: true,
+        ..Default::default()
+    };
+    caps.agents.claude = Some(sidefleet_core::ClaudeAgent::default());
+    caps.agents.codex = Some(sidefleet_core::CodexAgent::default());
+    assert_eq!(
+        api.worker(reqwest::Method::POST, "/v1/worker/register")
+            .json(&json!({"id": "w1", "display_name": "w1", "capabilities": caps, "active_runs": []}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+
+    // Start an "ask" + failover Claude run with opus/high and review: auto.
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({
+            "task": "implement OAuth login with PKCE",
+            "agent": "claude",
+            "model": "opus",
+            "effort": "high",
+            "repo": "r",
+            "permission_mode": "ask",
+            "failover": true,
+            "review": "auto"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let root_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+
+    claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    api.post_events("w1", root_id, json!([{"kind": "agent_init", "payload": {"session_id": "sess-claude-1"}}])).await;
+    api.finish("w1", root_id, "succeeded", json!({"result": "done"})).await;
+
+    // Review run gets plan (since Codex can't ask), failover=false, and includes the user's task in its prompt.
+    let rev = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    assert_eq!(rev.agent, Agent::Codex);
+    assert_eq!(rev.permission_mode.as_deref(), Some("plan"));
+    assert!(!rev.failover, "review runs must not fail over");
+    assert!(rev.task.contains("implement OAuth login with PKCE"), "task missing from review prompt: {}", rev.task);
+    api.finish("w1", rev.id, "succeeded", verdict_reply("fix", "fix edge case")).await;
+
+    // Plain reply after the review goes back to Claude (not Codex), keeps opus/high/ask/failover, and resumes sess-claude-1.
+    let r = api
+        .dev(reqwest::Method::POST, &format!("/v1/runs/{root_id}/messages"))
+        .json(&json!({"task": "fix the edge case"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let reply_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    let reply = api.get_run(reply_id).await;
+    assert_eq!(reply.agent, Agent::Claude);
+    assert_eq!(reply.model, "opus");
+    assert_eq!(reply.effort.as_deref(), Some("high"));
+    assert_eq!(reply.permission_mode.as_deref(), Some("ask"));
+    assert!(reply.failover);
+    assert_eq!(reply.resume_session_id.as_deref(), Some("sess-claude-1"));
+    api.stop(reply_id).await;
+
+    // PR messages exclude the review prompt.
+    let r = api.dev(reqwest::Method::POST, &format!("/v1/runs/{root_id}/pr")).json(&json!({})).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let pr_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    let pr_req: sidefleet_core::PrRequest = serde_json::from_str(api.get_run(pr_id).await.context.as_deref().unwrap()).unwrap();
+    assert_eq!(pr_req.messages, vec!["implement OAuth login with PKCE", "fix the edge case"]);
+    api.stop(pr_id).await;
+
+    // Forks inherit the project's review setting.
+    assert_eq!(
+        api.dev(reqwest::Method::PUT, "/v1/project-settings")
+            .json(&json!({"repo": "r", "review": "auto"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let r = api
+        .dev(reqwest::Method::POST, &format!("/v1/runs/{root_id}/fork"))
+        .json(&json!({"task": "forked work", "agent": "claude", "model": "sonnet"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let fork_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(api.get_run(fork_id).await.review, Some(json!({"agent": null})));
+    api.stop(fork_id).await;
+
+    // Archiving a running task skips automatic review and stays archived.
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "archived task", "agent": "claude", "model": "sonnet", "repo": "r", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let arch_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    assert_eq!(
+        api.dev(reqwest::Method::POST, &format!("/v1/runs/{arch_id}/archive"))
+            .json(&json!({"archived": true}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    api.finish("w1", arch_id, "succeeded", json!({"result": "done"})).await;
+    let arch_thread: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{arch_id}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(arch_thread.len(), 1);
+    assert!(api.get_run(arch_id).await.archived_at.is_some());
+
+    // Snoozing a running task does not get cleared when the automatic review queues.
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "snoozed task", "agent": "claude", "model": "sonnet", "repo": "r", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let snz_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    let until = chrono::Utc::now() + chrono::Duration::hours(2);
+    assert_eq!(
+        api.dev(reqwest::Method::POST, &format!("/v1/runs/{snz_id}/snooze"))
+            .json(&json!({"until": until}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    api.finish("w1", snz_id, "succeeded", json!({"result": "done"})).await;
+    assert!(api.get_run(snz_id).await.snoozed_until.is_some(), "review queueing must not clear snooze");
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn review_handles_failover_signed_out_usage_limit_and_suspension() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    assert!(inbox_items(&api).await.is_empty());
+
+    // 1. Review run on a failover thread never fails over; mid-run sign-out fails instead of requeueing.
+    register_review_worker(&api, "w1", &["r"], &[Agent::Claude, Agent::Codex, Agent::Antigravity], &[]).await;
+    register_review_worker(&api, "w2", &["r"], &[Agent::Claude, Agent::Codex, Agent::Antigravity], &[]).await;
+
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "failover task", "agent": "claude", "model": "sonnet", "repo": "r", "failover": true, "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let root1: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    api.finish("w1", root1, "succeeded", json!({"result": "ok"})).await;
+    let rev1 = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    assert!(!rev1.failover);
+
+    // Worker w1 stops heart-beating while running rev1: rev1 becomes failed, NOT moved into a work run.
+    sqlx::query("UPDATE workers SET last_heartbeat_at = now() - interval '2 minutes' WHERE id = 'w1'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    sidefleet_server::db::reap_orphaned_runs(&env.pool, 90).await.unwrap();
+    assert_eq!(api.get_run(rev1.id).await.status, RunStatus::Failed);
+    let t1: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{root1}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(t1.len(), 2, "no moved replacement run should be created for a review");
+
+    // Bring w1 back online, manually start a Codex review, and report signed_out mid-run -> fails (not requeued!).
+    register_review_worker(&api, "w1", &["r"], &[Agent::Claude, Agent::Codex, Agent::Antigravity], &[]).await;
+    let r = api
+        .dev(reqwest::Method::POST, &format!("/v1/runs/{root1}/review"))
+        .json(&json!({"agent": "codex"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let rev2 = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    let r = api
+        .worker(reqwest::Method::POST, &format!("/v1/worker/runs/{}/finish?worker_id=w1", rev2.id))
+        .json(&json!({"status": "failed", "signed_out": "Not logged in"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let finished_rev2: Run = r.json().await.unwrap();
+    assert_eq!(finished_rev2.status, RunStatus::Failed, "signed-out review must fail, not requeue");
+    let items = inbox_items(&api).await;
+    assert_eq!(items.iter().find(|i| i["id"] == json!(root1)).unwrap()["reason"], "finished");
+
+    // 2. Signed-out Codex on w1 now falls back to Antigravity for the next task.
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "signed out fallback", "agent": "claude", "model": "sonnet", "repo": "r", "worker_id": "w1", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let root2: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w1", &["r"], &["claude"]).await.unwrap();
+    api.finish("w1", root2, "succeeded", json!({"result": "ok"})).await;
+    let t2: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{root2}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(t2.len(), 2);
+    assert_eq!(t2[1].agent, Agent::Antigravity);
+    let evs = sidefleet_server::db::events_since(&env.pool, t2[1].id, 0).await.unwrap();
+    assert!(evs.iter().any(|e| e.kind == "review_started" && e.payload["fell_back"] == true && e.payload["wanted"] == "codex"));
+
+    // 3. Usage-limited Codex on w2 falls back to Antigravity.
+    sqlx::query(
+        "INSERT INTO worker_limits (org_id, worker_id, agent, until)
+         VALUES ((SELECT org_id FROM workers WHERE id = 'w2' LIMIT 1), 'w2', 'codex', now() + interval '1 hour')",
+    )
+    .execute(&env.pool)
+    .await
+    .unwrap();
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "limit fallback", "agent": "claude", "model": "sonnet", "repo": "r", "worker_id": "w2", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let root3: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w2", &["r"], &["claude"]).await.unwrap();
+    api.finish("w2", root3, "succeeded", json!({"result": "ok"})).await;
+    let t3: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{root3}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(t3.len(), 2);
+    assert_eq!(t3[1].agent, Agent::Antigravity);
+
+    // 4. Suspended Antigravity on w2 leaves no other agent (Codex is limited, Antigravity suspended) -> skipped.
+    sqlx::query("UPDATE agents SET suspended_at = now() WHERE worker_id = 'w2' AND kind = 'antigravity'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "suspended skip", "agent": "claude", "model": "sonnet", "repo": "r", "worker_id": "w2", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let root4: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w2", &["r"], &["claude"]).await.unwrap();
+    api.finish("w2", root4, "succeeded", json!({"result": "ok"})).await;
+    let t4: Vec<Run> = api.dev(reqwest::Method::GET, &format!("/v1/runs/{root4}/thread")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(t4.len(), 1);
+    let evs4 = sidefleet_server::db::events_since(&env.pool, root4, 0).await.unwrap();
+    assert!(evs4.iter().any(|e| e.kind == "review_skipped" && e.payload["reason"] == "no_other_agent"));
+
+    env.teardown().await;
+}
+
+#[tokio::test]
+async fn manual_review_cap_teammate_authz_token_scope_and_live_sse_skip() {
+    // Part A: MAX_REVIEWS = 6 cap, tasks-token full-access check on PUT /review, and live SSE skip event.
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    register_review_worker(&api, "w1", &["r"], &[Agent::Claude, Agent::Codex], &[]).await;
+    register_review_worker(&api, "solo", &["r-solo"], &[Agent::Claude], &[]).await;
+
+    // Live SSE receives review_skipped before end.
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "sse skip", "agent": "claude", "model": "sonnet", "repo": "r-solo", "review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let solo_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    let mut sse = Sse::open(&api, solo_id, None).await;
+    assert_eq!(sse.next_event(Duration::from_secs(2)).await.unwrap().kind, "status");
+    claim_with_agents(&api, "solo", &["r-solo"], &["claude"]).await.unwrap();
+    assert_eq!(sse.next_event(Duration::from_secs(2)).await.unwrap().kind, "status");
+    api.finish("solo", solo_id, "succeeded", json!({"result": "done"})).await;
+    let mut saw_skip = false;
+    while let Some(ev) = sse.next_event(Duration::from_secs(2)).await {
+        if ev.kind == "review_skipped" {
+            saw_skip = true;
+        }
+    }
+    assert!(saw_skip, "live SSE stream must deliver review_skipped before end");
+
+    // 409 at MAX_REVIEWS (6).
+    let (s, body) = api.create_run("cap test", "r").await;
+    assert_eq!(s, StatusCode::ACCEPTED);
+    let root: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+    api.finish("w1", root, "succeeded", json!({"result": "done"})).await;
+    for _ in 0..sidefleet_server::review::MAX_REVIEWS {
+        let r = api.dev(reqwest::Method::POST, &format!("/v1/runs/{root}/review")).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::ACCEPTED);
+        let rv = claim_with_agents(&api, "w1", &["r"], &["claude", "codex"]).await.unwrap();
+        api.finish("w1", rv.id, "succeeded", verdict_reply("fix", "again")).await;
+    }
+    assert_eq!(api.dev(reqwest::Method::POST, &format!("/v1/runs/{root}/review")).send().await.unwrap().status(), StatusCode::CONFLICT);
+
+    // A `tasks`-scoped API token cannot turn on reviews on a bypassPermissions thread (turning off is allowed).
+    let r = api
+        .dev(reqwest::Method::POST, "/v1/runs")
+        .json(&json!({"task": "full access", "agent": "claude", "model": "sonnet", "repo": "r", "permission_mode": "bypassPermissions"}))
+        .send()
+        .await
+        .unwrap();
+    let full_id: Uuid = r.json::<Value>().await.unwrap()["id"].as_str().unwrap().parse().unwrap();
+    let tok: Value = api
+        .dev(reqwest::Method::POST, "/v1/api-tokens")
+        .json(&json!({"name": "t", "scope": "tasks"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bearer = tok["token"].as_str().unwrap();
+    let r = Client::new()
+        .put(format!("{}/v1/runs/{full_id}/review", env.base_url))
+        .bearer_auth(bearer)
+        .json(&json!({"review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = Client::new()
+        .put(format!("{}/v1/runs/{full_id}/review", env.base_url))
+        .bearer_auth(bearer)
+        .json(&json!({"review": "off"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    env.teardown().await;
+
+    // Part B: 403 on a teammate's thread in hosted mode.
+    let env = TestEnv::start_hosted().await;
+    let alice = env.github_login("alice").await;
+    let bob = env.github_login("bob").await;
+    let c = Client::new();
+    let team: Value = c
+        .post(format!("{}/v1/orgs", env.base_url))
+        .header("cookie", format!("sf_session={alice}"))
+        .json(&json!({"name": "team"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let org_id = team["id"].as_str().unwrap();
+    assert_eq!(
+        c.post(format!("{}/v1/orgs/{org_id}/members", env.base_url))
+            .header("cookie", format!("sf_session={alice}"))
+            .json(&json!({"login": "bob", "role": "member"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let run_id: Uuid = c
+        .post(format!("{}/v1/runs", env.base_url))
+        .header("cookie", format!("sf_session={alice}"))
+        .header("x-sidefleet-org", org_id)
+        .json(&json!({"task": "alice's task", "agent": "claude", "model": "sonnet", "repo": "r"}))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let r = c
+        .put(format!("{}/v1/runs/{run_id}/review", env.base_url))
+        .header("cookie", format!("sf_session={bob}"))
+        .header("x-sidefleet-org", org_id)
+        .json(&json!({"review": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = c
+        .post(format!("{}/v1/runs/{run_id}/review", env.base_url))
+        .header("cookie", format!("sf_session={bob}"))
+        .header("x-sidefleet-org", org_id)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    env.teardown().await;
+}

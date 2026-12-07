@@ -9,7 +9,8 @@ use axum::routing::get;
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
+use sidefleet_core::{ProjectSettings, SetProjectSettingsRequest};
 use sqlx::Row;
 
 use crate::auth::Caller;
@@ -64,7 +65,9 @@ fn bad(msg: &str) -> ApiError {
 }
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/v1/project-icons", get(list_icons).put(set_icon))
+    Router::new()
+        .route("/v1/project-icons", get(list_icons).put(set_icon))
+        .route("/v1/project-settings", get(list_settings).put(set_settings))
 }
 
 /// Why `icon` can't be stored, if it can't.
@@ -138,6 +141,59 @@ async fn set_icon(State(state): State<AppState>, Extension(caller): Extension<Ca
     }
     tracing::info!(repo, kind = req.icon.as_ref().map(|i| i.kind.as_str()).unwrap_or("default"), "project icon set");
     list_icons(State(state), Extension(caller)).await
+}
+
+/// Every project review setting in this org.
+async fn list_settings(State(state): State<AppState>, Extension(caller): Extension<Caller>) -> Result<Json<Vec<ProjectSettings>>, ApiError> {
+    let rows = sqlx::query("SELECT repo, review, pairing, updated_at FROM project_settings WHERE org_id = $1 ORDER BY repo")
+        .bind(caller.org_id())
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(
+        rows.iter()
+            .map(|r| ProjectSettings {
+                repo: r.get("repo"),
+                review: r.get("review"),
+                pairing: r.get::<Option<Value>, _>("pairing").and_then(|v| serde_json::from_value(v).ok()),
+                updated_at: r.get("updated_at"),
+            })
+            .collect(),
+    ))
+}
+
+/// Set a repo's review default and optional agent pairing. Answers with every project setting, as GET does.
+async fn set_settings(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Json(req): Json<SetProjectSettingsRequest>,
+) -> Result<Json<Vec<ProjectSettings>>, ApiError> {
+    let repo = req.repo.trim();
+    if repo.is_empty() || repo.len() > MAX_REPO_BYTES {
+        return Err(bad("repo is required"));
+    }
+    let review = crate::review::parse_setting(&req.review).map_err(|m| bad(&m))?.to_stored();
+    let pairing = crate::review::parse_pairing(req.pairing.as_ref()).map_err(|m| bad(&m))?;
+    if review.is_none() && pairing.is_none() {
+        sqlx::query("DELETE FROM project_settings WHERE org_id = $1 AND repo = $2")
+            .bind(caller.org_id())
+            .bind(repo)
+            .execute(&state.pool)
+            .await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO project_settings (org_id, repo, review, pairing, updated_by) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (org_id, repo) DO UPDATE SET review = $3, pairing = $4, updated_by = $5, updated_at = now()",
+        )
+        .bind(caller.org_id())
+        .bind(repo)
+        .bind(&review)
+        .bind(pairing.as_ref().map(|p| json!(p)))
+        .bind(caller.user_id())
+        .execute(&state.pool)
+        .await?;
+    }
+    tracing::info!(repo, review = ?review, has_pairing = pairing.is_some(), "project settings updated");
+    list_settings(State(state), Extension(caller)).await
 }
 
 #[cfg(test)]

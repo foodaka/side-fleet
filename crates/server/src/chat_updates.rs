@@ -27,7 +27,8 @@ pub const KINDS: &[&str] = &["hermes", "openclaw", "webhook"];
 
 /// A message of the thread finished: tell its connections, unless another message waits behind it.
 pub fn run_finished(state: &AppState, org: Uuid, run: &Run) {
-    if run.kind == "restore" || run.status == RunStatus::Stopped {
+    // Stopped reviews still send an update because the work run's update was skipped.
+    if run.kind == "restore" || (run.status == RunStatus::Stopped && run.review_of.is_none()) {
         return;
     }
     let (state, run) = (state.clone(), run.clone());
@@ -47,7 +48,9 @@ pub fn run_finished(state: &AppState, org: Uuid, run: &Run) {
             ("pr", _) => ("task.failed", failed_text(&task, "couldn't open a pull request")),
             ("merge", RunStatus::Succeeded) if !task["pr"].is_null() => ("task.pull_request", pr_text(&task)),
             ("merge", _) => ("task.failed", failed_text(&task, "couldn't merge the pull request")),
+            (_, RunStatus::Succeeded) if run.review_of.is_some() => ("task.finished", reviewed_text(&task, &run)),
             (_, RunStatus::Succeeded) => ("task.finished", finished_text(&task)),
+            _ if run.review_of.is_some() => ("task.finished", review_failed_text(&task, &run)),
             _ => ("task.failed", failed_text(&task, "failed")),
         };
         let payload = json!({ "event_type": event, "text": text, "task": task });
@@ -316,6 +319,67 @@ fn finished_text(task: &Value) -> String {
         title(task),
         repo(task),
         reply(task),
+        files(task),
+        task["id"].as_str().unwrap_or(""),
+        link(task)
+    )
+}
+
+fn reviewed_text(task: &Value, run: &Run) -> String {
+    let verdict = run.verdict.as_ref().and_then(|v| v["verdict"].as_str()).unwrap_or("unknown");
+    let label = match verdict {
+        "ship" => "Reviewed: ready to ship",
+        "fix" => "Reviewed: needs fixes",
+        "start_over" => "Reviewed: start over",
+        _ => "Reviewed",
+    };
+    let summary = run
+        .verdict
+        .as_ref()
+        .and_then(|v| v["summary"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" {s}"))
+        .unwrap_or_default();
+    let reasons: Vec<&str> = run
+        .verdict
+        .as_ref()
+        .and_then(|v| v["reasons"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .take(5)
+        .collect();
+    let notes = if reasons.is_empty() {
+        String::new()
+    } else {
+        format!(" Findings: {}.", reasons.join("; "))
+    };
+    let next = match verdict {
+        "ship" if task["pr"].is_null() && task["changed_files"]["count"].as_i64().unwrap_or(0) > 0 => {
+            "Offer to open a pull request (Sidefleet's open_pull_request tool) or reply to the agent."
+        }
+        "ship" => "Tell the user it is ready to ship and offer to reply if they want anything else.",
+        "fix" | "start_over" => "Offer to send the findings back to the coding agent or reply with changes.",
+        _ => "Offer to reply to the agent if they want more.",
+    };
+    format!(
+        "Sidefleet update: the task \"{}\" in {} is done ({label} by {}).{summary}{notes} {} Tell the user in a short message, in your own words. {next} Task id: {}.{}",
+        title(task),
+        repo(task),
+        run.agent.display_name(),
+        files(task),
+        task["id"].as_str().unwrap_or(""),
+        link(task)
+    )
+}
+
+fn review_failed_text(task: &Value, run: &Run) -> String {
+    format!(
+        "Sidefleet update: the task \"{}\" in {} is done, but the review by {} didn't finish. {} Tell the user in a short message, in your own words. Offer to reply to the agent or open a pull request. Task id: {}.{}",
+        title(task),
+        repo(task),
+        run.agent.display_name(),
         files(task),
         task["id"].as_str().unwrap_or(""),
         link(task)

@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use sidefleet_core::{
-    Agent, Approval, ApprovalRequest, ArchiveRequest, ClaimRequest, PinRequest, SnoozeRequest, DecideApprovalRequest, CreateRunRequest, CreateRunResponse, FinishRunRequest, FollowUpRequest, ForkRequest,
+    Agent, Approval, ApprovalRequest, ArchiveRequest, ClaimRequest, PinRequest, SetReviewRequest, SnoozeRequest, StartReviewRequest, DecideApprovalRequest, CreateRunRequest, CreateRunResponse, FinishRunRequest, FollowUpRequest, ForkRequest,
     HeartbeatRequest, HeartbeatResponse, FileUpload, ImageUpload, LiveTextRequest, WorktreeCleanupRequest, WorktreeCleanupResult, PostEventsRequest, RegisterWorkerRequest, Run, RunControl, RunEvent,
     RunStatus, RunSummary, ISOLATION_MODES, LIVE_TEXT, LIVE_TEXT_MAX_BYTES, MAX_ATTACHED_FILES, MAX_ATTACHED_IMAGES, MAX_START_DELAY_DAYS, PERMISSION_MODES,
 };
@@ -79,6 +79,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/runs/{id}/archive", post(archive_run))
         .route("/v1/runs/{id}/snooze", post(snooze_run))
         .route("/v1/runs/{id}/pin", post(pin_run))
+        .route("/v1/runs/{id}/review", axum::routing::put(set_run_review).post(start_run_review))
         .route("/v1/runs/{id}/approvals", get(list_approvals))
         .route("/v1/runs/{id}/approvals/{approval}/approve", post(approve_tool))
         .route("/v1/runs/{id}/approvals/{approval}/deny", post(deny_tool))
@@ -115,6 +116,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::machines::router())
         .merge(crate::prefs::router())
         .merge(crate::projects::router())
+        .merge(crate::review_actions::router())
         .merge(crate::new_repos::router())
         .merge(crate::control::router())
         .merge(crate::signins::router())
@@ -232,7 +234,7 @@ async fn healthz(State(state): State<AppState>) -> Response {
 
 // ---- errors ----
 
-struct ApiError(StatusCode, String);
+pub(crate) struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -247,7 +249,7 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
-fn not_found() -> ApiError {
+pub(crate) fn not_found() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "run not found".into())
 }
 
@@ -261,7 +263,7 @@ fn over_limit(caller_plan: &str, what: String) -> ApiError {
 }
 
 /// Refuse a new run when the org already has as many in flight as its plan allows.
-async fn check_run_limit(state: &AppState, caller: &Caller) -> Result<(), ApiError> {
+pub(crate) async fn check_run_limit(state: &AppState, caller: &Caller) -> Result<(), ApiError> {
     if let Some(l) = caller.org.limits {
         if db::count_active_runs(&state.pool, caller.org_id()).await? >= l.parallel_runs {
             return Err(over_limit(&caller.org.plan, format!("{} can be queued or running at once", sidefleet_core::plural(l.parallel_runs as u64, "run"))));
@@ -340,6 +342,12 @@ async fn start_run(
     if room.is_some() && isolation != "worktree" {
         return Err(ApiError(StatusCode::BAD_REQUEST, "a room's tasks work in their own worktree, so they can be merged into the room branch".into()));
     }
+    let review = match req.review.as_ref() {
+        Some(v) => crate::review::parse_setting(v)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?
+            .to_stored(),
+        None => crate::review::project_setting(&state.pool, caller.org_id(), repo).await?.0,
+    };
     let (brief, from_branch) = match &room {
         Some(r) => (Some(crate::rooms::brief_for(&state.pool, r, None, true).await?), r.integrated_at.map(|_| r.branch.clone())),
         None => (None, None),
@@ -361,6 +369,7 @@ async fn start_run(
         context: brief.as_deref(),
         resume_from_branch: from_branch.as_deref(),
         start_at,
+        review,
     };
     check_run_limit(state, caller).await?;
     let (run, ev) = db::create_run(&state.pool, caller.org_id(), new).await?;
@@ -454,7 +463,7 @@ fn check_permission_mode(mode: Option<&str>) -> Result<Option<&str>, ApiError> {
 }
 
 /// A message sent through an API token: its chat app hears how the task goes.
-async fn tag_run(state: &AppState, caller: &Caller, run: Uuid) -> Result<(), ApiError> {
+pub(crate) async fn tag_run(state: &AppState, caller: &Caller, run: Uuid) -> Result<(), ApiError> {
     if let Some(t) = caller.token {
         tenancy::tag_run(&state.pool, run, t).await?;
     }
@@ -475,7 +484,7 @@ async fn own_machine<'a>(state: &AppState, caller: &Caller, worker: Option<&'a s
 
 /// The thread `id` belongs to, if the caller may make its agent do things: only its creator
 /// may (their machine runs it). Anyone can still read and fork it.
-async fn own_thread(state: &AppState, caller: &Caller, id: Uuid) -> Result<Run, ApiError> {
+pub(crate) async fn own_thread(state: &AppState, caller: &Caller, id: Uuid) -> Result<Run, ApiError> {
     let run = db::get_run(&state.pool, caller.org_id(), id).await?.ok_or_else(not_found)?;
     let root = match run.parent_id {
         Some(p) => db::get_run(&state.pool, caller.org_id(), p).await?.ok_or_else(not_found)?,
@@ -493,7 +502,7 @@ async fn own_thread(state: &AppState, caller: &Caller, id: Uuid) -> Result<Run, 
 
 /// Full access runs any command without asking, so an API token needs the `full` scope to
 /// start a run with it, or to continue (reply to, fork) a thread that runs with it.
-fn check_full_access(caller: &Caller, mode: Option<&str>) -> Result<(), ApiError> {
+pub(crate) fn check_full_access(caller: &Caller, mode: Option<&str>) -> Result<(), ApiError> {
     if mode == Some(FULL_ACCESS_MODE) && !caller.is_full() {
         return Err(forbidden("full access (bypassPermissions) needs an API token with the full scope; choose another permission_mode"));
     }
@@ -563,10 +572,18 @@ async fn follow_up(
         },
         None => None,
     };
-    // Without a mode the reply keeps the thread's latest one.
+    // Without a mode the reply keeps the thread's latest work run's mode (not a review's).
     let inherited = match mode {
         Some(_) => None,
-        None => db::thread_runs(&state.pool, caller.org_id(), run.parent_id.unwrap_or(run.id)).await?.pop().and_then(|r| r.permission_mode),
+        None => {
+            let thread = db::thread_runs(&state.pool, caller.org_id(), run.parent_id.unwrap_or(run.id)).await?;
+            thread
+                .iter()
+                .rev()
+                .find(|r| r.kind == "agent" && r.review_of.is_none())
+                .or_else(|| thread.last())
+                .and_then(|r| r.permission_mode.clone())
+        }
     };
     check_full_access(&caller, mode.or(inherited.as_deref()))?;
     check_run_limit(&state, &caller).await?;
@@ -583,6 +600,7 @@ async fn follow_up(
         &req.files,
         caller.user_id(),
         update.as_deref(),
+        None,
     )
     .await?
     {
@@ -770,12 +788,13 @@ async fn fork_run(
     check_ask_agent(mode, agent)?;
     let context_budget = crate::fork::budget(task);
     let worker = own_machine(&state, &caller, req.worker_id.as_deref()).await?;
-    let new = db::NewFork { task, agent, model, effort, permission_mode: mode, worker_id: worker, context_budget, created_by: caller.user_id() };
     let Some(target) = db::get_run(&state.pool, caller.org_id(), id).await? else {
         return Err(not_found());
     };
     // Without a mode the fork keeps the message's.
     check_full_access(&caller, mode.or(target.permission_mode.as_deref()))?;
+    let review = crate::review::project_setting(&state.pool, caller.org_id(), &target.repo).await?.0;
+    let new = db::NewFork { task, agent, model, effort, permission_mode: mode, worker_id: worker, context_budget, created_by: caller.user_id(), review };
     check_run_limit(&state, &caller).await?;
     match db::create_fork(&state.pool, caller.org_id(), id, new).await? {
         ForkOutcome::Created(run, ev, handoff) => {
@@ -915,8 +934,12 @@ async fn stop_run(
         own_thread(&state, &caller, id).await?;
     }
     let (run, ev) = db::request_stop(&state.pool, caller.org_id(), id).await?.ok_or_else(not_found)?;
+    let had_ev = ev.is_some();
     if let Some(ev) = ev {
         state.events.publish(ev);
+    }
+    if had_ev && run.review_of.is_some() && run.status == RunStatus::Stopped {
+        crate::chat_updates::run_finished(&state, caller.org_id(), &run);
     }
     tracing::info!(run_id = %id, status = run.status.as_str(), "stop requested");
     Ok(Json(run))
@@ -1200,6 +1223,201 @@ async fn snooze_run(
     Ok(Json(root))
 }
 
+/// Change a thread's automatic review setting. Any run of the thread may be named.
+/// Returns the thread's root run.
+async fn set_run_review(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<SetReviewRequest>,
+) -> Result<Json<Run>, ApiError> {
+    let root = own_thread(&state, &caller, id).await?;
+    let setting = crate::review::parse_setting(&req.review).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    if !matches!(setting, crate::review::ReviewSetting::Off) {
+        let thread = db::thread_runs(&state.pool, caller.org_id(), root.id).await?;
+        let work_mode = thread
+            .iter()
+            .rev()
+            .find(|r| r.kind == "agent" && r.review_of.is_none())
+            .or_else(|| thread.last())
+            .and_then(|r| r.permission_mode.as_deref());
+        check_full_access(&caller, work_mode)?;
+    }
+    let root = db::set_review(&state.pool, caller.org_id(), id, setting.to_stored()).await?.ok_or_else(not_found)?;
+    tracing::info!(run_id = %root.id, review = ?root.review, "thread review setting set");
+    Ok(Json(root))
+}
+
+/// Start a cross-model review now on a finished thread whose latest work run succeeded.
+/// Works regardless of the thread's review setting and does not change it.
+async fn start_run_review(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<Uuid>,
+    body: axum::body::Bytes,
+) -> Result<(StatusCode, Json<CreateRunResponse>), ApiError> {
+    let req: StartReviewRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        StartReviewRequest::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("invalid body: {e}")))?
+    };
+    let root = own_thread(&state, &caller, id).await?;
+    let org = caller.org_id();
+
+    // Lock the thread's root row so a double-tap or concurrent auto-review cannot queue two reviews.
+    let mut tx = state.pool.begin().await?;
+    let Some(root) = db::lock_run(&mut tx, Some(org), root.id).await? else {
+        return Err(not_found());
+    };
+    let thread = db::thread_runs_tx(&mut tx, org, root.id).await?;
+    let Some(latest) = thread.last() else {
+        return Err(not_found());
+    };
+    if !latest.status.is_terminal() {
+        return Err(ApiError(StatusCode::CONFLICT, "the thread is still running; wait for it to finish or stop it".into()));
+    }
+    let Some(work_run) = thread.iter().rev().find(|r| r.kind == "agent" && r.review_of.is_none()) else {
+        return Err(ApiError(StatusCode::CONFLICT, "this thread has no work run to review".into()));
+    };
+    if work_run.status != RunStatus::Succeeded {
+        return Err(ApiError(StatusCode::CONFLICT, "the latest work run didn't succeed, so there is nothing to review".into()));
+    }
+    let review_count = thread.iter().filter(|r| r.review_of.is_some()).count();
+    if review_count >= crate::review::MAX_REVIEWS {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            format!("this thread has already been reviewed {} times", crate::review::MAX_REVIEWS),
+        ));
+    }
+    let Some(worker_id) = work_run.worker_id.as_deref().or_else(|| thread.iter().rev().find_map(|r| r.worker_id.as_deref())) else {
+        return Err(ApiError(StatusCode::CONFLICT, "no machine has run this task yet".into()));
+    };
+    let (machine_name, caps) = crate::review::worker_info(&state.pool, org, worker_id)
+        .await?
+        .unwrap_or_else(|| (worker_id.to_string(), sidefleet_core::Capabilities::default()));
+    let (available, limited, suspended) = crate::review::runnable_reviewers(&state.pool, org, worker_id, &caps).await?;
+
+    let picked = match req.agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw_agent) => {
+            let agent = parse_agent(Some(raw_agent))?;
+            if agent == work_run.agent {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("{} did the work; pick a different agent to review it", agent.display_name()),
+                ));
+            }
+            let model = match req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(m) => {
+                    agent.check_model(m).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+                    m.to_string()
+                }
+                None => db::default_model(agent).to_string(),
+            };
+            let effort = check_effort(agent, req.effort.as_deref())?.map(str::to_string);
+            if !available.contains(&agent) {
+                if crate::review::is_agent_signed_out(&caps, agent) {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        format!("{} is signed out on {worker_id}; sign it in or pick another agent", agent.display_name()),
+                    ));
+                }
+                if limited.iter().any(|l| l == agent.as_str()) {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        format!("{} is at its usage limit on {worker_id}; try again later or pick another agent", agent.display_name()),
+                    ));
+                }
+                if suspended.iter().any(|s| s == agent.as_str()) {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        format!("{} is suspended on {worker_id}; reactivate it or pick another agent", agent.display_name()),
+                    ));
+                }
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("{worker_id} doesn't have {}; the thread's files are there, so pick an agent installed on it", agent.as_str()),
+                ));
+            }
+            crate::review::PickedReviewer {
+                agent,
+                model,
+                effort,
+                wanted: agent,
+                fell_back: false,
+            }
+        }
+        None => {
+            let (_, pairing) = crate::review::project_setting(&state.pool, org, &root.repo).await?;
+            let mut p = match crate::review::pick_reviewer(work_run.agent, &crate::review::ReviewSetting::Auto, pairing.as_ref(), &available) {
+                crate::review::PickOutcome::Picked(p) => p,
+                crate::review::PickOutcome::NoOtherAgent { .. } => {
+                    return Err(ApiError(StatusCode::BAD_REQUEST, format!("{machine_name} has no other agent to review with")));
+                }
+            };
+            if let Some(m) = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                p.agent.check_model(m).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+                p.model = m.to_string();
+            }
+            if let Some(e) = check_effort(p.agent, req.effort.as_deref())? {
+                p.effort = Some(e.to_string());
+            }
+            p
+        }
+    };
+
+    let effective_mode = crate::review::effective_permission_mode(work_run.permission_mode.as_deref(), picked.agent);
+    check_full_access(&caller, effective_mode)?;
+    check_run_limit(&state, &caller).await?;
+
+    let base_ref = match root.room_id {
+        Some(room_id) => crate::rooms::get(&state.pool, org, room_id)
+            .await?
+            .filter(|r| r.integrated_at.is_some())
+            .map(|r| r.branch),
+        None => None,
+    };
+    let work_messages = crate::review::work_messages(&thread);
+    let reviewer_agent = picked.agent;
+    match crate::review::start_review_tx(
+        &mut tx,
+        org,
+        crate::review::StartReview {
+            work_run: work_run.clone(),
+            reviewer: picked,
+            permission_mode: work_run.permission_mode.clone(),
+            created_by: caller.user_id(),
+            machine_name,
+            base_ref,
+            work_messages,
+        },
+    )
+    .await?
+    {
+        crate::review::StartOutcome::Started(run, evs) => {
+            tx.commit().await?;
+            tag_run(&state, &caller, run.id).await?;
+            for ev in evs {
+                state.events.publish(ev);
+            }
+            tracing::info!(run_id = %run.id, review_of = %work_run.id, agent = %reviewer_agent, "manual review queued");
+            Ok((StatusCode::ACCEPTED, Json(CreateRunResponse { id: run.id, status: run.status })))
+        }
+        crate::review::StartOutcome::Rejected(FollowUpOutcome::NotFound) => Err(not_found()),
+        crate::review::StartOutcome::Rejected(FollowUpOutcome::QueueFull) => {
+            Err(ApiError(StatusCode::CONFLICT, format!("{} messages are already waiting; wait for them or stop some", db::MAX_QUEUED_MESSAGES)))
+        }
+        crate::review::StartOutcome::Rejected(FollowUpOutcome::NoSession(_)) => {
+            Err(ApiError(StatusCode::CONFLICT, "this thread has no agent session to resume; start a new task instead".into()))
+        }
+        crate::review::StartOutcome::Rejected(FollowUpOutcome::BadModel(e)) => Err(ApiError(StatusCode::BAD_REQUEST, e)),
+        crate::review::StartOutcome::Rejected(FollowUpOutcome::AgentMissing(w)) => Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("{w} doesn't have {}; the thread's files are there, so pick an agent installed on it", reviewer_agent.as_str()),
+        )),
+        crate::review::StartOutcome::Rejected(FollowUpOutcome::Created(..)) => unreachable!(),
+    }
+}
+
 // ---- tool approvals ("Ask me") ----
 
 /// Every approval the run asked for, oldest first.
@@ -1414,20 +1632,27 @@ async fn run_events_sse(
                     let t = is_terminal_event(&ev);
                     yield Ok(to_sse(&ev));
                     if t {
+                        // Drain any post-status events already committed (such as `review_skipped`).
+                        if let Ok(trailing) = db::events_since(&pool, id, next_seq).await {
+                            for m in trailing {
+                                yield Ok(to_sse(&m));
+                            }
+                        }
                         yield Ok(Event::default().event("end").data("run finished"));
                         return;
                     }
                 }
                 Err(RecvError::Lagged(_)) => {
                     if let Ok(missing) = db::events_since(&pool, id, next_seq).await {
+                        let mut saw_terminal = false;
                         for m in missing {
                             next_seq = m.seq + 1;
-                            let t = is_terminal_event(&m);
+                            saw_terminal |= is_terminal_event(&m);
                             yield Ok(to_sse(&m));
-                            if t {
-                                yield Ok(Event::default().event("end").data("run finished"));
-                                return;
-                            }
+                        }
+                        if saw_terminal {
+                            yield Ok(Event::default().event("end").data("run finished"));
+                            return;
                         }
                     }
                 }
@@ -1947,14 +2172,22 @@ async fn finish_run(
     let org = run_org(&state, &auth, id).await?;
     match db::finish_run(&state.pool, org, id, &q.worker_id, req.status, req.result, req.usage_limit.as_ref(), req.signed_out.as_deref()).await? {
         FinishOutcome::Finished(run, evs) => {
+            // Queue any automatic review before publishing the work run's events so the
+            // inbox never sees the thread as "Finished, waiting for your reply" in between.
+            let after = crate::review::after_finish(&state, org, &run).await;
             for ev in evs {
+                state.events.publish(ev);
+            }
+            if let Some(ev) = after.skip_event {
                 state.events.publish(ev);
             }
             if req.usage_limit.is_some() {
                 tracing::warn!(run_id = %id, worker = %q.worker_id, agent = %run.agent, "usage limit hit; no other machine can take the run now");
             }
             tracing::info!(run_id = %id, status = run.status.as_str(), "run finished");
-            crate::chat_updates::run_finished(&state, org, &run);
+            if !after.queued_review {
+                crate::chat_updates::run_finished(&state, org, &run);
+            }
             run_ended(&state, org, &q.worker_id, &run).await;
             Ok(Json(run))
         }

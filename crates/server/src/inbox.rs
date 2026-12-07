@@ -223,12 +223,14 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
     let rows = sqlx::query(
         "SELECT root.id AS root_id, root.task AS title, root.repo, root.created_by, root.snoozed_until, root.snoozed_at, l.id AS run_id, l.agent, l.status, l.kind,
                 (l.moved_from IS NOT NULL) AS moved,
+                (l.review_of IS NOT NULL) AS is_review,
+                l.verdict->>'verdict' AS review_verdict,
                 se.payload->>'reason' AS status_reason, coalesce(se.at, l.created_at) AS status_at,
                 se.payload->>'machine' AS so_machine, se.payload->>'worker_id' AS so_worker,
                 ul.payload->>'until' AS limit_until
          FROM runs root
          CROSS JOIN LATERAL (
-             SELECT id, agent, status, kind, moved_from, created_at, finished_at FROM runs l
+             SELECT id, agent, status, kind, moved_from, review_of, verdict, created_at, finished_at FROM runs l
              WHERE l.id = root.id OR l.parent_id = root.id ORDER BY l.created_at DESC LIMIT 1) l
          LEFT JOIN LATERAL (
              SELECT payload, at FROM run_events e WHERE e.run_id = l.id AND e.kind = 'status' ORDER BY e.seq DESC LIMIT 1) se ON true
@@ -269,6 +271,8 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
             signed_out: r
                 .get::<Option<String>, _>("so_machine")
                 .and_then(|m| sidefleet_core::Agent::parse(r.get::<&str, _>("agent")).map(|a| (a, m))),
+            is_review: r.get("is_review"),
+            review_verdict: r.get("review_verdict"),
         };
         let sign_in = (facts.status_reason.as_deref() == Some("signed out"))
             .then(|| json!({"worker_id": r.get::<Option<String>, _>("so_worker"), "machine": r.get::<Option<String>, _>("so_machine"), "agent": r.get::<String, _>("agent")}));

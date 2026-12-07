@@ -88,7 +88,11 @@ fn block(run: &Run, events: &[RunEvent]) -> String {
     if run.kind == "restore" {
         return "[The files were restored to how they were before an earlier message.]\n\n".into();
     }
-    let mut out = format!("## User\n{}\n\n## {}\n", run.task.trim(), agent_name(run.agent));
+    let mut out = if run.review_of.is_some() {
+        format!("## Review by {}\n", agent_name(run.agent))
+    } else {
+        format!("## User\n{}\n\n## {}\n", run.task.trim(), agent_name(run.agent))
+    };
     let mut last_text = String::new();
     let mut said_anything = false;
     for e in events {
@@ -189,6 +193,17 @@ mod tests {
         let t = transcript(&runs, MAX_CONTEXT_BYTES);
         assert!(t.starts_with("This task continues a conversation that started in another session (with Claude Code, then Codex)"), "{t}");
         assert!(t.contains("## User\nbuild it\n\n## Codex\n"));
+    }
+
+    #[test]
+    fn review_runs_are_labelled_as_reviews_without_their_prompt() {
+        let work = run("fix the login bug", Agent::Claude, "agent");
+        let mut rev = run("You are reviewing work Claude Code just did. Do not edit or change any files.", Agent::Codex, "agent");
+        rev.review_of = Some(work.id);
+        let e_rev = vec![ev("assistant_text", json!({"text": "Missing null check in auth.rs."}))];
+        let t = transcript(&[(work, vec![]), (rev, e_rev)], MAX_CONTEXT_BYTES);
+        assert!(t.contains("## Review by Codex\nMissing null check in auth.rs."), "{t}");
+        assert!(!t.contains("Do not edit or change any files"), "review prompt must not appear as a user message: {t}");
     }
 
     #[test]

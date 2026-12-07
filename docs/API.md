@@ -91,8 +91,8 @@ what it can call; anything else answers `403`:
 
 | Scope | Can |
 |---|---|
-| `read` | `GET` runs, threads, events, approvals, images, files, workers, repos and project icons; `GET /v1/me` shows the token's name and scope |
-| `tasks` | also start runs (now or later), send messages, stop, start early, restore, fork, open PRs, archive, snooze, pin and set project icons; never with full access (`bypassPermissions`), including a reply or fork that would keep a thread's full access without naming another `permission_mode` |
+| `read` | `GET` runs, threads, events, approvals, images, files, workers, repos, project icons and project settings; `GET /v1/me` shows the token's name and scope |
+| `tasks` | also start runs (now or later), send messages, stop, start early, restore, fork, open PRs, archive, snooze, pin, start or change thread reviews, and set project icons and settings; never with full access (`bypassPermissions`), including a reply, review or fork that would keep a thread's full access without naming another `permission_mode` |
 | `full` | also approve or deny tool calls, and use full access |
 
 No token manages orgs, members, worker or API tokens, enrollments or machines, or reads
@@ -160,7 +160,7 @@ go into a path.
 
 | Method | Path | |
 |---|---|---|
-| `POST` | `/v1/runs` `{task, agent?, model, effort?, repo, permission_mode?, isolation?, worker_id?, failover?, images?, files?, start_at?}` | `202 {id, status}`; agent is `claude` (default), `codex`, `opencode` or `antigravity`; for `claude` the model is one of `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, for the others any model id the machine offers, or empty for its default; `effort` (reasoning) is for `claude` one of `low`, `medium`, `high`, `xhigh`, `max` (its `--effort`), `ultrathink` or `ultracode` (keywords added to the message; ultracode also runs at `xhigh`), for `codex` one of `minimal`, `low`, `medium`, `high`, `xhigh` (its `model_reasoning_effort`), absent for the agent's default, and not accepted for `opencode`; mode one of `acceptEdits`, `bypassPermissions`, `plan`, `ask` (Claude Code only; `400` with another agent), `default`, `dontAsk`; isolation `worktree` (default) or `checkout`; `worker_id` pins the run to that machine (any machine with the repo when omitted); `failover: true` moves the run to another machine if its machine drops, pushing checkpoints of its branch to `origin` (see step 4; default false; follow-ups inherit it); `images` is up to 8 `{media_type, data}` (base64 PNG, JPEG, GIF or WebP, 10 MB each) for the agent to look at; the run lists them as `images: [{id, media_type, bytes}]`; `files` is up to 8 `{name, media_type?, data}` (base64, any type such as markdown, text, code or PDF, 10 MB each) for the agent to read; the name keeps only its last path part, and the run lists them as `files: [{id, name, media_type, bytes}]`; `start_at` (RFC 3339) starts the task later: it stays `queued` and no machine claims it before then (at most 30 days ahead, `400` past that or in a room; a time already past means now), and the run lists it as `start_at` |
+| `POST` | `/v1/runs` `{task, agent?, model, effort?, repo, permission_mode?, isolation?, worker_id?, failover?, images?, files?, start_at?, review?}` | `202 {id, status}`; agent is `claude` (default), `codex`, `opencode` or `antigravity`; for `claude` the model is one of `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, for the others any model id the machine offers, or empty for its default; `effort` (reasoning) is for `claude` one of `low`, `medium`, `high`, `xhigh`, `max` (its `--effort`), `ultrathink` or `ultracode` (keywords added to the message; ultracode also runs at `xhigh`), for `codex` one of `minimal`, `low`, `medium`, `high`, `xhigh` (its `model_reasoning_effort`), absent for the agent's default, and not accepted for `opencode`; mode one of `acceptEdits`, `bypassPermissions`, `plan`, `ask` (Claude Code only; `400` with another agent), `default`, `dontAsk`; isolation `worktree` (default) or `checkout`; `worker_id` pins the run to that machine (any machine with the repo when omitted); `failover: true` moves the run to another machine if its machine drops, pushing checkpoints of its branch to `origin` (see step 4; default false; follow-ups inherit it); `images` is up to 8 `{media_type, data}` (base64 PNG, JPEG, GIF or WebP, 10 MB each) for the agent to look at; the run lists them as `images: [{id, media_type, bytes}]`; `files` is up to 8 `{name, media_type?, data}` (base64, any type such as markdown, text, code or PDF, 10 MB each) for the agent to read; the name keeps only its last path part, and the run lists them as `files: [{id, name, media_type, bytes}]`; `start_at` (RFC 3339) starts the task later: it stays `queued` and no machine claims it before then (at most 30 days ahead, `400` past that or in a room; a time already past means now), and the run lists it as `start_at`; `review` sets cross-model review for the thread (`"off"`, `"auto"`, or `{agent, model?, effort?}`; when absent, the project's setting applies, default off) |
 | `GET` | `/v1/runs?limit=50` | threads (root runs) with `thread_status`, `follow_ups`, `last_activity_at`; pinned threads first, then by `last_activity_at`. A queued thread that can't start now has `blocked`: every online machine that could run it has the agent suspended (`{reason: "agent_suspended", agent_id, agent, agent_name, machine, worker_id, by, why, at}`), or has all its task slots taken (`{reason: "busy", machine, worker_id, busy, slots, machines, holders: [{task_id, title, waiting_on_you}]}`, the tasks waiting for your approval first) |
 | `GET` | `/v1/runs/:id` | the run |
 | `GET` | `/v1/runs/:id/thread` | all runs in the thread, root first |
@@ -178,8 +178,13 @@ go into a path.
 | `POST` | `/v1/runs/:id/start-now` | a task scheduled with `start_at` drops its start time and is claimable at once; returns the run (unchanged once it has started) |
 | `POST` | `/v1/runs/:id/snooze` `{until}` | `200` with the thread's root run: its `snoozed_until` is `until` (RFC 3339, in the future, at most 366 days ahead; `400` otherwise), or `null` to wake it now. Any run of the thread may be named. A snoozed thread stays in `GET /v1/runs` (the page lists it apart until `snoozed_until`) and leaves the inbox until then. It wakes early (`snoozed_until` back to `null`) on a reply, or when it starts waiting on you after it was snoozed: it finishes, fails or asks for a tool approval |
 | `POST` | `/v1/runs/:id/pin` `{pinned}` | `200` with the thread's root run: its `pinned_at` is when it was pinned, or `null` once unpinned. Any run of the thread may be named. A pin belongs to the thread, so everyone in the org sees it; `GET /v1/runs` lists pinned threads first, so the limit never leaves one out, and the page keeps them in a Pinned section at the top |
+| `PUT` | `/v1/runs/:id/review` `{review}` | `200` with the thread's root run: changes the thread's automatic review setting (`"off"`, `"auto"`, or `{agent, model?, effort?}`). Any run of the thread may be named |
+| `POST` | `/v1/runs/:id/review` `{agent?, model?, effort?}` | `202 {id, status}`: start a cross-model review now on a finished thread whose latest work run succeeded (see [Cross-model review](#cross-model-review)). Does not change the thread's review setting |
+| `POST` | `/v1/runs/:id/fix` | `202 {id, status}`: send a review's findings back to the agent that did the work, as a follow-up in the same thread (see [Cross-model review](#cross-model-review)). Only a person starts it |
 | `GET` | `/v1/project-icons` | the icons set for this org's projects (repos): `[{repo, kind, value, updated_at}]`. `kind` is `emoji` (value: the emoji), `letter` (value: the tile colour, `#rrggbb`) or `image` (value: a PNG, JPEG or WebP `data:` URL, at most 48 KB). A repo with none set gets a default the page picks |
 | `PUT` | `/v1/project-icons` `{repo, icon: {kind, value} \| null}` | set a repo's icon for everyone in the org, or `null` to go back to the default; `200` with every icon, as `GET` answers. `400` for a malformed icon |
+| `GET` | `/v1/project-settings` | cross-model review defaults set for this org's projects: `[{repo, review, pairing, updated_at}]` |
+| `PUT` | `/v1/project-settings` `{repo, review, pairing?}` | set a repo's default review setting and optional work-agent to reviewer pairing; `200` with every project setting, as `GET` answers |
 | `GET` | `/v1/workers` | machines with capabilities, `online` (heartbeat < 45 s) and `limited_until` (`{agent: time}` for agents whose usage limit the machine hit) |
 | `DELETE` | `/v1/workers/:id` | forget a machine (frees a plan slot); `409` while it runs a task |
 | `POST` | `/v1/workers/:id/new-repos` `{name, url?}` | `202 {id, name}`: ask one of your machines to start a project in its repos folder: an empty git repo with a README and a first commit, or a clone of `url` (`https://`, `ssh://`, `git://` or `git@host:path`; `name` defaults to the URL's last part). Only the machine's owner may; `409` when it's offline, already making that name, or too old (no `capabilities.new_repos_root`); `400` for a bad name or URL |
@@ -205,8 +210,9 @@ go into a path.
 usage limit, or queued again until another machine takes it; `detail` says when it resets),
 `machine_lost` (failed because its machine stopped responding, or moved and waiting for another
 machine), `approval_needed` (a tool call waits for approval; listed until it's answered, seen or
-not) or `approval_expired` (still running, but its latest held call ran out with nobody answering
-it, so it was denied; `detail` says which). Running, queued replies, stopped
+not), `approval_expired` (still running, but its latest held call ran out with nobody answering
+it, so it was denied; `detail` says which), `review_ship` ("Reviewed: ready to ship"),
+`review_fix` ("Reviewed: needs fixes") or `review_start_over` ("Reviewed: start over"). Running, queued replies, stopped
 tasks, finished restores, archived tasks and snoozed ones (until their time, unless they started
 waiting after they were snoozed) are not listed; the stream sends the list again when a snooze ends. `since` is when it started waiting; it
 stays listed until the caller opens or dismisses it after that, or replies. "Seen" is kept per
@@ -557,6 +563,97 @@ A sign-in nobody finishes ends after five minutes. Workers pick sign-ins up from
 (they send `sign_in` in `kinds` and may get `202 {sign_ins: [{id, agent}]}`) or the heartbeat's
 `sign_ins`, report with `POST /v1/worker/sign-ins/:id` `{state, link?, user_code?, message?}` and read
 a pasted code (handed over once) or a cancel from `GET /v1/worker/sign-ins/:id`.
+
+## Cross-model review
+
+When a work run (`kind = "agent"`, `review_of` null) finishes, Sidefleet can automatically queue a
+follow-up review run on the same machine and worktree with a different coding agent before the
+person is notified.
+
+**Setting.** A review setting is `"off"`, `"auto"`, or `{agent, model?, effort?}`. When a root run
+is created (`POST /v1/runs`), its setting comes from `review` in the request, else the repo's
+project setting (`project_settings`), else off. Forks (`POST /v1/runs/:id/fork`) also inherit the
+repo's project setting. It is stored on the root run as `null` (off), `{"agent": null}` (auto), or
+`{"agent": ..., "model": ..., "effort": ...}`.
+
+Default pairing: `claude` and `antigravity` are reviewed by `codex`; `codex` and `opencode` are
+reviewed by `claude`. A project can override any row in `pairing`, and an agent never reviews its
+own work (a setting or pairing naming the work agent falls back to `auto`). If the chosen reviewer
+is not installed, signed out, at a usage limit, or suspended on the thread's machine, Sidefleet
+tries `codex`, `claude`, `antigravity`, `opencode` in order, skipping the work agent and the one
+already tried.
+
+**Endpoints.**
+
+| Method | Path | |
+|---|---|---|
+| `PUT` | `/v1/runs/:id/review` `{review}` | change a thread's automatic review setting (any run id in the thread); returns the root run. Turning review on for a `bypassPermissions` thread needs the `full` scope on an API token |
+| `POST` | `/v1/runs/:id/review` `{agent?, model?, effort?}` | `202 {id, status}`: start a review now on any thread whose latest run is terminal and whose latest work run succeeded; works regardless of the thread's setting and does not change it. `409` while running or when the cap is reached; `400` if the named agent is the work agent or unavailable on the machine |
+| `GET` | `/v1/project-settings` | `[{repo, review, pairing, updated_at}]` for the org |
+| `PUT` | `/v1/project-settings` `{repo, review, pairing?}` | set a repo's review default and optional `pairing` (valid agent names, no agent mapped to itself); returns every project setting |
+
+**Cap, loops and replies.** Review runs (`review_of` set) are never reviewed, never fail over to
+another machine, finish as `failed` instead of requeueing on sign-out, and never un-archive or
+un-snooze a thread. Automatic review is skipped on archived threads. Findings are never sent back
+to the work agent automatically. At most 3 automatic reviews run per thread; `POST /v1/runs/:id/review`
+is still allowed up to 6 reviews in total. If a person already queued a follow-up before the work
+run finishes, no automatic review is queued. Replies after a review inherit agent, model, effort,
+permission mode, failover, and session from the latest work run rather than the review run.
+
+**Verdict block.** The reviewer ends its final message with a fenced `json` block:
+
+```json
+{
+  "verdict": "ship" | "fix" | "start_over",
+  "summary": "one or two sentences",
+  "reasons": ["short reason"],
+  "checks": [{"name": "cargo test", "ok": true, "note": "212 passed"}]
+}
+```
+
+Sidefleet parses the last fenced `json` block (including an unclosed final block; `summary` cut to
+1000 characters, at most 20 `reasons` cut to 500 characters each, `checks` optional). Anything
+missing or malformed gives `{"verdict": "unknown", "summary": "<first 300 chars>"}`. The verdict is
+stored on the review run in `runs.verdict`; failed or stopped review runs store no verdict.
+
+**Events.**
+
+- `review_started` `{agent, wanted, fell_back, machine}`: recorded on the review run when a fallback
+  reviewer was used.
+- `review_verdict` `{verdict, summary, reasons, checks, review_of, agent}`: recorded on the review
+  run when it succeeds.
+- `review_skipped` `{reason, wanted, machine, message}`: recorded on the work run when an automatic
+  review couldn't start (`reason` is `no_other_agent`, `cap`, or `failed_to_start`).
+
+**Inbox reasons and list state.** A succeeded review run with a known verdict puts the thread in the
+inbox with `review_ship` ("Reviewed: ready to ship"), `review_fix` ("Reviewed: needs fixes"), or
+`review_start_over` ("Reviewed: start over"). An `unknown` verdict, or a failed or stopped review
+run, waits as `finished`. Because the review run is queued before the work run's finish events are
+published, no `finished` push or chat update goes out for the work run; the review run's finish
+(including a failed or stopped review) sends the chat update. In `GET /v1/runs`, each `RunSummary`
+includes `review`: `{setting, state, agent, verdict, review_of, stale}` (`state` is `queued`,
+`running`, `done`, `failed`, `skipped`, or `null` before the first review starts; `review_of` is
+the id of the work run the latest review reviewed; `stale` is `true` when the thread has a newer
+work run created after `review_of`), or `null` when there is no review and the setting is off.
+
+### Fix this
+
+`POST /v1/runs/:id/fix` (scope `tasks`, no body) sends a review's findings back to the agent that
+did the work. `:id` is the review, or any run of the thread (then its latest review). It answers
+`202 {id, status}` with the follow-up it queued: a normal message in the same thread, machine and
+worktree, with the latest work run's agent, model, effort and permission mode. The control plane
+writes the message from the stored verdict.
+
+Only a person starts it. The follow-up is reviewed only if the thread's review setting is on, and
+a review that says `fix` again waits for the next press.
+
+| Status | When |
+|---|---|
+| `409` | the thread has no review, or the review has no verdict or says `ship`; another agent run (a reply, a fix or a review) came after it; or there is no session to resume |
+| `403` | a teammate's thread, or an API token without the `full` scope on a full-access (`bypassPermissions`) thread |
+| `402` | the plan's limit on runs at once |
+| `400` | the thread's machine no longer has the agent |
+| `404` | no such run in this org |
 
 ## Signing in on this machine
 

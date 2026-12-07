@@ -30,11 +30,17 @@
 	import { prefs } from '../prefs.svelte';
 	import { isSnoozed, localInput, presetTime, wakeLabel } from '../snooze';
 	import { projects, projectName } from '../projects.svelte';
+	import { reviewState, verdictLabel, verdictTone } from '../review';
 	import ProjectIcon from './ProjectIcon.svelte';
 	import ProjectIconPicker from './ProjectIconPicker.svelte';
+	import ReviewSettings from './ReviewSettings.svelte';
 	import SquarePen from '@lucide/svelte/icons/square-pen';
 	import Smile from '@lucide/svelte/icons/smile';
+	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
+	import CircleCheck from '@lucide/svelte/icons/circle-check';
+	import CircleX from '@lucide/svelte/icons/circle-x';
+	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import ChevronsDownUp from '@lucide/svelte/icons/chevrons-down-up';
 	import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
 	import ListFilter from '@lucide/svelte/icons/list-filter';
@@ -194,6 +200,8 @@
 	{@const unread = !on && (!!waiting || !!need || seen.unread(r))}
 	{@const other = !grouped && (byProject || r.repo !== homeRepo)}
 	{@const asking = !!r.pending_approvals && live(r)}
+	{@const rev = reviewState(r)}
+	{@const inReview = !!rev?.inReview}
 	<div class="group/row relative">
 	<a
 		href="#/runs/{r.id}"
@@ -217,6 +225,19 @@
 			<span class="flex min-w-0 items-center gap-1.5">
 				{#if filtering && fleet.othersRun(r)}<Avatar login={fleet.login(r.created_by)} size={14} class="ring-0" />{/if}
 				<span class="min-w-0 flex-1 truncate {unread ? 'font-medium text-foreground' : ''}">{r.task}</span>
+				{#if !inReview && rev?.verdict}
+					{@const tone = verdictTone(rev.verdict)}
+					<span
+						class="inline-flex shrink-0 items-center group-hover/row:invisible {tone === 'ok' ? 'text-ok-ink' : tone === 'warn' ? 'text-queue-ink' : tone === 'err' ? 'text-err-ink' : 'text-muted-foreground'}"
+						title="{rev.agent ? `Reviewed by ${agentName(rev.agent)}` : 'Reviewed'}: {verdictLabel(rev.verdict).toLowerCase()}"
+						aria-label={verdictLabel(rev.verdict)}
+					>
+						{#if rev.verdict === 'ship'}<CircleCheck class="size-3.5" />
+						{:else if rev.verdict === 'fix'}<TriangleAlert class="size-3.5" />
+						{:else if rev.verdict === 'start_over'}<CircleX class="size-3.5" />
+						{:else}<Eye class="size-3.5" />{/if}
+					</span>
+				{/if}
 				{#if r.pr}
 					<span class="tnum flex shrink-0 items-center gap-0.5 text-[11px] text-muted-foreground group-hover/row:invisible" title="Pull request #{r.pr.number}: {r.pr.state}">
 						<PrIcon state={r.pr.state} />{r.pr.number}
@@ -240,6 +261,8 @@
 						<span class="font-medium {reasonInk(need.reason)}">{shortLabel(need)}</span>
 					{:else if asking}
 						<span class="font-medium text-queue-ink">Waiting on you{#if r.pending_approvals! > 1}&nbsp;· {r.pending_approvals} tool calls{/if}</span>
+					{:else if inReview}
+						<span class="font-medium text-run-ink" title={rev?.agent ? `In review by ${agentName(rev.agent)}` : 'In review'}>In review{#if rev?.agent}&nbsp;· {agentName(rev.agent)}{/if}</span>
 					{:else if detail}
 						{#if r.thread_status === 'running'}
 							<span class="flex min-w-0 gap-1" title={r.latest_worker_id ? `On ${fleet.workerName(r.latest_worker_id)}` : undefined}><span class="truncate">{#if other}{@render repoTag(r.repo, true)}{:else}{r.latest_worker_id ? fleet.workerName(r.latest_worker_id) : 'Starting'}{/if}</span><span class="shrink-0">· {duration(r.started_at, null, fleet.now) || 'starting'}</span></span>
@@ -354,6 +377,9 @@
 			</DropdownMenu.Trigger>
 			<DropdownMenu.Content align="start" side="right" class="w-56">
 				<DropdownMenu.Item onclick={() => (projects.picking = g.repo)}><Smile class="size-3.5" />Set icon…</DropdownMenu.Item>
+				{#if projects.reviewAvailable}
+					<DropdownMenu.Item onclick={() => (projects.reviewEditing = g.repo)}><Eye class="size-3.5" />Review settings…</DropdownMenu.Item>
+				{/if}
 				<DropdownMenu.Item disabled={!myRepos.has(g.repo)} onclick={() => newTaskIn(g.repo)}>
 					<SquarePen class="size-3.5" /><span class="flex flex-col"><span>New task in {projectName(g.repo)}</span>{#if !myRepos.has(g.repo)}<span class="text-xs text-muted-foreground">None of your machines online has it</span>{/if}</span>
 				</DropdownMenu.Item>
@@ -578,6 +604,7 @@
 </div>
 
 <ProjectIconPicker />
+<ReviewSettings />
 
 <Dialog.Root open={!!picking} onOpenChange={(o) => { if (!o) picking = null; }}>
 	<Dialog.Content class="sm:max-w-[24rem]">

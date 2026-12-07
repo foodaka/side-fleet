@@ -1,6 +1,11 @@
 <script lang="ts">
 	import { fleet } from '#lib/sf/state.svelte';
-	import { agentModel, duration, money, rel, repoLabel, scheduled, startTime } from '#lib/sf/format';
+	import { agentModel, agentName, duration, money, rel, repoLabel, scheduled, startTime } from '#lib/sf/format';
+	import { reviewState, verdictLabel, verdictTone } from '#lib/sf/review';
+	import CircleCheck from '@lucide/svelte/icons/circle-check';
+	import CircleX from '@lucide/svelte/icons/circle-x';
+	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+	import Eye from '@lucide/svelte/icons/eye';
 	import StatusPill from '#lib/sf/ui/StatusPill.svelte';
 	import StatusDot from '#lib/sf/ui/StatusDot.svelte';
 	import type { RunSummary } from '#lib/sf/types';
@@ -86,9 +91,25 @@
 		</div>
 		{#each list as r (r.id)}
 			{@const cost = Number(r.result?.total_cost_usd)}
+			{@const rev = reviewState(r)}
 			<a href="#/runs/{r.id}" class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 border-b px-5 py-3 last:border-b-0 hover:bg-accent/40 md:grid-cols-[minmax(0,1fr)_9rem_8.5rem_5rem_5rem_6rem]">
 				<span class="min-w-0">
-					<span class="block truncate text-[13.5px] font-medium">{r.task}</span>
+					<span class="flex min-w-0 items-center gap-1.5">
+						<span class="min-w-0 truncate text-[13.5px] font-medium">{r.task}</span>
+						{#if !rev?.inReview && rev?.verdict}
+							{@const tone = verdictTone(rev.verdict)}
+							<span
+								class="inline-flex shrink-0 items-center {tone === 'ok' ? 'text-ok-ink' : tone === 'warn' ? 'text-queue-ink' : tone === 'err' ? 'text-err-ink' : 'text-muted-foreground'}"
+								title="{rev.agent ? `Reviewed by ${agentName(rev.agent)}` : 'Reviewed'}: {verdictLabel(rev.verdict).toLowerCase()}"
+								aria-label={verdictLabel(rev.verdict)}
+							>
+								{#if rev.verdict === 'ship'}<CircleCheck class="size-3.5" />
+								{:else if rev.verdict === 'fix'}<TriangleAlert class="size-3.5" />
+								{:else if rev.verdict === 'start_over'}<CircleX class="size-3.5" />
+								{:else}<Eye class="size-3.5" />{/if}
+							</span>
+						{/if}
+					</span>
 					<span class="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
 						<span class="truncate font-mono text-[11.5px]">{repoLabel(r.repo)}</span>
 						<span class="shrink-0 max-sm:hidden">{agentModel(r.agent, r.model)}</span>
@@ -100,7 +121,7 @@
 					{#if r.worker_id}<StatusDot status={workerOnline(r.worker_id) ? 'online' : 'offline'} /><span class="truncate">{r.worker_id}</span>
 					{:else}<span class="text-muted-foreground">No machine yet</span>{/if}
 				</span>
-				<span class="justify-self-end md:justify-self-start">{#if r.start_at && scheduled(r, fleet.now)}<StatusPill status="queued" label="Scheduled" extra={startTime(r.start_at, fleet.now)} />{:else}<StatusPill status={r.thread_status} />{/if}</span>
+				<span class="justify-self-end md:justify-self-start">{#if r.start_at && scheduled(r, fleet.now)}<StatusPill status="queued" label="Scheduled" extra={startTime(r.start_at, fleet.now)} />{:else if rev?.inReview}<StatusPill status={r.thread_status} label="In review" />{:else}<StatusPill status={r.thread_status} />{/if}</span>
 				<span class="tnum hidden text-right text-[13px] text-muted-foreground md:block">{duration(r.started_at, r.thread_status === 'running' ? null : r.finished_at ?? r.last_activity_at, fleet.now) || '–'}</span>
 				<span class="tnum hidden text-right text-[13px] md:block">{cost ? money(cost, 3) : '–'}</span>
 				<span class="tnum hidden text-right text-xs text-muted-foreground md:block">{rel(r.last_activity_at, fleet.now)}</span>

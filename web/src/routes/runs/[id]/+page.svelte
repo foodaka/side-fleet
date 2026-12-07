@@ -13,11 +13,17 @@
 	import Paperclip from '@lucide/svelte/icons/paperclip';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { api } from '#lib/sf/api';
-	import type { AgentId, MergeMethod, PrOptions, Run } from '#lib/sf/types';
-	import { agentName, defaultModel, duration, hasAgent, machineModels, modelValid, repoLabel, scheduled, startTime } from '#lib/sf/format';
+	import type { AgentId, MergeMethod, PrOptions, ReviewSetting, Run } from '#lib/sf/types';
+	import { AGENTS, agentName, defaultModel, duration, hasAgent, machineModels, modelValid, repoLabel, scheduled, startTime } from '#lib/sf/format';
+	import { MAX_REVIEWS, isReviewEnabled, likelyReviewer, reviewOffReason, reviewerBlocked, reviewerChoices, reviewerFor, toApiReview } from '#lib/sf/review';
+	import { control } from '#lib/sf/control.svelte';
+	import { projects } from '#lib/sf/projects.svelte';
+	import { isSignedOut } from '#lib/sf/signin.svelte';
 	import { Thread } from '#lib/sf/thread.svelte';
 	import StatusPill from '#lib/sf/ui/StatusPill.svelte';
 	import StatusDot from '#lib/sf/ui/StatusDot.svelte';
+	import ReviewButton from '#lib/sf/ui/ReviewButton.svelte';
+	import Switch from '#lib/sf/ui/Switch.svelte';
 	import CopyButton from '#lib/sf/ui/CopyButton.svelte';
 	import PrIcon from '#lib/sf/ui/PrIcon.svelte';
 	import PrSection from '#lib/sf/thread/PrSection.svelte';
@@ -133,23 +139,101 @@
 	let picker: HTMLInputElement | undefined = $state();
 	const attachments = new Attachments();
 
-	// The agent for the next message: the thread's latest one, or another to switch to.
+	// The agent and settings for the next message: the thread's latest work run (not a review), or another to switch to.
 	let agent = $state<AgentId>('claude');
 	let model = $state('');
 	let effort = $state('');
-	const threadAgent = $derived(thread?.latest?.agent ?? null);
+	const replyBase = $derived(thread?.latestWork ?? thread?.latest ?? null);
+	const threadAgent = $derived(replyBase?.agent ?? null);
 	$effect(() => {
-		const a = threadAgent;
-		if (!a) return;
-		untrack(() => { agent = a; model = thread!.latest!.model; effort = thread!.latest!.effort ?? ''; });
+		const base = replyBase;
+		if (!base) return;
+		untrack(() => { agent = base.agent; model = base.model; effort = base.effort ?? ''; });
 	});
 	const switching = $derived(!!threadAgent && agent !== threadAgent);
 	// Only Claude Code can ask you about tool calls; the others fall back to editing files.
 	const replyPerm = $derived(perm === 'ask' && agent !== 'claude' ? 'acceptEdits' : perm);
 	const host = $derived(fleet.workers.filter((w) => w.id === thread?.machine));
-	/** The model this agent last used in the thread, else its default. */
-	const lastModel = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a)?.model ?? defaultModel(a);
-	const lastEffort = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a)?.effort ?? '';
+	/** Cross-model review controls hide when connected to a control plane without this feature. */
+	const reviewSupported = $derived(projects.reviewAvailable || (!!root && ('review' in root || 'review_of' in root)));
+	const reviewEnabled = $derived(isReviewEnabled(root?.review));
+	// Remember the last enabled setting (such as a specific reviewer) so toggling off and back on restores it.
+	let savedReview = $state<ReviewSetting | null>(null);
+	$effect(() => {
+		void id;
+		savedReview = null;
+	});
+	$effect(() => {
+		const cur = root?.review;
+		if (isReviewEnabled(cur) && cur) savedReview = toApiReview(cur);
+	});
+	const reviewWorkAgent = $derived(thread?.latestWork?.agent ?? root?.agent ?? 'claude');
+	const reviewPairing = $derived(root ? projects.reviewPairing(root.repo) : null);
+	const toggleReviewer = $derived(
+		reviewerFor(reviewWorkAgent, reviewEnabled ? root?.review : (savedReview ?? 'auto'), reviewPairing)
+	);
+	const reviewToggleTitle = $derived(
+		toggleReviewer
+			? `When a work turn finishes, ${agentName(toggleReviewer)} reviews it before notifying you`
+			: 'Review with another agent when a work turn finishes'
+	);
+	/** The review that offers "Fix this": the latest one of the latest work, until anything runs after it (the server refuses it then). */
+	const latestReviewId = $derived.by(() => {
+		const review = thread?.latestReview;
+		return review && review.id === thread?.latest?.id ? review.id : null;
+	});
+	/** Why an agent can't review on the thread's machine now; empty when it can. */
+	function whyNotReview(a: AgentId): string {
+		const w = host[0];
+		if (!w) return '';
+		const info = w.capabilities.agents?.[a];
+		return reviewerBlocked(
+			{
+				installed: hasAgent(w, a),
+				signedOut: isSignedOut(w, a) || (!!info && 'signed_in' in info && info.signed_in === false),
+				limitedUntil: w.limited_until?.[a],
+				suspended: !!control.suspendedOn(w.id, a)
+			},
+			thread?.machine ?? 'its machine',
+			fleet.now
+		);
+	}
+	const choices = $derived(reviewerChoices(AGENTS, reviewWorkAgent, whyNotReview));
+	/** Who reviews when you don't pick: the pairing, or the agent the server falls back to. */
+	const reviewer = $derived(likelyReviewer(reviewerFor(reviewWorkAgent, 'auto', reviewPairing), choices));
+	/** Something is queued or running (a run can still be going when the latest, queued behind it, was cancelled). */
+	const working = $derived(live || latest?.status === 'running');
+	const unsent = $derived(!!thread?.outbox.length);
+	/** The Review button shows on your own threads; while it has to wait it stays, disabled with the reason. */
+	const reviewable = $derived(
+		!theirs && reviewSupported && !!thread && (thread.canReviewNow || ((working || unsent) && thread.reviewCount < MAX_REVIEWS))
+	);
+	const reviewWhy = $derived(reviewOffReason({ inReview: working && !!latest?.review_of, working, unsent, noReviewer: !reviewer }));
+	let startingReview = $state(false);
+	let togglingReview = $state(false);
+	/** Start a review; the button that asked says why when it can't. */
+	async function startReview(chosen?: AgentId) {
+		if (!thread || startingReview) return;
+		startingReview = true;
+		try {
+			await thread.startReview(chosen ? { agent: chosen } : undefined);
+		} finally {
+			startingReview = false;
+		}
+	}
+	async function toggleReview(on: boolean) {
+		if (!thread || togglingReview) return;
+		togglingReview = true;
+		try {
+			await thread.setReview(on ? (savedReview ?? 'auto') : 'off');
+		} catch (err) {
+			toast.error('Could not update review setting', { description: (err as Error).message });
+		}
+		togglingReview = false;
+	}
+	/** The model this agent last used for work in the thread, else its default. */
+	const lastModel = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a && !r.review_of)?.model ?? defaultModel(a);
+	const lastEffort = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a && !r.review_of)?.effort ?? '';
 	// A new agent starts a session of its own, so a thread without one can carry on that way.
 	const canReply = $derived(!!thread?.hasSession || live || switching);
 
@@ -158,10 +242,12 @@
 		if (!thread || !reply.trim() || sending || !modelValid(agent, model)) return;
 		sending = true;
 		try {
-			const pick = switching || model !== thread.latest?.model ? { agent, model } : undefined;
+			const afterReview = !!thread.latest?.review_of;
+			const pick = switching || model !== replyBase?.model || afterReview ? { agent, model } : undefined;
+			const mode = replyPerm || (afterReview ? (replyBase?.permission_mode ?? undefined) : undefined);
 			const payload = await attachments.payload();
 			// It shows in the thread at once; if the server can't take it, it says so there, with a Retry.
-			thread.reply(reply.trim(), replyPerm || undefined, payload, pick, effort);
+			thread.reply(reply.trim(), mode, payload, pick, effort);
 			reply = '';
 			attachments.clear();
 		} catch (err) {
@@ -310,6 +396,8 @@
 						{#if thread?.held}
 							<!-- A command waits for someone's OK: say so, not "Running". -->
 							<StatusPill status="queued" label="Waiting for approval" extra={thread.held > 1 ? `${thread.held} commands` : ''} />
+						{:else if latest.review_of && (latest.status === 'running' || latest.status === 'queued')}
+							<StatusPill status={latest.status} label="In review" extra={latest.status === 'running' ? duration(latest.started_at, null, fleet.now) : ''} />
 						{:else}
 							<StatusPill status={latest.status} extra={latest.status === 'running' ? duration(latest.started_at, null, fleet.now) : ''} />
 						{/if}
@@ -359,6 +447,15 @@
 							<DiffStat add={thread.changes.additions} del={thread.changes.deletions} blocks={false} class="text-[11px]" />
 						</button>
 					{/if}
+					{#if reviewable}
+						<ReviewButton again={!!thread.latestReview} {reviewer} {choices} busy={startingReview} why={reviewWhy} onstart={startReview} />
+					{/if}
+					{#if !theirs && reviewSupported}
+						<label for="thread-review-toggle" class="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground hover:text-foreground" title={reviewToggleTitle}>
+							<Switch id="thread-review-toggle" checked={reviewEnabled} onchange={toggleReview} aria-label="Review when it finishes" />
+							<span>Review when it finishes</span>
+						</label>
+					{/if}
 				</div>
 			{:else}
 				<div class="h-6 w-2/3 animate-pulse rounded bg-muted"></div>
@@ -389,6 +486,7 @@
 			<ConversationContent class="mx-auto w-full max-w-3xl gap-10 px-4 py-6">
 				{#if thread}
 					{#each thread.turns as turn, i (turn.run.id)}
+						{@const reviewedWork = turn.run.review_of ? thread.runs.find((r) => r.id === turn.run.review_of) ?? thread.latestWork : null}
 						<TurnView
 							{turn}
 							first={i === 0}
@@ -400,11 +498,15 @@
 							oncancel={() => cancel(turn.run.id)}
 							onstartnow={theirs ? undefined : () => startNow(turn.run.id)}
 							onopendiff={openDiff}
-							onrestore={!live && !theirs && turn.run.isolation === 'worktree' ? () => restore(turn.run.id) : undefined}
+							onrestore={!live && !theirs && !turn.run.review_of && turn.run.isolation === 'worktree' ? () => restore(turn.run.id) : undefined}
 							onretry={!theirs && thread.canRetry(turn)
 								? () => thread!.reply(turn.run.task, turn.run.permission_mode ?? undefined, undefined, { agent: turn.run.agent, model: turn.run.model }, turn.run.effort ?? undefined)
 								: undefined}
 							ondecide={theirs ? undefined : (item, approve) => thread!.decide(item, approve).then(() => void fleet.refresh())}
+							reviewWorkAgent={reviewedWork?.agent ?? null}
+							isLatestReview={turn.run.id === latestReviewId}
+							canAct={!theirs && !live && !thread.outbox.length && !startingReview}
+							onfix={() => thread!.fix()}
 						/>
 					{/each}
 					{#each thread.outbox as m (m.key)}
@@ -429,6 +531,12 @@
 							onreview={() => openDiff(null, null)}
 							onask={askAgent}
 							onmerge={mergePr}
+							{reviewable}
+							{reviewer}
+							reviewing={startingReview}
+							reviewAgain={!!thread.latestReview}
+							{reviewWhy}
+							onreviewwith={() => startReview()}
 						/>
 					{/if}
 				{/if}
@@ -490,7 +598,7 @@
 							unavailable={(a) => (!host.length || host.some((w) => hasAgent(w, a)) ? '' : `Not on ${thread?.machine}`)}
 							onagent={(a) => { model = lastModel(a); effort = lastEffort(a); }}
 						/>
-						<ComposerOptions {agent} perm={replyPerm} onperm={(v) => (perm = v)} defaultPerm="" sameAs={latest?.permission_mode ?? null} size="sm" />
+						<ComposerOptions {agent} perm={replyPerm} onperm={(v) => (perm = v)} defaultPerm="" sameAs={replyBase?.permission_mode ?? null} size="sm" />
 						<span class="hidden min-w-0 flex-1 basis-0 truncate px-1 text-xs text-faint sm:inline" title={hint}>{hint}</span>
 						{#if thread?.context && thread.context.agent === agent}
 							<ContextMeter context={thread.context.context} agent={agent} class="ml-auto max-sm:hidden" />

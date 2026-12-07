@@ -27,6 +27,8 @@ export interface ReviewSummaryState {
 	state?: ReviewRunState | null;
 	agent?: ReviewAgent | null;
 	verdict?: ReviewVerdict | VerdictValue | null;
+	review_of?: string | null;
+	stale?: boolean;
 }
 
 export interface ParsedReviewState {
@@ -182,9 +184,18 @@ export function fixMessage(verdict: ReviewVerdict, reviewerName: string): string
 /**
  * Normalised review state for a task-list `RunSummary`.
  * Returns `null` when the summary has no review field (including older control planes)
- * or when review is off with no review activity.
+ * or when review is off with no review activity. Suppresses stale verdicts after newer work.
  */
-export function reviewState(summary: { review?: ReviewSummaryState | null } | null | undefined): ParsedReviewState | null {
+export function reviewState(
+	summary:
+		| {
+				review?: ReviewSummaryState | null;
+				thread_status?: string;
+				latest_work_id?: string | null;
+		  }
+		| null
+		| undefined
+): ParsedReviewState | null {
 	const raw = summary?.review;
 	if (!raw || typeof raw !== 'object') return null;
 
@@ -192,21 +203,30 @@ export function reviewState(summary: { review?: ReviewSummaryState | null } | nu
 		typeof raw.state === 'string' && KNOWN_STATES.has(raw.state) ? (raw.state as ReviewRunState) : null;
 	const agent: ReviewAgent | null = isAgent(raw.agent) ? raw.agent : null;
 	const setting: ReviewSettingValue | null = raw.setting ?? null;
+	const inReview = state === 'running' || state === 'queued';
+
+	const staleVerdict =
+		raw.stale === true ||
+		(typeof raw.review_of === 'string' &&
+			typeof summary?.latest_work_id === 'string' &&
+			raw.review_of !== summary.latest_work_id) ||
+		(!inReview && (summary?.thread_status === 'running' || summary?.thread_status === 'queued'));
 
 	let verdict: VerdictValue | null = null;
 	let summaryText = '';
-	if (typeof raw.verdict === 'string' && KNOWN_VERDICTS.has(raw.verdict)) {
-		verdict = raw.verdict as VerdictValue;
-	} else if (raw.verdict && typeof raw.verdict === 'object') {
-		if (typeof raw.verdict.verdict === 'string' && KNOWN_VERDICTS.has(raw.verdict.verdict)) {
-			verdict = raw.verdict.verdict as VerdictValue;
-		}
-		if (typeof raw.verdict.summary === 'string') {
-			summaryText = raw.verdict.summary;
+	if (!staleVerdict) {
+		if (typeof raw.verdict === 'string' && KNOWN_VERDICTS.has(raw.verdict)) {
+			verdict = raw.verdict as VerdictValue;
+		} else if (raw.verdict && typeof raw.verdict === 'object') {
+			if (typeof raw.verdict.verdict === 'string' && KNOWN_VERDICTS.has(raw.verdict.verdict)) {
+				verdict = raw.verdict.verdict as VerdictValue;
+			}
+			if (typeof raw.verdict.summary === 'string') {
+				summaryText = raw.verdict.summary;
+			}
 		}
 	}
 
-	const inReview = state === 'running' || state === 'queued';
 	if (!state && !verdict && !isReviewEnabled(setting)) return null;
 
 	return { state, inReview, agent, verdict, summary: summaryText, setting };

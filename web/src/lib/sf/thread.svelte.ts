@@ -224,7 +224,7 @@ export class Thread {
 	 * (one still running only adds to it). Null before any; `unknown` when it didn't say.
 	 */
 	context = $derived.by((): { agent: AgentId; context: Context | null } | null => {
-		const t = this.turns.findLast((t) => t.run.kind === 'agent' && t.result);
+		const t = this.turns.findLast((t) => t.run.kind === 'agent' && !t.run.review_of && t.result);
 		return t ? { agent: t.run.agent, context: t.result!.context } : null;
 	});
 
@@ -290,13 +290,15 @@ export class Thread {
 				}
 				const run = await api<Run>(`/v1/runs/${id}`);
 				if (this.#abort.signal.aborted) return;
-				// Swap in one go, so the bubble never blinks out or shows twice.
-				this.runs.push(run);
-				this.turns.push(newTurn(run));
+				// Swap in one go, so the bubble never blinks out or shows twice (and skip if sync() already adopted it).
+				if (!this.runs.some((x) => x.id === run.id)) {
+					this.runs.push(run);
+					this.turns.push(newTurn(run));
+					void this.#follow(this.runs.length - 1);
+				}
 				this.outbox = this.outbox.filter((x) => x.key !== key);
 				this.#bodies.delete(key);
 				this.#sent.delete(key);
-				void this.#follow(this.runs.length - 1);
 				void fleet.refresh();
 			} catch (e) {
 				const m = this.outbox.find((x) => x.key === key);

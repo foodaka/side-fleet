@@ -97,6 +97,10 @@ export interface ReviewState {
 	state?: ReviewStatus | null;
 	agent?: AgentId | null;
 	verdict?: Verdict | VerdictKind | null;
+	/** The work run this review belongs to, when reported by the control plane. */
+	review_of?: string | null;
+	/** True when newer work has run since this review. */
+	stale?: boolean;
 }
 
 /** Per-project cross-model review defaults (`GET /v1/project-settings`). */
@@ -181,6 +185,8 @@ export interface RunSummary extends Omit<Run, 'review'> {
 	latest_worker_id: string | null;
 	/** Why a queued thread can't start now: its agent is suspended, or the machines that could run it are full. */
 	blocked?: SuspendedBlock | BusyBlock | null;
+	/** The latest non-review work run in the thread, when reported by the control plane. */
+	latest_work_id?: string | null;
 	/** Cross-model review state for the list; absent when off with no reviews or on older control planes. */
 	review?: ReviewState | null;
 }

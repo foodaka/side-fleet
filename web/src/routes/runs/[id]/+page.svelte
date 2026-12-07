@@ -17,9 +17,9 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { api } from '#lib/sf/api';
-	import type { AgentId, MergeMethod, PrOptions, Run, Verdict } from '#lib/sf/types';
+	import type { AgentId, MergeMethod, PrOptions, ReviewSetting, Run, Verdict } from '#lib/sf/types';
 	import { AGENTS, agentName, defaultModel, duration, hasAgent, machineModels, modelValid, repoLabel, scheduled, startTime } from '#lib/sf/format';
-	import { fixMessage, isReviewEnabled, reviewerFor } from '#lib/sf/review';
+	import { fixMessage, isReviewEnabled, reviewerFor, toApiReview } from '#lib/sf/review';
 	import { projects } from '#lib/sf/projects.svelte';
 	import { isSignedOut } from '#lib/sf/signin.svelte';
 	import { Thread } from '#lib/sf/thread.svelte';
@@ -101,14 +101,6 @@
 		if (rid) api<{ room: Room }>(`/v1/rooms/${rid}`).then((d) => (room = d.room)).catch(() => {});
 	});
 	const live = $derived(!!thread?.live);
-	/** Stick to the bottom while live or on multi-message chats; a finished work+review thread opens at the top so the work turn stays in view. */
-	const followBottom = $derived(
-		live ||
-			!!thread?.outbox.length ||
-			!thread?.runs.length ||
-			thread.runs.length < 2 ||
-			!thread.runs.slice(1).every((r) => !!r.review_of)
-	);
 	const machineOnline = $derived(!!fleet.workers.find((w) => w.id === thread?.machine)?.online);
 	// The thread's pull request: the list's copy is re-checked by the machine, the thread's is set the moment one opens.
 	const pr = $derived(fleet.runs.find((r) => r.id === root?.id)?.pr ?? root?.pr ?? null);
@@ -150,15 +142,16 @@
 	let picker: HTMLInputElement | undefined = $state();
 	const attachments = new Attachments();
 
-	// The agent for the next message: the thread's latest one, or another to switch to.
+	// The agent and settings for the next message: the thread's latest work run (not a review), or another to switch to.
 	let agent = $state<AgentId>('claude');
 	let model = $state('');
 	let effort = $state('');
-	const threadAgent = $derived(thread?.latest?.agent ?? null);
+	const replyBase = $derived(thread?.latestWork ?? thread?.latest ?? null);
+	const threadAgent = $derived(replyBase?.agent ?? null);
 	$effect(() => {
-		const a = threadAgent;
-		if (!a) return;
-		untrack(() => { agent = a; model = thread!.latest!.model; effort = thread!.latest!.effort ?? ''; });
+		const base = replyBase;
+		if (!base) return;
+		untrack(() => { agent = base.agent; model = base.model; effort = base.effort ?? ''; });
 	});
 	const switching = $derived(!!threadAgent && agent !== threadAgent);
 	// Only Claude Code can ask you about tool calls; the others fall back to editing files.
@@ -167,13 +160,32 @@
 	/** Cross-model review controls hide when connected to a control plane without this feature. */
 	const reviewSupported = $derived(projects.reviewAvailable || (!!root && ('review' in root || 'review_of' in root)));
 	const reviewEnabled = $derived(isReviewEnabled(root?.review));
+	// Remember the last enabled setting (such as a specific reviewer) so toggling off and back on restores it.
+	let savedReview = $state<ReviewSetting | null>(null);
+	$effect(() => {
+		void id;
+		savedReview = null;
+	});
+	$effect(() => {
+		const cur = root?.review;
+		if (isReviewEnabled(cur) && cur) savedReview = toApiReview(cur);
+	});
 	const reviewWorkAgent = $derived(thread?.latestWork?.agent ?? root?.agent ?? 'claude');
 	const reviewPairing = $derived(root ? projects.reviewPairing(root.repo) : null);
 	const defaultReviewer = $derived(reviewerFor(reviewWorkAgent, 'auto', reviewPairing));
+	const toggleReviewer = $derived(
+		reviewerFor(reviewWorkAgent, reviewEnabled ? root?.review : (savedReview ?? 'auto'), reviewPairing)
+	);
 	const reviewToggleTitle = $derived(
-		defaultReviewer
-			? `When a work turn finishes, ${agentName(defaultReviewer)} reviews it before notifying you`
+		toggleReviewer
+			? `When a work turn finishes, ${agentName(toggleReviewer)} reviews it before notifying you`
 			: 'Review with another agent when a work turn finishes'
+	);
+	/** Only the latest review of the latest work run offers "Send to <work agent>". */
+	const latestReviewId = $derived(
+		thread?.latestWork
+			? (thread.runs.findLast((r) => r.review_of === thread!.latestWork!.id)?.id ?? null)
+			: null
 	);
 	const reviewerChoices = $derived(
 		AGENTS.filter((a) => a.id !== reviewWorkAgent).map((a) => {
@@ -203,7 +215,7 @@
 		if (!thread || togglingReview) return;
 		togglingReview = true;
 		try {
-			await thread.setReview(on ? 'auto' : 'off');
+			await thread.setReview(on ? (savedReview ?? 'auto') : 'off');
 		} catch (err) {
 			toast.error('Could not update review setting', { description: (err as Error).message });
 		}
@@ -212,11 +224,11 @@
 	function sendFixes(v: Verdict, reviewer: AgentId, work: Run) {
 		if (!thread || live) return;
 		const msg = fixMessage(v, agentName(reviewer));
-		thread.reply(msg, undefined, undefined, { agent: work.agent, model: work.model }, work.effort ?? undefined);
+		thread.reply(msg, work.permission_mode ?? undefined, undefined, { agent: work.agent, model: work.model }, work.effort ?? undefined);
 	}
-	/** The model this agent last used in the thread, else its default. */
-	const lastModel = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a)?.model ?? defaultModel(a);
-	const lastEffort = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a)?.effort ?? '';
+	/** The model this agent last used for work in the thread, else its default. */
+	const lastModel = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a && !r.review_of)?.model ?? defaultModel(a);
+	const lastEffort = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a && !r.review_of)?.effort ?? '';
 	// A new agent starts a session of its own, so a thread without one can carry on that way.
 	const canReply = $derived(!!thread?.hasSession || live || switching);
 
@@ -225,10 +237,12 @@
 		if (!thread || !reply.trim() || sending || !modelValid(agent, model)) return;
 		sending = true;
 		try {
-			const pick = switching || model !== thread.latest?.model ? { agent, model } : undefined;
+			const afterReview = !!thread.latest?.review_of;
+			const pick = switching || model !== replyBase?.model || afterReview ? { agent, model } : undefined;
+			const mode = replyPerm || (afterReview ? (replyBase?.permission_mode ?? undefined) : undefined);
 			const payload = await attachments.payload();
 			// It shows in the thread at once; if the server can't take it, it says so there, with a Retry.
-			thread.reply(reply.trim(), replyPerm || undefined, payload, pick, effort);
+			thread.reply(reply.trim(), mode, payload, pick, effort);
 			reply = '';
 			attachments.clear();
 		} catch (err) {
@@ -500,10 +514,11 @@
 
 	<Conversation class="min-h-0 flex-1">
 		<div class="min-h-0 flex-1 overflow-y-auto overscroll-y-contain" data-scroller>
-			<ConversationContent follow={followBottom} class="mx-auto w-full max-w-3xl gap-10 px-4 py-6">
+			<ConversationContent class="mx-auto w-full max-w-3xl gap-10 px-4 py-6">
 				{#if thread}
 					{#each thread.turns as turn, i (turn.run.id)}
 						{@const reviewedWork = turn.run.review_of ? thread.runs.find((r) => r.id === turn.run.review_of) ?? thread.latestWork : null}
+						{@const isLatestReview = !!turn.run.review_of && turn.run.id === latestReviewId}
 						<TurnView
 							{turn}
 							first={i === 0}
@@ -521,7 +536,7 @@
 								: undefined}
 							ondecide={theirs ? undefined : (item, approve) => thread!.decide(item, approve).then(() => void fleet.refresh())}
 							reviewWorkAgent={reviewedWork?.agent ?? null}
-							onsendfixes={!theirs && !live && !thread.outbox.length && turn.run.review_of && reviewedWork ? (v) => sendFixes(v, turn.run.agent, reviewedWork) : undefined}
+							onsendfixes={!theirs && !live && !thread.outbox.length && isLatestReview && reviewedWork ? (v) => sendFixes(v, turn.run.agent, reviewedWork) : undefined}
 						/>
 					{/each}
 					{#each thread.outbox as m (m.key)}
@@ -607,7 +622,7 @@
 							unavailable={(a) => (!host.length || host.some((w) => hasAgent(w, a)) ? '' : `Not on ${thread?.machine}`)}
 							onagent={(a) => { model = lastModel(a); effort = lastEffort(a); }}
 						/>
-						<ComposerOptions {agent} perm={replyPerm} onperm={(v) => (perm = v)} defaultPerm="" sameAs={latest?.permission_mode ?? null} size="sm" />
+						<ComposerOptions {agent} perm={replyPerm} onperm={(v) => (perm = v)} defaultPerm="" sameAs={replyBase?.permission_mode ?? null} size="sm" />
 						<span class="hidden min-w-0 flex-1 basis-0 truncate px-1 text-xs text-faint sm:inline" title={hint}>{hint}</span>
 						{#if thread?.context && thread.context.agent === agent}
 							<ContextMeter context={thread.context.context} agent={agent} class="ml-auto max-sm:hidden" />

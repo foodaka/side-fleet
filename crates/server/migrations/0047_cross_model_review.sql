@@ -3,6 +3,7 @@ ALTER TABLE runs ADD COLUMN review_of uuid REFERENCES runs(id) ON DELETE CASCADE
 ALTER TABLE runs ADD COLUMN review jsonb;   -- on root runs: null = off, {"agent": null|"codex", "model": "", "effort": null}
 ALTER TABLE runs ADD COLUMN verdict jsonb;  -- on review runs, once finished
 CREATE INDEX runs_review_of ON runs (review_of) WHERE review_of IS NOT NULL;
+CREATE INDEX run_events_review_skipped ON run_events (run_id) WHERE kind = 'review_skipped';
 
 CREATE TABLE project_settings (
     org_id     uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,

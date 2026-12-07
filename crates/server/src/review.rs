@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sidefleet_core::{Agent, Capabilities, Run, RunEvent, RunStatus, AGENTS, ASK_MODE};
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::db::{self, FollowUpOutcome};
@@ -26,6 +26,9 @@ const UNKNOWN_SUMMARY_CHARS: usize = 300;
 const MAX_CHECKS: usize = 50;
 const MAX_CHECK_NAME_CHARS: usize = 200;
 const MAX_CHECK_NOTE_CHARS: usize = 500;
+const MAX_ROOT_TASK_CHARS: usize = 4000;
+const MAX_FOLLOWUP_TASK_CHARS: usize = 1500;
+const MAX_FOLLOWUP_MESSAGES: usize = 5;
 
 /// Parsed cross-model review setting for a thread or project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,13 +150,29 @@ pub fn default_pairing(work_agent: Agent) -> Agent {
     }
 }
 
-/// Agents a machine can run right now: installed (or legacy Claude-only) and not signed out.
+/// Whether `agent` is known to be signed out in `caps` (via `signed_out` or a
+/// failed start-up sign-in check).
+pub fn is_agent_signed_out(caps: &Capabilities, agent: Agent) -> bool {
+    if caps.is_signed_out(agent) {
+        return true;
+    }
+    match agent {
+        Agent::Claude => caps.agents.claude.as_ref().is_some_and(|c| !c.signed_in && c.sign_in_error.is_some()),
+        Agent::Codex => caps.agents.codex.as_ref().is_some_and(|c| c.signed_in == Some(false)),
+        Agent::Antigravity => caps.agents.antigravity.as_ref().is_some_and(|c| c.signed_in == Some(false)),
+        Agent::Opencode => false,
+    }
+}
+
+/// Agents a machine can run from its capabilities alone: installed (or legacy
+/// Claude-only) and not signed out. Call [`runnable_reviewers`] when checking
+/// against the database so usage-limited and suspended agents are excluded too.
 pub fn available_agents(caps: &Capabilities) -> Vec<Agent> {
     let mut runnable = caps.agents.runnable();
     if runnable.is_empty() {
         runnable.push(Agent::Claude);
     }
-    runnable.into_iter().filter(|a| !caps.is_signed_out(*a)).collect()
+    runnable.into_iter().filter(|a| !is_agent_signed_out(caps, *a)).collect()
 }
 
 /// Reviewer chosen for a work run, after pairing and fallback.
@@ -164,7 +183,7 @@ pub struct PickedReviewer {
     pub effort: Option<String>,
     /// The reviewer originally desired before fallback.
     pub wanted: Agent,
-    /// True when `wanted` was missing or signed out on the machine.
+    /// True when `wanted` was missing, signed out, limited, or suspended on the machine.
     pub fell_back: bool,
 }
 
@@ -185,7 +204,7 @@ pub fn paired_reviewer(work_agent: Agent, pairing: Option<&BTreeMap<String, Stri
 }
 
 /// Pick the reviewer for a work run from the setting, project pairing, and the
-/// agents installed and signed in on the thread's machine.
+/// agents available to run on the thread's machine.
 pub fn pick_reviewer(
     work_agent: Agent,
     setting: &ReviewSetting,
@@ -227,8 +246,8 @@ pub fn pick_reviewer(
     PickOutcome::NoOtherAgent { wanted }
 }
 
-/// Effective permission mode for a review run: inherits the thread's latest mode,
-/// except `ask` becomes `plan` when the reviewer doesn't support `ask`.
+/// Effective permission mode for a review run: inherits the thread's latest work
+/// mode, except `ask` becomes `plan` when the reviewer doesn't support `ask`.
 pub fn effective_permission_mode(latest_mode: Option<&str>, reviewer: Agent) -> Option<&str> {
     if latest_mode == Some(ASK_MODE) && reviewer != Agent::Claude {
         Some("plan")
@@ -237,12 +256,42 @@ pub fn effective_permission_mode(latest_mode: Option<&str>, reviewer: Agent) -> 
     }
 }
 
+/// Extract the thread's root task and newest later work messages (clipped) so the
+/// reviewer always sees the task's success criteria even when the transcript is cut.
+pub fn work_messages(thread: &[Run]) -> Vec<String> {
+    let work: Vec<&str> = thread
+        .iter()
+        .filter(|r| r.kind == "agent" && r.review_of.is_none())
+        .map(|r| r.task.trim())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let Some((first, rest)) = work.split_first() else {
+        return Vec::new();
+    };
+    let mut out = vec![clip_ellipsis(first, MAX_ROOT_TASK_CHARS)];
+    let skip = rest.len().saturating_sub(MAX_FOLLOWUP_MESSAGES);
+    for msg in &rest[skip..] {
+        out.push(clip_ellipsis(msg, MAX_FOLLOWUP_TASK_CHARS));
+    }
+    out
+}
+
+fn clip_ellipsis(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let kept: String = s.chars().take(max).collect();
+    format!("{kept}...")
+}
+
 /// Inputs for building the reviewer's prompt.
 #[derive(Debug, Clone)]
 pub struct ReviewContext {
     pub work_agent: Agent,
     /// Optional base branch or commit the thread started from.
     pub base_ref: Option<String>,
+    /// The user's original task and later work messages (clipped).
+    pub work_messages: Vec<String>,
 }
 
 /// Build the instructions sent to the reviewing agent.
@@ -252,16 +301,32 @@ pub fn prompt(ctx: &ReviewContext) -> String {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|b| format!("`git diff {b}`"))
+        .map(|b| format!("`git diff {b}...HEAD` (or `git merge-base HEAD origin/HEAD` if `{b}` is not available locally)"))
         .unwrap_or_else(|| "`git diff <base>` (the base commit the thread started from; if unsure, use `git merge-base HEAD origin/HEAD`)".into());
 
+    let task_block = if ctx.work_messages.is_empty() {
+        String::new()
+    } else {
+        let mut s = String::from("\n\nUser's task:\n");
+        s.push_str(&ctx.work_messages[0]);
+        if ctx.work_messages.len() > 1 {
+            s.push_str("\n\nLater user messages:\n");
+            for msg in &ctx.work_messages[1..] {
+                s.push_str("- ");
+                s.push_str(msg);
+                s.push('\n');
+            }
+        }
+        s
+    };
+
     format!(
-        "You are reviewing work {} just did in this worktree. Do not edit or change any files, do not commit, and do not push. Only read files and run checks.\n\
+        "You are reviewing work {} just did in this worktree. Do not edit or change any files, do not commit, and do not push. Only read files and run checks.{task_block}\n\
          \n\
-         1. Read the task's success criteria from the thread above (the first message and any later messages from the user). Quote the criteria you checked.\n\
+         1. Check the task's success criteria from the user's task above and any later messages in the thread. Quote the criteria you checked.\n\
          2. Inspect the changes with `git status` and {base}, including any untracked files.\n\
          3. Read `AGENTS.md`, `CLAUDE.md`, and `brain/taste.md` when they exist and check the change against them.\n\
-         4. Run the repo's checks: the ones listed in `AGENTS.md` or `CLAUDE.md` (such as a `## Checks` section), else the obvious checks for the stack (`cargo test`, `pnpm test`, and so on). Say which checks you ran and what they printed. If you couldn't run them, say so.\n\
+         4. Run the repo's checks: the ones listed in `AGENTS.md` or `CLAUDE.md` (such as a `## Checks` section), else the obvious checks for the stack (`cargo test`, `pnpm test`, and so on). Say which checks you ran and what they printed. If you cannot run commands in this mode or environment, list each check you could not run in `checks` with `\"ok\": false` and a short `note` explaining why, and judge the change from the diff and files.\n\
          5. End with exactly one fenced `json` block in this format:\n\
          \n\
          ```json\n\
@@ -312,7 +377,8 @@ fn unknown_verdict(text: &str) -> Verdict {
     }
 }
 
-/// Extract the content of the last fenced `json` block in `text`.
+/// Extract the content of the last fenced `json` block in `text`, including an
+/// unclosed final block so a truncated block never lets an earlier block win.
 fn last_json_fence(text: &str) -> Option<String> {
     let mut last: Option<String> = None;
     let mut in_block = false;
@@ -334,6 +400,9 @@ fn last_json_fence(text: &str) -> Option<String> {
             }
             buf.push_str(line);
         }
+    }
+    if in_block {
+        last = Some(buf);
     }
     last
 }
@@ -422,15 +491,27 @@ pub(crate) async fn worker_info(pool: &PgPool, org: Uuid, worker_id: &str) -> sq
     }))
 }
 
-/// Append a single event to an existing run inside a locked transaction.
-async fn record_event(pool: &PgPool, org: Uuid, run_id: Uuid, kind: &str, payload: &Value) -> sqlx::Result<Option<RunEvent>> {
-    let mut tx = pool.begin().await?;
-    if db::lock_run(&mut tx, Some(org), run_id).await?.is_none() {
-        return Ok(None);
-    }
-    let ev = db::append_event_locked(&mut tx, run_id, kind, payload).await?;
-    tx.commit().await?;
-    Ok(Some(ev))
+/// Agents on `worker_id` that can actually take a review right now: installed,
+/// not signed out, not at a usage limit, and not suspended.
+pub(crate) async fn runnable_reviewers(
+    pool: &PgPool,
+    org: Uuid,
+    worker_id: &str,
+    caps: &Capabilities,
+) -> sqlx::Result<(Vec<Agent>, Vec<String>, Vec<String>)> {
+    let limited: Vec<String> = sqlx::query_scalar(
+        "SELECT agent FROM worker_limits WHERE org_id = $1 AND worker_id = $2 AND until > now()",
+    )
+    .bind(org)
+    .bind(worker_id)
+    .fetch_all(pool)
+    .await?;
+    let suspended = crate::control::agents::suspended_kinds(pool, org, worker_id).await?;
+    let runnable = available_agents(caps)
+        .into_iter()
+        .filter(|a| !limited.iter().any(|l| l == a.as_str()) && !suspended.iter().any(|s| s == a.as_str()))
+        .collect();
+    Ok((runnable, limited, suspended))
 }
 
 /// Parameters for queueing a review run, shared by the automatic path and `POST /v1/runs/:id/review`.
@@ -441,6 +522,7 @@ pub struct StartReview {
     pub created_by: Option<Uuid>,
     pub machine_name: String,
     pub base_ref: Option<String>,
+    pub work_messages: Vec<String>,
 }
 
 /// Result of queueing a review run.
@@ -451,16 +533,21 @@ pub enum StartOutcome {
     Rejected(FollowUpOutcome),
 }
 
-/// Queue a review run as a follow-up in `work_run`'s thread with `review_of` set.
-pub async fn start_review(pool: &PgPool, org: Uuid, req: StartReview) -> sqlx::Result<StartOutcome> {
+/// Queue a review run as a follow-up inside `tx` (caller holds the root run row lock).
+pub(crate) async fn start_review_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    req: StartReview,
+) -> sqlx::Result<StartOutcome> {
     let task = prompt(&ReviewContext {
         work_agent: req.work_run.agent,
         base_ref: req.base_ref,
+        work_messages: req.work_messages,
     });
     let effort_arg = req.reviewer.effort.as_deref().unwrap_or("");
     let mode = effective_permission_mode(req.permission_mode.as_deref(), req.reviewer.agent);
-    match db::create_follow_up(
-        pool,
+    match db::create_follow_up_tx(
+        tx,
         org,
         req.work_run.id,
         &task,
@@ -485,9 +572,7 @@ pub async fn start_review(pool: &PgPool, org: Uuid, req: StartReview) -> sqlx::R
                     "fell_back": true,
                     "machine": req.machine_name,
                 });
-                if let Some(ev) = record_event(pool, org, run.id, "review_started", &payload).await? {
-                    evs.push(ev);
-                }
+                evs.push(db::append_event_locked(tx, run.id, "review_started", &payload).await?);
             }
             Ok(StartOutcome::Started(run, evs))
         }
@@ -522,28 +607,37 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
         return Ok(AfterFinish { queued_review: false, skip_event: None });
     }
     let root_id = run.parent_id.unwrap_or(run.id);
-    let thread = db::thread_runs(&state.pool, org, root_id).await?;
-    let Some(root) = thread.first() else {
+
+    // Serialize review checks and queueing per thread by locking the root row.
+    let mut tx = state.pool.begin().await?;
+    let Some(root) = db::lock_run(&mut tx, Some(org), root_id).await? else {
         return Ok(AfterFinish { queued_review: false, skip_event: None });
     };
+    if root.archived_at.is_some() {
+        return Ok(AfterFinish { queued_review: false, skip_event: None });
+    }
     let setting = ReviewSetting::from_stored(root.review.as_ref());
     if matches!(setting, ReviewSetting::Off) {
         return Ok(AfterFinish { queued_review: false, skip_event: None });
     }
+
+    let thread = db::thread_runs_tx(&mut tx, org, root_id).await?;
     // Someone already queued or started a newer run in the thread: don't get in the way.
     if thread.iter().any(|r| r.id != run.id && !r.status.is_terminal()) {
         return Ok(AfterFinish { queued_review: false, skip_event: None });
     }
 
     let (_, pairing) = project_setting(&state.pool, org, &root.repo).await?;
-    let worker_id = run
+    let Some(worker_id) = run
         .worker_id
         .as_deref()
-        .or_else(|| thread.iter().rev().find_map(|r| r.worker_id.as_deref()));
-    let (machine_name, caps) = match worker_id {
-        Some(w) => worker_info(&state.pool, org, w).await?.unwrap_or_else(|| (w.to_string(), Capabilities::default())),
-        None => return Ok(AfterFinish { queued_review: false, skip_event: None }),
+        .or_else(|| thread.iter().rev().find_map(|r| r.worker_id.as_deref()))
+    else {
+        return Ok(AfterFinish { queued_review: false, skip_event: None });
     };
+    let (machine_name, caps) = worker_info(&state.pool, org, worker_id)
+        .await?
+        .unwrap_or_else(|| (worker_id.to_string(), Capabilities::default()));
 
     let review_count = thread.iter().filter(|r| r.review_of.is_some()).count();
     if review_count >= MAX_AUTO_REVIEWS {
@@ -557,12 +651,16 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
             "machine": machine_name,
             "message": format!("Reviewed {MAX_AUTO_REVIEWS} times already"),
         });
-        let skip_event = record_event(&state.pool, org, run.id, "review_skipped", &payload).await?;
+        if run.id != root_id {
+            let _ = db::lock_run(&mut tx, Some(org), run.id).await?;
+        }
+        let skip_event = db::append_event_locked(&mut tx, run.id, "review_skipped", &payload).await?;
+        tx.commit().await?;
         tracing::info!(run_id = %run.id, reviews = review_count, "automatic review skipped: cap reached");
-        return Ok(AfterFinish { queued_review: false, skip_event });
+        return Ok(AfterFinish { queued_review: false, skip_event: Some(skip_event) });
     }
 
-    let available = available_agents(&caps);
+    let (available, _, _) = runnable_reviewers(&state.pool, org, worker_id, &caps).await?;
     let picked = match pick_reviewer(run.agent, &setting, pairing.as_ref(), &available) {
         PickOutcome::Picked(p) => p,
         PickOutcome::NoOtherAgent { wanted } => {
@@ -572,32 +670,46 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
                 "machine": machine_name,
                 "message": format!("{machine_name} has no other agent to review with"),
             });
-            let skip_event = record_event(&state.pool, org, run.id, "review_skipped", &payload).await?;
+            if run.id != root_id {
+                let _ = db::lock_run(&mut tx, Some(org), run.id).await?;
+            }
+            let skip_event = db::append_event_locked(&mut tx, run.id, "review_skipped", &payload).await?;
+            tx.commit().await?;
             tracing::info!(run_id = %run.id, machine = %machine_name, "automatic review skipped: no other agent");
-            return Ok(AfterFinish { queued_review: false, skip_event });
+            return Ok(AfterFinish { queued_review: false, skip_event: Some(skip_event) });
         }
     };
 
-    let latest_mode = thread.last().and_then(|r| r.permission_mode.clone());
+    let latest_work_mode = thread
+        .iter()
+        .rev()
+        .find(|r| r.kind == "agent" && r.review_of.is_none())
+        .and_then(|r| r.permission_mode.clone());
     let base_ref = match root.room_id {
-        Some(room_id) => crate::rooms::get(&state.pool, org, room_id).await?.map(|r| r.branch),
+        Some(room_id) => crate::rooms::get(&state.pool, org, room_id)
+            .await?
+            .filter(|r| r.integrated_at.is_some())
+            .map(|r| r.branch),
         None => None,
     };
-    match start_review(
-        &state.pool,
+    let messages = work_messages(&thread);
+    match start_review_tx(
+        &mut tx,
         org,
         StartReview {
             work_run: run.clone(),
             reviewer: picked.clone(),
-            permission_mode: latest_mode,
+            permission_mode: latest_work_mode,
             created_by: run.created_by,
-            machine_name,
+            machine_name: machine_name.clone(),
             base_ref,
+            work_messages: messages,
         },
     )
     .await?
     {
         StartOutcome::Started(review_run, evs) => {
+            tx.commit().await?;
             for ev in evs {
                 state.events.publish(ev);
             }
@@ -610,9 +722,26 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
             );
             Ok(AfterFinish { queued_review: true, skip_event: None })
         }
-        StartOutcome::Rejected(_) => {
+        StartOutcome::Rejected(why) => {
+            let message = match why {
+                FollowUpOutcome::BadModel(e) => format!("couldn't start review: {e}"),
+                FollowUpOutcome::AgentMissing(w) => format!("{w} doesn't have {}", picked.agent.as_str()),
+                FollowUpOutcome::QueueFull => "too many messages are already waiting in this thread".into(),
+                _ => "couldn't start review".into(),
+            };
+            let payload = json!({
+                "reason": "failed_to_start",
+                "wanted": picked.wanted.as_str(),
+                "machine": machine_name,
+                "message": message,
+            });
+            if run.id != root_id {
+                let _ = db::lock_run(&mut tx, Some(org), run.id).await?;
+            }
+            let skip_event = db::append_event_locked(&mut tx, run.id, "review_skipped", &payload).await?;
+            tx.commit().await?;
             tracing::warn!(run_id = %run.id, agent = %picked.agent, "automatic review could not be queued");
-            Ok(AfterFinish { queued_review: false, skip_event: None })
+            Ok(AfterFinish { queued_review: false, skip_event: Some(skip_event) })
         }
     }
 }
@@ -749,7 +878,7 @@ mod tests {
         let p = pick_reviewer(Agent::Claude, &ReviewSetting::Auto, None, &[Agent::Claude]);
         assert_eq!(p, PickOutcome::NoOtherAgent { wanted: Agent::Codex });
 
-        // Signed-out agent is excluded by available_agents.
+        // Signed-out agent is excluded by available_agents (via signed_out list or signed_in: Some(false)).
         let mut caps = Capabilities::default();
         caps.agents.claude = Some(Default::default());
         caps.agents.codex = Some(Default::default());
@@ -761,6 +890,12 @@ mod tests {
         let avail = available_agents(&caps);
         assert_eq!(avail, vec![Agent::Claude]);
         assert_eq!(pick_reviewer(Agent::Claude, &ReviewSetting::Auto, None, &avail), PickOutcome::NoOtherAgent { wanted: Agent::Codex });
+
+        let mut caps2 = Capabilities::default();
+        caps2.agents.claude = Some(Default::default());
+        caps2.agents.codex = Some(sidefleet_core::CodexAgent { signed_in: Some(false), ..Default::default() });
+        caps2.agents.antigravity = Some(sidefleet_core::AntigravityAgent { signed_in: Some(false), ..Default::default() });
+        assert_eq!(available_agents(&caps2), vec![Agent::Claude]);
     }
 
     #[test]
@@ -797,22 +932,27 @@ mod tests {
     }
 
     #[test]
-    fn prompt_includes_all_required_instructions() {
+    fn prompt_includes_all_required_instructions_and_task() {
         let text = prompt(&ReviewContext {
             work_agent: Agent::Claude,
-            base_ref: None,
+            base_ref: Some("sidefleet/room-12345678".into()),
+            work_messages: vec!["Add OAuth login".into(), "Also support PKCE".into()],
         });
         assert!(text.contains("Claude Code"));
-        assert!(text.contains("Do not edit") || text.contains("not edit"));
+        assert!(text.contains("Do not edit"));
         assert!(text.contains("not commit"));
         assert!(text.contains("not push"));
+        assert!(text.contains("Add OAuth login"));
+        assert!(text.contains("Also support PKCE"));
         assert!(text.contains("success criteria"));
         assert!(text.contains("AGENTS.md"));
         assert!(text.contains("CLAUDE.md"));
         assert!(text.contains("brain/taste.md"));
         assert!(text.contains("git status"));
-        assert!(text.contains("git diff"));
+        assert!(text.contains("git diff sidefleet/room-12345678...HEAD"));
+        assert!(text.contains("git merge-base HEAD origin/HEAD"));
         assert!(text.contains("cargo test"));
+        assert!(text.contains("cannot run commands"));
         assert!(text.contains("```json"));
         assert!(text.contains("\"verdict\""));
         assert!(text.contains("\"summary\""));
@@ -822,7 +962,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_verdict_handles_valid_multiple_and_invalid_blocks() {
+    fn parse_verdict_handles_valid_multiple_unclosed_and_invalid_blocks() {
         // Last fenced json block wins.
         let text = "Earlier example:\n```json\n{\"verdict\": \"ship\", \"summary\": \"old\", \"reasons\": []}\n```\n\n\
             Final answer:\n```json\n{\n  \"verdict\": \"fix\",\n  \"summary\": \"Two small bugs\",\n  \"reasons\": [\"Fix null check\", \"Add test\"],\n  \"checks\": [{\"name\": \"cargo test\", \"ok\": false, \"note\": \"1 failed\"}]\n}\n```";
@@ -831,6 +971,12 @@ mod tests {
         assert_eq!(v.summary, "Two small bugs");
         assert_eq!(v.reasons, vec!["Fix null check", "Add test"]);
         assert_eq!(v.checks, vec![VerdictCheck { name: "cargo test".into(), ok: false, note: "1 failed".into() }]);
+
+        // An unclosed final block overrides an earlier block (valid or truncated).
+        let unclosed_truncated = "```json\n{\"verdict\": \"ship\", \"summary\": \"example\", \"reasons\": []}\n```\n\n```json\n{\"verdict\": \"fix\", \"summary\": \"cut off";
+        assert_eq!(parse_verdict(unclosed_truncated).verdict, "unknown");
+        let unclosed_valid = "```json\n{\"verdict\": \"ship\", \"summary\": \"old\", \"reasons\": []}\n```\n\n```json\n{\"verdict\": \"fix\", \"summary\": \"real\", \"reasons\": [\"one\"]}";
+        assert_eq!(parse_verdict(unclosed_valid).verdict, "fix");
 
         // Each valid verdict works, checks optional.
         for kind in ["ship", "fix", "start_over"] {

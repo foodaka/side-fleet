@@ -571,10 +571,18 @@ async fn follow_up(
         },
         None => None,
     };
-    // Without a mode the reply keeps the thread's latest one.
+    // Without a mode the reply keeps the thread's latest work run's mode (not a review's).
     let inherited = match mode {
         Some(_) => None,
-        None => db::thread_runs(&state.pool, caller.org_id(), run.parent_id.unwrap_or(run.id)).await?.pop().and_then(|r| r.permission_mode),
+        None => {
+            let thread = db::thread_runs(&state.pool, caller.org_id(), run.parent_id.unwrap_or(run.id)).await?;
+            thread
+                .iter()
+                .rev()
+                .find(|r| r.kind == "agent" && r.review_of.is_none())
+                .or_else(|| thread.last())
+                .and_then(|r| r.permission_mode.clone())
+        }
     };
     check_full_access(&caller, mode.or(inherited.as_deref()))?;
     check_run_limit(&state, &caller).await?;
@@ -779,12 +787,13 @@ async fn fork_run(
     check_ask_agent(mode, agent)?;
     let context_budget = crate::fork::budget(task);
     let worker = own_machine(&state, &caller, req.worker_id.as_deref()).await?;
-    let new = db::NewFork { task, agent, model, effort, permission_mode: mode, worker_id: worker, context_budget, created_by: caller.user_id() };
     let Some(target) = db::get_run(&state.pool, caller.org_id(), id).await? else {
         return Err(not_found());
     };
     // Without a mode the fork keeps the message's.
     check_full_access(&caller, mode.or(target.permission_mode.as_deref()))?;
+    let review = crate::review::project_setting(&state.pool, caller.org_id(), &target.repo).await?.0;
+    let new = db::NewFork { task, agent, model, effort, permission_mode: mode, worker_id: worker, context_budget, created_by: caller.user_id(), review };
     check_run_limit(&state, &caller).await?;
     match db::create_fork(&state.pool, caller.org_id(), id, new).await? {
         ForkOutcome::Created(run, ev, handoff) => {
@@ -924,8 +933,12 @@ async fn stop_run(
         own_thread(&state, &caller, id).await?;
     }
     let (run, ev) = db::request_stop(&state.pool, caller.org_id(), id).await?.ok_or_else(not_found)?;
+    let had_ev = ev.is_some();
     if let Some(ev) = ev {
         state.events.publish(ev);
+    }
+    if had_ev && run.review_of.is_some() && run.status == RunStatus::Stopped {
+        crate::chat_updates::run_finished(&state, caller.org_id(), &run);
     }
     tracing::info!(run_id = %id, status = run.status.as_str(), "stop requested");
     Ok(Json(run))
@@ -1217,8 +1230,18 @@ async fn set_run_review(
     Path(id): Path<Uuid>,
     Json(req): Json<SetReviewRequest>,
 ) -> Result<Json<Run>, ApiError> {
-    own_thread(&state, &caller, id).await?;
+    let root = own_thread(&state, &caller, id).await?;
     let setting = crate::review::parse_setting(&req.review).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+    if !matches!(setting, crate::review::ReviewSetting::Off) {
+        let thread = db::thread_runs(&state.pool, caller.org_id(), root.id).await?;
+        let work_mode = thread
+            .iter()
+            .rev()
+            .find(|r| r.kind == "agent" && r.review_of.is_none())
+            .or_else(|| thread.last())
+            .and_then(|r| r.permission_mode.as_deref());
+        check_full_access(&caller, work_mode)?;
+    }
     let root = db::set_review(&state.pool, caller.org_id(), id, setting.to_stored()).await?.ok_or_else(not_found)?;
     tracing::info!(run_id = %root.id, review = ?root.review, "thread review setting set");
     Ok(Json(root))
@@ -1239,7 +1262,13 @@ async fn start_run_review(
     };
     let root = own_thread(&state, &caller, id).await?;
     let org = caller.org_id();
-    let thread = db::thread_runs(&state.pool, org, root.id).await?;
+
+    // Lock the thread's root row so a double-tap or concurrent auto-review cannot queue two reviews.
+    let mut tx = state.pool.begin().await?;
+    let Some(root) = db::lock_run(&mut tx, Some(org), root.id).await? else {
+        return Err(not_found());
+    };
+    let thread = db::thread_runs_tx(&mut tx, org, root.id).await?;
     let Some(latest) = thread.last() else {
         return Err(not_found());
     };
@@ -1265,7 +1294,7 @@ async fn start_run_review(
     let (machine_name, caps) = crate::review::worker_info(&state.pool, org, worker_id)
         .await?
         .unwrap_or_else(|| (worker_id.to_string(), sidefleet_core::Capabilities::default()));
-    let available = crate::review::available_agents(&caps);
+    let (available, limited, suspended) = crate::review::runnable_reviewers(&state.pool, org, worker_id, &caps).await?;
 
     let picked = match req.agent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw_agent) => {
@@ -1285,10 +1314,22 @@ async fn start_run_review(
             };
             let effort = check_effort(agent, req.effort.as_deref())?.map(str::to_string);
             if !available.contains(&agent) {
-                if caps.is_signed_out(agent) {
+                if crate::review::is_agent_signed_out(&caps, agent) {
                     return Err(ApiError(
                         StatusCode::BAD_REQUEST,
                         format!("{} is signed out on {worker_id}; sign it in or pick another agent", agent.display_name()),
+                    ));
+                }
+                if limited.iter().any(|l| l == agent.as_str()) {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        format!("{} is at its usage limit on {worker_id}; try again later or pick another agent", agent.display_name()),
+                    ));
+                }
+                if suspended.iter().any(|s| s == agent.as_str()) {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        format!("{} is suspended on {worker_id}; reactivate it or pick another agent", agent.display_name()),
                     ));
                 }
                 return Err(ApiError(
@@ -1323,30 +1364,36 @@ async fn start_run_review(
         }
     };
 
-    let effective_mode = crate::review::effective_permission_mode(latest.permission_mode.as_deref(), picked.agent);
+    let effective_mode = crate::review::effective_permission_mode(work_run.permission_mode.as_deref(), picked.agent);
     check_full_access(&caller, effective_mode)?;
     check_run_limit(&state, &caller).await?;
 
     let base_ref = match root.room_id {
-        Some(room_id) => crate::rooms::get(&state.pool, org, room_id).await?.map(|r| r.branch),
+        Some(room_id) => crate::rooms::get(&state.pool, org, room_id)
+            .await?
+            .filter(|r| r.integrated_at.is_some())
+            .map(|r| r.branch),
         None => None,
     };
+    let work_messages = crate::review::work_messages(&thread);
     let reviewer_agent = picked.agent;
-    match crate::review::start_review(
-        &state.pool,
+    match crate::review::start_review_tx(
+        &mut tx,
         org,
         crate::review::StartReview {
             work_run: work_run.clone(),
             reviewer: picked,
-            permission_mode: latest.permission_mode.clone(),
+            permission_mode: work_run.permission_mode.clone(),
             created_by: caller.user_id(),
             machine_name,
             base_ref,
+            work_messages,
         },
     )
     .await?
     {
         crate::review::StartOutcome::Started(run, evs) => {
+            tx.commit().await?;
             tag_run(&state, &caller, run.id).await?;
             for ev in evs {
                 state.events.publish(ev);
@@ -1584,20 +1631,27 @@ async fn run_events_sse(
                     let t = is_terminal_event(&ev);
                     yield Ok(to_sse(&ev));
                     if t {
+                        // Drain any post-status events already committed (such as `review_skipped`).
+                        if let Ok(trailing) = db::events_since(&pool, id, next_seq).await {
+                            for m in trailing {
+                                yield Ok(to_sse(&m));
+                            }
+                        }
                         yield Ok(Event::default().event("end").data("run finished"));
                         return;
                     }
                 }
                 Err(RecvError::Lagged(_)) => {
                     if let Ok(missing) = db::events_since(&pool, id, next_seq).await {
+                        let mut saw_terminal = false;
                         for m in missing {
                             next_seq = m.seq + 1;
-                            let t = is_terminal_event(&m);
+                            saw_terminal |= is_terminal_event(&m);
                             yield Ok(to_sse(&m));
-                            if t {
-                                yield Ok(Event::default().event("end").data("run finished"));
-                                return;
-                            }
+                        }
+                        if saw_terminal {
+                            yield Ok(Event::default().event("end").data("run finished"));
+                            return;
                         }
                     }
                 }

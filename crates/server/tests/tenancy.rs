@@ -1155,3 +1155,36 @@ async fn project_icons_are_kept_per_org_and_reset_to_the_default() {
     assert_eq!(list.as_array().unwrap().len(), 1);
     env.teardown().await;
 }
+
+#[tokio::test]
+async fn briefs_are_isolated_per_org() {
+    let env = TestEnv::start_hosted().await;
+    let alice = Browser::login(&env, "alice").await;
+    let bob = Browser::login(&env, "bob").await;
+
+    let body = json!({
+        "task": "Work on brief",
+        "model": "sonnet",
+        "repo": "github.com/acme/app",
+        "brief": {"path": "briefs/2026-12-07-fix.md", "title": "Fix", "sha256": "a".repeat(64)},
+    });
+
+    let (s, a_run) = alice.json(Method::POST, "/v1/runs", Some(body.clone())).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{a_run}");
+    let a_id = a_run["id"].as_str().unwrap().to_string();
+
+    // Bob's org sees none of Alice's briefs and is not blocked from queuing the same path.
+    assert_eq!(bob.json(Method::GET, "/v1/briefs", None).await, (StatusCode::OK, json!([])));
+    let (s, b_run) = bob.json(Method::POST, "/v1/runs", Some(body)).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{b_run}");
+    let b_id = b_run["id"].as_str().unwrap().to_string();
+
+    let (_, a_briefs) = alice.json(Method::GET, "/v1/briefs", None).await;
+    let (_, b_briefs) = bob.json(Method::GET, "/v1/briefs", None).await;
+    assert_eq!(a_briefs.as_array().unwrap().len(), 1);
+    assert_eq!(a_briefs[0]["run_id"], a_id);
+    assert_eq!(b_briefs.as_array().unwrap().len(), 1);
+    assert_eq!(b_briefs[0]["run_id"], b_id);
+
+    env.teardown().await;
+}

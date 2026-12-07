@@ -1497,6 +1497,35 @@ mod tests {
     }
 
     #[test]
+    fn validate_for_queue_catches_server_limits_and_bad_front_matter() {
+        let ok_brief = LocalBrief {
+            path: "briefs/2026-12-07-ok.md".into(),
+            file_name: "2026-12-07-ok.md".into(),
+            title: "OK".into(),
+            filled_in: true,
+            front_matter: FrontMatter::default(),
+            contents: String::new(),
+            sha256: String::new(),
+        };
+        assert!(validate_for_queue(&ok_brief, "task", "claude", "sonnet", Some("high"), Some("acceptEdits")).is_ok());
+
+        // Overlong title (> 300 chars).
+        let mut long_title = ok_brief.clone();
+        long_title.title = "x".repeat(301);
+        assert!(validate_for_queue(&long_title, "task", "claude", "sonnet", None, None).is_err());
+
+        // Oversized task (> MAX_TASK_BYTES).
+        let huge = "a".repeat(sidefleet_server::routes::MAX_TASK_BYTES + 1);
+        assert!(validate_for_queue(&ok_brief, &huge, "claude", "sonnet", None, None).is_err());
+
+        // Invalid model / effort / agent / ask-with-codex.
+        assert!(validate_for_queue(&ok_brief, "task", "bogus", "sonnet", None, None).is_err());
+        assert!(validate_for_queue(&ok_brief, "task", "claude", "gpt-9", None, None).is_err());
+        assert!(validate_for_queue(&ok_brief, "task", "codex", "", Some("max"), None).is_err());
+        assert!(validate_for_queue(&ok_brief, "task", "codex", "", None, Some("ask")).is_err());
+    }
+
+    #[test]
     fn done_moves_file_resolves_from_base_dir_and_refuses_to_overwrite() {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();

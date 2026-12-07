@@ -387,6 +387,10 @@ fn lan_ip() -> Option<String> {
     Some(s.local_addr().ok()?.ip().to_string())
 }
 
+fn should_load_repo_dotenv(arg1: Option<&std::ffi::OsStr>) -> bool {
+    !matches!(arg1, Some(s) if s == "init" || s == "brief")
+}
+
 // ---- main ----
 
 #[tokio::main]
@@ -394,10 +398,7 @@ async fn main() -> Result<()> {
     // Saved settings fill in anything not given on the command line or environment.
     // Not a repo's own .env for `init` or `brief`, which run in any repo: it could set
     // SIDEFLEET_CONTROL_URL and have the API token sent there.
-    if !matches!(
-        std::env::args_os().nth(1).as_deref(),
-        Some(s) if s == "init" || s == "brief"
-    ) {
+    if should_load_repo_dotenv(std::env::args_os().nth(1).as_deref()) {
         let _ = dotenvy::dotenv();
     }
     let _ = dotenvy::from_path(worker_env_path());
@@ -1198,8 +1199,18 @@ fn disconnect() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{brief, build_stamp, init, Cli, Cmd};
+    use super::{brief, build_stamp, init, should_load_repo_dotenv, Cli, Cmd};
     use clap::Parser;
+
+    #[test]
+    fn repo_dotenv_is_skipped_for_init_and_brief() {
+        use std::ffi::OsStr;
+        assert!(!should_load_repo_dotenv(Some(OsStr::new("init"))));
+        assert!(!should_load_repo_dotenv(Some(OsStr::new("brief"))));
+        assert!(should_load_repo_dotenv(Some(OsStr::new("serve"))));
+        assert!(should_load_repo_dotenv(Some(OsStr::new("run"))));
+        assert!(should_load_repo_dotenv(None));
+    }
 
     #[test]
     fn an_unknown_commit_is_filled_in() {

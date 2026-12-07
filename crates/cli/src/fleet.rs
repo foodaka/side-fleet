@@ -16,9 +16,10 @@ pub fn checkout_root(dir: &Path) -> Option<&Path> {
     dir.ancestors().find(|d| d.join(".git").exists())
 }
 
-/// Resolve `path` (default: current directory) to the git checkout root, or the
-/// canonical folder itself when not inside a git checkout.
-pub fn repo_root(path: Option<PathBuf>) -> Result<PathBuf> {
+/// Resolve `path` (default: current directory) to `(base_dir, repo_root)`:
+/// `base_dir` is the canonical folder itself, and `repo_root` is its git checkout
+/// root (or `base_dir` when not inside a git checkout).
+pub fn resolve_base_and_root(path: Option<PathBuf>) -> Result<(PathBuf, PathBuf)> {
     let raw = match path {
         Some(p) => p,
         None => std::env::current_dir()?,
@@ -29,8 +30,15 @@ pub fn repo_root(path: Option<PathBuf>) -> Result<PathBuf> {
     if !raw.is_dir() {
         bail!("{} is not a directory", raw.display());
     }
-    let canon = std::fs::canonicalize(&raw).unwrap_or(raw);
-    Ok(checkout_root(&canon).map(Path::to_path_buf).unwrap_or(canon))
+    let base = std::fs::canonicalize(&raw).unwrap_or(raw);
+    let root = checkout_root(&base).map(Path::to_path_buf).unwrap_or_else(|| base.clone());
+    Ok((base, root))
+}
+
+/// Resolve `path` (default: current directory) to the git checkout root, or the
+/// canonical folder itself when not inside a git checkout.
+pub fn repo_root(path: Option<PathBuf>) -> Result<PathBuf> {
+    resolve_base_and_root(path).map(|(_, root)| root)
 }
 
 /// Read `remote.origin.url` for the checkout at `root`.

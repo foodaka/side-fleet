@@ -250,6 +250,7 @@ again" answers go), which the worker copies into each task's worktree while git 
 ```sh
 sidefleet init                        # set up AGENTS.md, brain/, skills/, evals/ and briefs/ in a repo
 sidefleet up                          # control plane, its own database and a local worker; opens the page signed in
+sidefleet brief add|list|queue|done   # write and queue markdown task briefs in briefs/
 sidefleet up --service                # the same as a background service
 sidefleet open                        # open the page signed in (a fresh one-time link)
 sidefleet key                         # print the developer key

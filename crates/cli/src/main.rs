@@ -1,6 +1,7 @@
 //! `sidefleet`: one binary for both halves.
 //!
 //! * `sidefleet init`       set up AGENTS.md, brain/, skills/, evals/ and briefs/ in a repo
+//! * `sidefleet brief`      add, list, queue and finish markdown task briefs in briefs/
 //! * `sidefleet up`         the control plane and a worker on this machine, with its own database, signed in
 //! * `sidefleet open`       open the page signed in (a fresh one-time link)
 //! * `sidefleet key`        print the developer key
@@ -22,6 +23,8 @@ use sidefleet_server::{connect_and_migrate, AppState, Config};
 use sidefleet_worker::worker::{default_worker_id, WorkerConfig};
 use tracing_subscriber::EnvFilter;
 
+mod brief;
+mod fleet;
 mod init;
 mod up;
 
@@ -93,6 +96,11 @@ enum Cmd {
         /// Print the result as JSON for scripts.
         #[arg(long)]
         json: bool,
+    },
+    /// Manage markdown task briefs in `briefs/` and queue them on your fleet.
+    Brief {
+        #[command(subcommand)]
+        cmd: brief::BriefCmd,
     },
     /// Start Sidefleet on this machine and open the page, signed in: the control plane, a
     /// worker, and its own database in Docker unless DATABASE_URL is set.
@@ -384,9 +392,12 @@ fn lan_ip() -> Option<String> {
 #[tokio::main]
 async fn main() -> Result<()> {
     // Saved settings fill in anything not given on the command line or environment.
-    // Not a repo's own .env for `init`, which runs in any repo: it could set
+    // Not a repo's own .env for `init` or `brief`, which run in any repo: it could set
     // SIDEFLEET_CONTROL_URL and have the API token sent there.
-    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("init")) {
+    if !matches!(
+        std::env::args_os().nth(1).as_deref(),
+        Some(s) if s == "init" || s == "brief"
+    ) {
         let _ = dotenvy::dotenv();
     }
     let _ = dotenvy::from_path(worker_env_path());
@@ -407,6 +418,12 @@ async fn main() -> Result<()> {
         Cmd::Init { path, yes, name, project, agent_file, minimal, no_examples, dry_run, no_fleet_check, json } => {
             let opts = init::InitCli { path, yes, name, project, agent_file, minimal, no_examples, dry_run, no_fleet_check, json };
             if !init::run(opts).await? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        Cmd::Brief { cmd } => {
+            if !brief::run(cmd).await? {
                 std::process::exit(1);
             }
             Ok(())
@@ -1181,7 +1198,7 @@ fn disconnect() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_stamp, init, Cli, Cmd};
+    use super::{brief, build_stamp, init, Cli, Cmd};
     use clap::Parser;
 
     #[test]
@@ -1236,5 +1253,70 @@ mod tests {
         assert!(dry_run);
         assert!(no_fleet_check);
         assert!(json);
+    }
+
+    #[test]
+    fn parses_brief_subcommands() {
+        let cli = Cli::try_parse_from(["sidefleet", "brief", "add", "Fix login", "--date", "2026-12-07", "--json"]).unwrap();
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Brief {
+                cmd: brief::BriefCmd::Add { ref title, date: Some(ref d), json: true, .. }
+            } if title == "Fix login" && d == "2026-12-07"
+        ));
+
+        let cli = Cli::try_parse_from(["sidefleet", "brief", "list", "/tmp/repo", "--json"]).unwrap();
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Brief {
+                cmd: brief::BriefCmd::List { path: Some(_), json: true }
+            }
+        ));
+
+        let cli = Cli::try_parse_from([
+            "sidefleet",
+            "brief",
+            "queue",
+            "briefs/a.md",
+            "--agent",
+            "codex",
+            "--model",
+            "gpt-5.5-codex",
+            "--effort",
+            "high",
+            "--worker",
+            "mac",
+            "--permission-mode",
+            "acceptEdits",
+            "--again",
+            "--dry-run",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Brief {
+                cmd: brief::BriefCmd::Queue {
+                    ref files,
+                    agent: Some(_),
+                    model: Some(_),
+                    effort: Some(_),
+                    worker: Some(_),
+                    permission_mode: Some(_),
+                    again: true,
+                    dry_run: true,
+                    json: true,
+                    ..
+                }
+            } if files.len() == 1
+        ));
+
+        let cli = Cli::try_parse_from(["sidefleet", "brief", "done", "briefs/a.md"]).unwrap();
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Brief {
+                cmd: brief::BriefCmd::Done { .. }
+            }
+        ));
     }
 }

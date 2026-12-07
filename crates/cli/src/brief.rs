@@ -456,7 +456,7 @@ pub fn discover_briefs(root: &Path) -> Result<(Vec<LocalBrief>, usize)> {
     let done = if done_dir.is_dir() {
         std::fs::read_dir(&done_dir)
             .with_context(|| format!("reading {}", done_dir.display()))?
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| {
                 let p = e.path();
                 p.is_file()
@@ -964,8 +964,7 @@ pub async fn queue_briefs(
             let val: Value = resp.json().await.unwrap_or(Value::Null);
             let detail = val["error"]
                 .as_str()
-                .map(|m| format!("HTTP {status}: {m}"))
-                .unwrap_or_else(|| format!("HTTP {status}"));
+                .map_or_else(|| format!("HTTP {status}"), |m| format!("HTTP {status}: {m}"));
             return Ok(QueueOutcome {
                 ok: false,
                 queued,
@@ -1375,7 +1374,9 @@ mod tests {
 
             let posts = state.posts.lock().unwrap().clone();
             assert_eq!(posts.len(), 2);
-            assert!(state.auth_headers.lock().unwrap().iter().all(|h| h == &format!("Bearer {secret_token}")));
+            let auths = state.auth_headers.lock().unwrap().clone();
+            assert!(!auths.is_empty());
+            assert!(auths.iter().all(|h| h == &format!("Bearer {secret_token}")));
             // First post: failed_brief uses defaults (claude, sonnet).
             assert_eq!(posts[0]["agent"], "claude");
             assert_eq!(posts[0]["model"], "sonnet");

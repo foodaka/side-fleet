@@ -82,7 +82,7 @@ export interface BriefPr {
 export interface BriefRow {
 	repo: string;
 	path: string;
-	title?: string;
+	title?: string | null;
 	sha256?: string | null;
 	run_id: string;
 	state: RunStatus;

@@ -116,6 +116,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::machines::router())
         .merge(crate::prefs::router())
         .merge(crate::projects::router())
+        .merge(crate::review_actions::router())
         .merge(crate::new_repos::router())
         .merge(crate::control::router())
         .merge(crate::signins::router())
@@ -233,7 +234,7 @@ async fn healthz(State(state): State<AppState>) -> Response {
 
 // ---- errors ----
 
-struct ApiError(StatusCode, String);
+pub(crate) struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -248,7 +249,7 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
-fn not_found() -> ApiError {
+pub(crate) fn not_found() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "run not found".into())
 }
 
@@ -262,7 +263,7 @@ fn over_limit(caller_plan: &str, what: String) -> ApiError {
 }
 
 /// Refuse a new run when the org already has as many in flight as its plan allows.
-async fn check_run_limit(state: &AppState, caller: &Caller) -> Result<(), ApiError> {
+pub(crate) async fn check_run_limit(state: &AppState, caller: &Caller) -> Result<(), ApiError> {
     if let Some(l) = caller.org.limits {
         if db::count_active_runs(&state.pool, caller.org_id()).await? >= l.parallel_runs {
             return Err(over_limit(&caller.org.plan, format!("{} can be queued or running at once", sidefleet_core::plural(l.parallel_runs as u64, "run"))));
@@ -462,7 +463,7 @@ fn check_permission_mode(mode: Option<&str>) -> Result<Option<&str>, ApiError> {
 }
 
 /// A message sent through an API token: its chat app hears how the task goes.
-async fn tag_run(state: &AppState, caller: &Caller, run: Uuid) -> Result<(), ApiError> {
+pub(crate) async fn tag_run(state: &AppState, caller: &Caller, run: Uuid) -> Result<(), ApiError> {
     if let Some(t) = caller.token {
         tenancy::tag_run(&state.pool, run, t).await?;
     }
@@ -483,7 +484,7 @@ async fn own_machine<'a>(state: &AppState, caller: &Caller, worker: Option<&'a s
 
 /// The thread `id` belongs to, if the caller may make its agent do things: only its creator
 /// may (their machine runs it). Anyone can still read and fork it.
-async fn own_thread(state: &AppState, caller: &Caller, id: Uuid) -> Result<Run, ApiError> {
+pub(crate) async fn own_thread(state: &AppState, caller: &Caller, id: Uuid) -> Result<Run, ApiError> {
     let run = db::get_run(&state.pool, caller.org_id(), id).await?.ok_or_else(not_found)?;
     let root = match run.parent_id {
         Some(p) => db::get_run(&state.pool, caller.org_id(), p).await?.ok_or_else(not_found)?,
@@ -501,7 +502,7 @@ async fn own_thread(state: &AppState, caller: &Caller, id: Uuid) -> Result<Run, 
 
 /// Full access runs any command without asking, so an API token needs the `full` scope to
 /// start a run with it, or to continue (reply to, fork) a thread that runs with it.
-fn check_full_access(caller: &Caller, mode: Option<&str>) -> Result<(), ApiError> {
+pub(crate) fn check_full_access(caller: &Caller, mode: Option<&str>) -> Result<(), ApiError> {
     if mode == Some(FULL_ACCESS_MODE) && !caller.is_full() {
         return Err(forbidden("full access (bypassPermissions) needs an API token with the full scope; choose another permission_mode"));
     }

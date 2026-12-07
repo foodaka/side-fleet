@@ -21,6 +21,7 @@ pub mod oauth;
 pub mod push;
 pub mod request_log;
 pub mod review;
+pub mod review_actions;
 pub mod rooms;
 pub mod routes;
 pub mod signin;

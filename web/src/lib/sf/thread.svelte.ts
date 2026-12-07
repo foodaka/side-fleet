@@ -341,8 +341,12 @@ export class Thread {
 	}
 
 	/** Start a cross-model review now on this finished thread. */
-	async startReview(opts?: { agent?: AgentId; model?: string; effort?: string | null }) {
-		const body = opts && Object.keys(opts).length ? opts : {};
+	async startReview(opts?: { agent?: AgentId; model?: string; effort?: string | null; focus?: string }) {
+		const body: Record<string, unknown> = {};
+		if (opts?.agent) body.agent = opts.agent;
+		if (opts?.model !== undefined) body.model = opts.model;
+		if (opts?.effort !== undefined) body.effort = opts.effort;
+		if (opts?.focus?.trim()) body.focus = opts.focus.trim();
 		await this.#action(`/v1/runs/${this.root!.id}/review`, body);
 		void fleet.refresh();
 	}

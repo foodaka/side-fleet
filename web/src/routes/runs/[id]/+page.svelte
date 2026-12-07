@@ -15,7 +15,7 @@
 	import { api } from '#lib/sf/api';
 	import type { AgentId, MergeMethod, PrOptions, ReviewSetting, Run } from '#lib/sf/types';
 	import { AGENTS, agentName, defaultModel, duration, hasAgent, machineModels, modelValid, repoLabel, scheduled, startTime } from '#lib/sf/format';
-	import { MAX_REVIEWS, isReviewEnabled, likelyReviewer, reviewOffReason, reviewerBlocked, reviewerChoices, reviewerFor, toApiReview } from '#lib/sf/review';
+	import { MAX_REVIEWS, isReviewEnabled, likelyReviewer, parseReviewCommand, reviewOffReason, reviewerBlocked, reviewerChoices, reviewerFor, toApiReview } from '#lib/sf/review';
 	import { control } from '#lib/sf/control.svelte';
 	import { projects } from '#lib/sf/projects.svelte';
 	import { isSignedOut } from '#lib/sf/signin.svelte';
@@ -204,6 +204,11 @@
 	/** Something is queued or running (a run can still be going when the latest, queued behind it, was cancelled). */
 	const working = $derived(live || latest?.status === 'running');
 	const unsent = $derived(!!thread?.outbox.length);
+	const REVIEW_SLASH_COMMAND = [
+		{ name: 'review', description: 'Review the latest work with another agent', usage: '/review [agent] [focus note]' }
+	];
+	const canReviewNow = $derived(!theirs && reviewSupported && !!thread?.canReviewNow && !unsent);
+	const reviewCommand = $derived(canReviewNow ? parseReviewCommand(reply.trim(), AGENTS) : null);
 	/** The Review button shows on your own threads; while it has to wait it stays, disabled with the reason. */
 	const reviewable = $derived(
 		!theirs && reviewSupported && !!thread && (thread.canReviewNow || ((working || unsent) && thread.reviewCount < MAX_REVIEWS))
@@ -239,7 +244,44 @@
 
 	async function send(e?: Event) {
 		e?.preventDefault();
-		if (!thread || !reply.trim() || sending || !modelValid(agent, model)) return;
+		const text = reply.trim();
+		if (!thread || !text || sending) return;
+		const cmd = canReviewNow ? parseReviewCommand(text, AGENTS) : null;
+		if (cmd) {
+			if (cmd.agent) {
+				if (cmd.agent === reviewWorkAgent) {
+					toast.error('Pick another agent to review', {
+						description: `${agentName(reviewWorkAgent)} did the latest work and cannot review its own changes.`
+					});
+					return;
+				}
+				const picked = choices.find((c) => c.id === cmd.agent);
+				if (picked?.why) {
+					toast.error(`${agentName(cmd.agent)} cannot review right now`, { description: picked.why });
+					return;
+				}
+			} else if (!reviewer) {
+				toast.error('Could not start review', { description: reviewOffReason({ noReviewer: true }) });
+				return;
+			}
+			if (startingReview) return;
+			sending = true;
+			startingReview = true;
+			try {
+				await thread.startReview({
+					...(cmd.agent ? { agent: cmd.agent } : {}),
+					...(cmd.focus ? { focus: cmd.focus } : {})
+				});
+				reply = '';
+			} catch (err) {
+				toast.error('Could not start review', { description: (err as Error).message });
+			} finally {
+				startingReview = false;
+				sending = false;
+			}
+			return;
+		}
+		if (!modelValid(agent, model)) return;
 		sending = true;
 		try {
 			const afterReview = !!thread.latest?.review_of;
@@ -247,7 +289,7 @@
 			const mode = replyPerm || (afterReview ? (replyBase?.permission_mode ?? undefined) : undefined);
 			const payload = await attachments.payload();
 			// It shows in the thread at once; if the server can't take it, it says so there, with a Retry.
-			thread.reply(reply.trim(), mode, payload, pick, effort);
+			thread.reply(text, mode, payload, pick, effort);
 			reply = '';
 			attachments.clear();
 		} catch (err) {
@@ -585,7 +627,7 @@
 						aria-controls="reply-slash"
 						class="block max-h-[220px] min-h-11 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[14px] leading-relaxed outline-none placeholder:text-faint"
 					></textarea>
-					<SlashMenu bind:this={slash} bind:value={reply} {box} worker={host[0]?.id} repo={root?.repo ?? ''} enabled={agent === 'claude'} placement="above" id="reply-slash" />
+					<SlashMenu bind:this={slash} bind:value={reply} {box} worker={host[0]?.id} repo={root?.repo ?? ''} enabled={agent === 'claude'} extra={canReviewNow ? REVIEW_SLASH_COMMAND : []} placement="above" id="reply-slash" />
 					<AttachedImages {attachments} class="px-4 pt-1 pb-2" />
 					<div class="flex flex-wrap items-center gap-0.5 px-2 pb-2 min-[22rem]:max-sm:flex-nowrap">
 						<AgentModelPicker
@@ -613,7 +655,7 @@
 								<CircleStop class="size-[18px]" />
 							</button>
 						{:else}
-							<button type="submit" aria-label={live ? 'Queue' : 'Send'} title={live ? 'Queue: sends when the current message finishes' : 'Send'} disabled={!reply.trim() || sending || !modelValid(agent, model)} class="grid size-8 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition-opacity disabled:opacity-25">
+							<button type="submit" aria-label={live ? 'Queue' : 'Send'} title={live ? 'Queue: sends when the current message finishes' : 'Send'} disabled={!reply.trim() || sending || (reviewCommand ? startingReview : !modelValid(agent, model))} class="grid size-8 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition-opacity disabled:opacity-25">
 								<ArrowUp class="size-4" strokeWidth={2.2} />
 							</button>
 						{/if}

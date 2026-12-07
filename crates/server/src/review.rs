@@ -628,14 +628,16 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
     }
 
     let (_, pairing) = project_setting(&state.pool, org, &root.repo).await?;
-    let worker_id = run
+    let Some(worker_id) = run
         .worker_id
         .as_deref()
-        .or_else(|| thread.iter().rev().find_map(|r| r.worker_id.as_deref()));
-    let (machine_name, caps) = match worker_id {
-        Some(w) => worker_info(&state.pool, org, w).await?.unwrap_or_else(|| (w.to_string(), Capabilities::default())),
-        None => return Ok(AfterFinish { queued_review: false, skip_event: None }),
+        .or_else(|| thread.iter().rev().find_map(|r| r.worker_id.as_deref()))
+    else {
+        return Ok(AfterFinish { queued_review: false, skip_event: None });
     };
+    let (machine_name, caps) = worker_info(&state.pool, org, worker_id)
+        .await?
+        .unwrap_or_else(|| (worker_id.to_string(), Capabilities::default()));
 
     let review_count = thread.iter().filter(|r| r.review_of.is_some()).count();
     if review_count >= MAX_AUTO_REVIEWS {
@@ -658,7 +660,6 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
         return Ok(AfterFinish { queued_review: false, skip_event: Some(skip_event) });
     }
 
-    let worker_id = worker_id.expect("checked above");
     let (available, _, _) = runnable_reviewers(&state.pool, org, worker_id, &caps).await?;
     let picked = match pick_reviewer(run.agent, &setting, pairing.as_ref(), &available) {
         PickOutcome::Picked(p) => p,

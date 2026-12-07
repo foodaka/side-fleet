@@ -571,28 +571,33 @@ person is notified.
 
 **Setting.** A review setting is `"off"`, `"auto"`, or `{agent, model?, effort?}`. When a root run
 is created (`POST /v1/runs`), its setting comes from `review` in the request, else the repo's
-project setting (`project_settings`), else off. It is stored on the root run as `null` (off),
-`{"agent": null}` (auto), or `{"agent": ..., "model": ..., "effort": ...}`.
+project setting (`project_settings`), else off. Forks (`POST /v1/runs/:id/fork`) also inherit the
+repo's project setting. It is stored on the root run as `null` (off), `{"agent": null}` (auto), or
+`{"agent": ..., "model": ..., "effort": ...}`.
 
 Default pairing: `claude` and `antigravity` are reviewed by `codex`; `codex` and `opencode` are
 reviewed by `claude`. A project can override any row in `pairing`, and an agent never reviews its
 own work (a setting or pairing naming the work agent falls back to `auto`). If the chosen reviewer
-is not installed or is signed out on the thread's machine, Sidefleet tries `codex`, `claude`,
-`antigravity`, `opencode` in order, skipping the work agent and the one already tried.
+is not installed, signed out, at a usage limit, or suspended on the thread's machine, Sidefleet
+tries `codex`, `claude`, `antigravity`, `opencode` in order, skipping the work agent and the one
+already tried.
 
 **Endpoints.**
 
 | Method | Path | |
 |---|---|---|
-| `PUT` | `/v1/runs/:id/review` `{review}` | change a thread's automatic review setting (any run id in the thread); returns the root run |
+| `PUT` | `/v1/runs/:id/review` `{review}` | change a thread's automatic review setting (any run id in the thread); returns the root run. Turning review on for a `bypassPermissions` thread needs the `full` scope on an API token |
 | `POST` | `/v1/runs/:id/review` `{agent?, model?, effort?}` | `202 {id, status}`: start a review now on any thread whose latest run is terminal and whose latest work run succeeded; works regardless of the thread's setting and does not change it. `409` while running or when the cap is reached; `400` if the named agent is the work agent or unavailable on the machine |
 | `GET` | `/v1/project-settings` | `[{repo, review, pairing, updated_at}]` for the org |
 | `PUT` | `/v1/project-settings` `{repo, review, pairing?}` | set a repo's review default and optional `pairing` (valid agent names, no agent mapped to itself); returns every project setting |
 
-**Cap and loops.** Review runs (`review_of` set) are never reviewed, and findings are never sent
-back to the work agent automatically. At most 3 automatic reviews run per thread; `POST /v1/runs/:id/review`
+**Cap, loops and replies.** Review runs (`review_of` set) are never reviewed, never fail over to
+another machine, finish as `failed` instead of requeueing on sign-out, and never un-archive or
+un-snooze a thread. Automatic review is skipped on archived threads. Findings are never sent back
+to the work agent automatically. At most 3 automatic reviews run per thread; `POST /v1/runs/:id/review`
 is still allowed up to 6 reviews in total. If a person already queued a follow-up before the work
-run finishes, no automatic review is queued.
+run finishes, no automatic review is queued. Replies after a review inherit agent, model, effort,
+permission mode, failover, and session from the latest work run rather than the review run.
 
 **Verdict block.** The reviewer ends its final message with a fenced `json` block:
 
@@ -605,10 +610,10 @@ run finishes, no automatic review is queued.
 }
 ```
 
-Sidefleet parses the last fenced `json` block (`summary` cut to 1000 characters, at most 20
-`reasons` cut to 500 characters each, `checks` optional). Anything missing or malformed gives
-`{"verdict": "unknown", "summary": "<first 300 chars>"}`. The verdict is stored on the review run
-in `runs.verdict`; failed or stopped review runs store no verdict.
+Sidefleet parses the last fenced `json` block (including an unclosed final block; `summary` cut to
+1000 characters, at most 20 `reasons` cut to 500 characters each, `checks` optional). Anything
+missing or malformed gives `{"verdict": "unknown", "summary": "<first 300 chars>"}`. The verdict is
+stored on the review run in `runs.verdict`; failed or stopped review runs store no verdict.
 
 **Events.**
 
@@ -617,16 +622,17 @@ in `runs.verdict`; failed or stopped review runs store no verdict.
 - `review_verdict` `{verdict, summary, reasons, checks, review_of, agent}`: recorded on the review
   run when it succeeds.
 - `review_skipped` `{reason, wanted, machine, message}`: recorded on the work run when an automatic
-  review couldn't start (`reason` is `no_other_agent` or `cap`).
+  review couldn't start (`reason` is `no_other_agent`, `cap`, or `failed_to_start`).
 
 **Inbox reasons and list state.** A succeeded review run with a known verdict puts the thread in the
 inbox with `review_ship` ("Reviewed: ready to ship"), `review_fix` ("Reviewed: needs fixes"), or
 `review_start_over` ("Reviewed: start over"). An `unknown` verdict, or a failed or stopped review
 run, waits as `finished`. Because the review run is queued before the work run's finish events are
 published, no `finished` push or chat update goes out for the work run; the review run's finish
-sends the update with the verdict. In `GET /v1/runs`, each `RunSummary` includes `review`:
-`{setting, state, agent, verdict}` (`state` is `queued`, `running`, `done`, `failed`, `skipped`, or
-`null` before the first review starts), or `null` when there is no review and the setting is off.
+(including a failed or stopped review) sends the chat update. In `GET /v1/runs`, each `RunSummary`
+includes `review`: `{setting, state, agent, verdict}` (`state` is `queued`, `running`, `done`,
+`failed`, `skipped`, or `null` before the first review starts), or `null` when there is no review
+and the setting is off.
 
 ## Signing in on this machine
 

@@ -50,11 +50,11 @@ A project can override any row (see Project settings). The reviewer is never the
 agent: a setting or pairing that names the same agent is treated as `auto` for that run.
 
 Fallback, when the chosen reviewer can't run on the thread's machine (not discovered there, see
-`worker_has_agent`, or listed in the worker's `capabilities.signed_out`): try, in this order,
-`codex`, `claude`, `antigravity`, `opencode`, skipping the work agent and the one already tried.
-The first that is installed and not signed out reviews. If none is left, the review is skipped
-(see Skips). The model is the one the setting names, else that agent's default
-(`default_model(agent)`); the effort is the setting's, else none.
+`worker_has_agent`, listed in `capabilities.signed_out` or reported `signed_in: false`, at a usage
+limit in `worker_limits`, or suspended in `agents`): try, in this order, `codex`, `claude`,
+`antigravity`, `opencode`, skipping the work agent and the one already tried. The first that can
+run reviews. If none is left, the review is skipped (see Skips). The model is the one the setting
+names, else that agent's default (`default_model(agent)`); the effort is the setting's, else none.
 
 ## Turning it on
 
@@ -62,11 +62,12 @@ Resolution, most specific first, done once when a thread's root run is created a
 root run:
 
 1. `review` in `POST /v1/runs`: `"off"`, `"auto"`, or `{"agent": "codex", "model": "", "effort": null}`.
-2. The project's setting for the run's repo.
+2. The project's setting for the run's repo (forks inherit this too).
 3. Off.
 
 A thread's setting can be changed later with `PUT /v1/runs/:id/review` (any run id in the thread)
 and body `{"review": "off" | "auto" | {agent, model, effort}}`. It returns the thread's root run.
+Turning review on for a `bypassPermissions` thread checks full-access permission on API tokens.
 
 `POST /v1/runs/:id/review` with an optional body `{agent?, model?, effort?}` starts a review now,
 on any thread whose latest run is finished (succeeded, failed or stopped) and whose latest work
@@ -82,16 +83,20 @@ inbox never sees the thread as "Finished, waiting for your reply" in between). I
 when all of these hold:
 
 - the run succeeded, `kind = 'agent'` and `review_of IS NULL`;
-- the thread's root has a review setting other than off;
+- the thread is not archived, and its root has a review setting other than off;
 - no newer run is queued or running in the thread (the person already replied: don't get in the way);
 - the thread has fewer than `MAX_AUTO_REVIEWS = 3` review runs;
 - a reviewer can be picked (pairing and fallback above).
 
 The review run is created with the existing follow-up path (`db::create_follow_up` with the
 reviewer as `agent`, so it gets the thread's transcript as a handoff), extended to set
-`review_of`. It uses the thread's latest permission mode, except that `ask` with an agent that
-can't ask (`check_ask_agent` fails) becomes `plan`. `created_by` is the work run's `created_by`.
-Errors in `after_finish` are logged and never fail the worker's finish call.
+`review_of`, `failover = false`, and to leave `archived_at`/`snoozed_until` unchanged. It locks the
+root run row to avoid double reviews. It uses the latest work run's permission mode, except that
+`ask` with an agent that can't ask (`check_ask_agent` fails) becomes `plan`. `created_by` is the
+work run's `created_by`. Replies after a review inherit agent, model, effort, permission mode,
+failover, and session from the latest work run rather than the review run. A review run that hits a
+sign-out mid-run finishes as `failed` instead of requeueing so it doesn't block the thread. Errors
+in `after_finish` are logged and never fail the worker's finish call.
 
 ## No loops
 
@@ -109,15 +114,19 @@ tested. It says, in plain words:
 
 1. You are reviewing work another agent (name it) just did in this worktree. Don't change any
    files, don't commit, don't push. Only read and run checks.
-2. The task's success criteria are in the thread: the first message and the person's later
-   messages. Quote the criteria you checked.
-3. Look at the change: `git status` and `git diff <base>` (the base is what the thread started
-   from; if unsure, `git merge-base HEAD origin/HEAD`), including untracked files.
+2. The user's task and later work messages (clipped) are included directly in the prompt so the
+   reviewer always sees the success criteria even when the 32 KB transcript is truncated. Quote the
+   criteria you checked.
+3. Look at the change: `git status` and `git diff <base>` (for integrated room threads,
+   `<room-branch>...HEAD` with `git merge-base HEAD origin/HEAD` as fallback; otherwise
+   `git merge-base HEAD origin/HEAD`), including untracked files.
 4. Read `AGENTS.md`, `CLAUDE.md` and `brain/taste.md` when they exist and check the change
    against them.
 5. Run the repo's checks: the ones `AGENTS.md`/`CLAUDE.md` list (a `## Checks` section or
    similar), else the obvious ones for the stack (`cargo test`, `pnpm test`, and so on). Say which
-   you ran and what they printed. If you couldn't run them, say so.
+   you ran and what they printed. If commands are blocked in this mode or environment, list each
+   check you couldn't run in `checks` with `"ok": false` and a note explaining why, and judge the
+   change from the diff and files.
 6. End with exactly one fenced `json` block:
 
 ```json
@@ -135,7 +144,8 @@ tested. It says, in plain words:
 ## The verdict
 
 When a review run finishes, `review::parse_verdict(result_text)` reads the last fenced `json`
-block of its final text (`result.result`). Valid: `verdict` is one of the three values, `reasons`
+block of its final text (`result.result`), including an unclosed final block so a truncated block
+cannot let an earlier block win. Valid: `verdict` is one of the three values, `reasons`
 is a list of strings (at most 20, each cut to 500 characters), `summary` a string (cut to 1000),
 `checks` optional. Anything else gives `{"verdict": "unknown", "summary": <first 300 characters of
 the text>}`. It's stored in `runs.verdict` on the review run and published as a run event
@@ -147,11 +157,12 @@ finish" with the error.
 ## Skips
 
 When a review should start but can't, record a run event `review_skipped` on the work run with
-`{reason, wanted, machine}`: `reason` is `no_other_agent` ("move37 has no other agent to review
-with") or `cap` ("Reviewed 3 times already"). Nothing else changes: the thread finishes and
-notifies as it does today. When a fallback agent is used, the review run's first event is
-`review_started` `{agent, wanted, fell_back: true}` so the page can say "Codex isn't on move37,
-so Claude Code reviewed".
+`{reason, wanted, machine, message}`: `reason` is `no_other_agent` ("move37 has no other agent to
+review with"), `cap` ("Reviewed 3 times already"), or `failed_to_start`. Nothing else changes: the
+thread finishes and notifies as it does today, and live SSE streams drain any post-status events
+before sending `end`. When a fallback agent is used, the review run gets `review_started`
+`{agent, wanted, fell_back: true, machine}` so the page can say "Codex isn't on move37, so Claude
+Code reviewed".
 
 ## Notifications and the inbox
 
@@ -193,6 +204,7 @@ ALTER TABLE runs ADD COLUMN review_of uuid REFERENCES runs(id) ON DELETE CASCADE
 ALTER TABLE runs ADD COLUMN review jsonb;   -- on root runs: null = off, {"agent": null|"codex", "model": "", "effort": null}
 ALTER TABLE runs ADD COLUMN verdict jsonb;  -- on review runs, once finished
 CREATE INDEX runs_review_of ON runs (review_of) WHERE review_of IS NOT NULL;
+CREATE INDEX run_events_review_skipped ON run_events (run_id) WHERE kind = 'review_skipped';
 
 CREATE TABLE project_settings (
     org_id     uuid NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,

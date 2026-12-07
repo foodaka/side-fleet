@@ -24,7 +24,7 @@
 		repoFromUrl,
 		type BriefGroupId
 	} from '#lib/sf/briefs';
-	import { agentModel, agentName, plural, rel, repoLabel } from '#lib/sf/format';
+	import { agentModel, agentName, plural, rel, repoKey, repoLabel } from '#lib/sf/format';
 	import { projectName } from '#lib/sf/projects.svelte';
 	import type { BriefRef, BriefRow, Run } from '#lib/sf/types';
 	import AgentIcon from '#lib/sf/ui/AgentIcon.svelte';
@@ -36,57 +36,30 @@
 	const repoFilter = $derived(repoFromUrl(page.url.hash, page.url.search));
 	const empty = emptyBriefsCopy();
 
-	let rows = $state<BriefRow[] | null>(null);
-	let error = $state('');
-	let unavailable = $state(false);
-	let refreshing = $state(false);
 	let query = $state('');
 	let requeuing = $state<Set<string>>(new Set());
 
-	let seq = 0;
-	async function load(loud = false) {
-		const mine = ++seq;
-		const currentRepo = repoFilter;
-		const url = currentRepo ? `/v1/briefs?repo=${encodeURIComponent(currentRepo)}` : '/v1/briefs';
-		if (loud) refreshing = true;
-		try {
-			const list = await api<BriefRow[]>(url);
-			if (mine !== seq) return;
-			rows = list;
-			error = '';
-			unavailable = false;
-			if (!currentRepo) briefs.setRows(list);
-			else if (briefs.available !== true) briefs.available = true;
-		} catch (e) {
-			if (mine !== seq) return;
-			if (e instanceof ApiError && e.status === 404) {
-				unavailable = true;
-				rows = [];
-				error = '';
-				briefs.markUnavailable();
-			} else {
-				error = (e as Error).message;
-				if (loud) toast.error('Couldn’t refresh briefs', { description: error });
-			}
-		} finally {
-			if (mine === seq) refreshing = false;
-		}
-	}
-
 	$effect(() => {
-		void repoFilter;
+		const r = repoFilter;
 		void fleet.orgId;
 		if (!fleet.loaded) return;
-		untrack(() => {
-			rows = null;
-			error = '';
-			void load();
-		});
-		const t = setInterval(() => {
-			if (!document.hidden && !unavailable) void load();
-		}, 5_000);
-		return () => clearInterval(t);
+		return untrack(() => briefs.watchPage(r));
 	});
+
+	const unavailable = $derived(briefs.available === false);
+	const rows = $derived<BriefRow[] | null>(
+		repoFilter ? briefs.filteredRows : briefs.loaded ? briefs.rows : null
+	);
+	const error = $derived(repoFilter ? briefs.pageError : briefs.error);
+
+	/** Repos at least one of your own registered machines has (so a retry can run). */
+	const myRepos = $derived(
+		new Set(
+			fleet.mine.flatMap((w) =>
+				(w.capabilities.repos ?? []).flatMap((r) => (r.id ? [r.id, r.name] : [r.name]))
+			)
+		)
+	);
 
 	/** Every repo with briefs in this org (plus the active filter, if set). */
 	const repos = $derived.by(() => {
@@ -114,7 +87,7 @@
 	}
 
 	async function queueAgain(row: BriefRow) {
-		if (requeuing.has(row.run_id)) return;
+		if (!myRepos.has(row.repo) || requeuing.has(row.run_id)) return;
 		const adding = new Set(requeuing);
 		adding.add(row.run_id);
 		requeuing = adding;
@@ -124,6 +97,17 @@
 				toast.error('Couldn’t queue the brief again', { description: 'The previous run has no task text.' });
 				return;
 			}
+			const targetRepo = prev.repo || row.repo;
+			// Only keep a pinned machine if it is still one of your own registered machines with this repo.
+			const pinnedMine =
+				prev.pinned_worker_id &&
+				fleet.mine.some(
+					(w) =>
+						w.id === prev.pinned_worker_id &&
+						(w.capabilities.repos ?? []).some((r) => repoKey(r) === targetRepo || r.name === targetRepo)
+				)
+					? prev.pinned_worker_id
+					: undefined;
 			const brief: BriefRef = prev.brief?.path
 				? prev.brief
 				: { path: row.path, title: row.title || briefTitle(row), sha256: row.sha256 ?? '' };
@@ -134,11 +118,11 @@
 					agent: prev.agent,
 					model: prev.model,
 					effort: prev.effort || undefined,
-					repo: prev.repo || row.repo,
+					repo: targetRepo,
 					permission_mode: prev.permission_mode || undefined,
 					isolation: prev.isolation || 'worktree',
 					failover: prev.failover ?? true,
-					worker_id: prev.pinned_worker_id || undefined,
+					worker_id: pinnedMine,
 					brief,
 					again: true
 				})
@@ -148,12 +132,11 @@
 				action: { label: 'Open', onClick: () => void goto('#/runs/' + created.id) }
 			});
 			void fleet.refresh();
-			void briefs.refresh();
-			await load();
+			await briefs.refresh({ force: true, both: true });
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 409) {
 				toast('Already queued', { description: e.message });
-				await load();
+				await briefs.refresh({ force: true, both: true });
 			} else {
 				toast.error('Couldn’t queue the brief again', { description: (e as Error).message });
 			}
@@ -206,14 +189,14 @@
 					target="_blank"
 					rel="noopener noreferrer"
 					class="relative z-10 inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground"
-					title="Open pull request on GitHub"
+					title={row.pr.number ? `Open pull request #${row.pr.number} on GitHub` : 'Open pull request on GitHub'}
 				>
-					<PrIcon state={row.pr.state} draft={row.pr.draft} />
+					<PrIcon state={row.pr.state} draft={!!row.pr.draft} />
 					{#if row.pr.number}<span class="tnum text-foreground/80">#{row.pr.number}</span>{/if}
 					<span>{briefPrLabel(row.pr)}</span>
 				</a>
 			{/if}
-			{#if group === 'failed'}
+			{#if group === 'failed' && myRepos.has(row.repo)}
 				<Button
 					variant="outline"
 					size="xs"
@@ -286,13 +269,13 @@
 			{/if}
 			<button
 				type="button"
-				onclick={() => void load(true)}
-				disabled={refreshing}
+				onclick={() => void briefs.refresh({ force: true, loud: true, both: true })}
+				disabled={briefs.refreshing}
 				class="inline-flex size-9 items-center justify-center rounded-full border bg-card text-muted-foreground hover:text-foreground disabled:opacity-70"
 				aria-label="Refresh briefs"
 				title="Refresh briefs"
 			>
-				<RefreshCw class={cn('size-3.5', refreshing && 'animate-spin')} />
+				<RefreshCw class={cn('size-3.5', briefs.refreshing && 'animate-spin')} />
 			</button>
 		</div>
 	{/if}
@@ -314,9 +297,12 @@
 	{:else if !rows.length}
 		<div class="flex flex-col items-start gap-2 rounded-xl border border-dashed p-6">
 			<FileText class="size-5 text-muted-foreground" />
-			<h2 class="text-[15px] font-medium">{repoFilter ? `No briefs in ${projectName(repoFilter)} yet` : 'No briefs yet'}</h2>
 			<p class="max-w-lg text-[13px] leading-relaxed text-muted-foreground">
-				{empty.beforeAdd}<code class="rounded bg-code px-1.5 py-0.5 font-mono text-[12px] text-foreground">{empty.add}</code>{empty.between}<code class="rounded bg-code px-1.5 py-0.5 font-mono text-[12px] text-foreground">{empty.queue}</code>{empty.after}
+				{#if repoFilter}
+					No briefs in <span class="font-medium text-foreground">{projectName(repoFilter)}</span> yet. Write one with <code class="rounded bg-code px-1.5 py-0.5 font-mono text-[12px] text-foreground">{empty.add}</code>{empty.between}<code class="rounded bg-code px-1.5 py-0.5 font-mono text-[12px] text-foreground">{empty.queue}</code>{empty.after}
+				{:else}
+					{empty.beforeAdd}<code class="rounded bg-code px-1.5 py-0.5 font-mono text-[12px] text-foreground">{empty.add}</code>{empty.between}<code class="rounded bg-code px-1.5 py-0.5 font-mono text-[12px] text-foreground">{empty.queue}</code>{empty.after}
+				{/if}
 			</p>
 			{#if repoFilter && briefs.rows.length > 0}
 				<a href="#/briefs" class="mt-1 text-[13px] font-medium text-foreground underline underline-offset-2">Show all projects</a>

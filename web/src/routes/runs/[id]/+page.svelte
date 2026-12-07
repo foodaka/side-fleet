@@ -40,7 +40,7 @@
 	import Boxes from '@lucide/svelte/icons/boxes';
 	import Avatar from '#lib/sf/ui/Avatar.svelte';
 	import { briefs } from '#lib/sf/briefs.svelte';
-	import { briefFileName, briefsHref } from '#lib/sf/briefs';
+	import { briefFileName, briefsHref, runDisplayTitle } from '#lib/sf/briefs';
 	import type { Room } from '#lib/sf/types';
 
 	let thread = $state<Thread | null>(null);
@@ -81,7 +81,7 @@
 	$effect(() => {
 		const from = root?.forked_from;
 		forkSource = null;
-		if (from) api<Run[]>(`/v1/runs/${from}/thread`).then((t) => (forkSource = t[0]?.task ?? null)).catch(() => {});
+		if (from) api<Run[]>(`/v1/runs/${from}/thread`).then((t) => (forkSource = t[0] ? runDisplayTitle(t[0]) : null)).catch(() => {});
 	});
 	const latest = $derived(thread?.current);
 	/** Someone else's task: it runs on their machine, so you watch it and can continue it on yours. */
@@ -282,7 +282,7 @@
 	);
 </script>
 
-<svelte:head><title>{root ? root.task.slice(0, 60) : 'Run'} · Sidefleet</title></svelte:head>
+<svelte:head><title>{root ? runDisplayTitle(root).slice(0, 60) : 'Run'} · Sidefleet</title></svelte:head>
 <svelte:window
 	ondragenter={(e) => canReply && attachments.dragenter(e)}
 	ondragleave={(e) => canReply && attachments.dragleave(e)}
@@ -298,7 +298,7 @@
 				<p class="text-[13px] text-muted-foreground">{thread.error}</p>
 			{:else if thread && root && latest}
 				<div class="flex items-start justify-between gap-4">
-					<h1 class="line-clamp-3 text-[19px] leading-snug font-medium tracking-tight max-md:line-clamp-2 max-md:text-[16px] short:line-clamp-1 short:text-[16px]">{root.task}</h1>
+					<h1 class="line-clamp-3 text-[19px] leading-snug font-medium tracking-tight max-md:line-clamp-2 max-md:text-[16px] short:line-clamp-1 short:text-[16px]">{runDisplayTitle(root)}</h1>
 					{#if live && theirs && fleet.isOwner}
 						<!-- Your own tasks stop from the composer; an owner watching a teammate's has none. -->
 						<Button variant="outline" size="sm" class="h-8 shrink-0 rounded-full border-err/40 text-err-ink hover:bg-err-soft" onclick={askStop} disabled={stopping || latest.stop_requested}>

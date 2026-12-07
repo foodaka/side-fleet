@@ -337,11 +337,108 @@ Checks before the pull request, the same ones CI runs:
 
 ## Out of scope for phase 1
 
-- Any change to the control plane, the database, the web app or the Mac app.
+- Any change to the control plane, the database or the Mac app. The web onboarding below is the only web change.
 - Queueing briefs as tasks, running evals, a reviewer, or a digest (phases 2 to 5).
 - Network calls other than the optional `GET /v1/workers`.
 - `git add`, `git commit`, or editing `.gitignore`.
 - Upgrading files that an older `init` wrote. A later `init --update` can add new templates only.
+
+## Onboarding on the web
+
+The same files, set up from the page instead of the terminal, and filled in from a short interview
+instead of left as blank templates. Built in the web app only; the Mac app follows in its own
+pull request. No new server endpoints: everything goes through runs that already exist
+(`POST /v1/runs`, `POST /v1/runs/:id/messages`, `POST /v1/runs/:id/pr`, `GET /v1/runs/:id`), so the
+files are written by an agent on the person's own machine, in its own worktree, and nothing is
+ever committed to their main branch.
+
+### New projects (the New project dialog)
+
+1. **The choice.** Under the name field: a switch, "Set up agent files for this repo", with a
+   small preview of the tree it adds (`AGENTS.md`, `CLAUDE.md`, `brain/me.md`, `brain/voice.md`,
+   `brain/facts.md`, `brain/projects/<name>.md`, `briefs/`). It's on for an empty repo. For a
+   clone it's off, with the note "If the repo already has CLAUDE.md or AGENTS.md, they're left
+   alone": the page can't see inside a repo before it's cloned, so the agent checks once it is.
+   The person can turn it on or off either way.
+2. **The interview.** After the repo is made, and only when the switch is on, the dialog asks
+   up to 10 questions, one screen, each optional, with a short example as the placeholder:
+   1. What is this project, in a sentence or two?
+   2. Who is it for?
+   3. What does it need to do well right now?
+   4. What's your name, and what do you do?
+   5. How do you like to work with agents (ask first, or get on with it)?
+   6. How do you write? Paste a sentence or two that sounds like you.
+   7. Words or phrases you never want in anything written for you?
+   8. What must agents never do here? (for example push to main, touch production, send email)
+   9. Facts every agent should know (stack, where it runs, accounts, links)?
+   10. Anything else an agent would get wrong without being told?
+   "Skip" leaves that answer out. Evals and taste are not part of onboarding.
+3. **The run.** "Set up agent files" starts a run on the machine that made the repo
+   (`POST /v1/runs` with `worker_id`, `isolation: worktree`, `permission_mode: acceptEdits`, the
+   agent the composer used last if that machine has it, else the first one it has). Its task holds
+   the answers and asks the agent to write `AGENTS.md`, `CLAUDE.md` (`@AGENTS.md`),
+   `brain/me.md`, `brain/voice.md`, `brain/facts.md` and `brain/projects/<slug>.md` from them,
+   using the layout in this spec, in the person's words, with dated facts, never inventing what
+   wasn't said, and leaving every existing file alone (an existing `CLAUDE.md` only gets
+   `@AGENTS.md` appended when it doesn't mention `AGENTS.md`). It also writes the empty
+   `brain/decisions.md`, `brain/inbox.md`, `brain/people/README.md`, `briefs/README.md` and
+   `briefs/TEMPLATE.md`.
+4. **Delivery.** The page remembers the run (in this browser) and, when it succeeds, asks for a
+   pull request with `POST /v1/runs/:id/pr` (`title: "Add agent files"`). A repo without a
+   remote can't have a pull request, so its changes stay on the run's own branch and the thread
+   shows them, with the existing actions to bring them into the checkout. Either way nothing is
+   committed straight to the person's branch.
+5. **First brief.** The last screen asks "What's one task you'd hand an agent today?". An answer
+   is saved as `briefs/<date>-first-brief.md` by the setup run and also starts its own task in
+   the repo right away (`POST /v1/runs`, same machine and agent), and the page opens that task so
+   they can watch it. Leaving it empty opens the setup task instead.
+
+### Existing projects (the project menu)
+
+1. **The entry point.** Each project's menu in the sidebar gets "Add agent files…", enabled
+   when one of your online machines has the repo. There is no switch in New project for these.
+2. **Reading the repo.** The dialog starts a read-only run (`permission_mode: plan`, its own
+   worktree) that reads the README, any `CLAUDE.md` or `AGENTS.md`, `docs/`, the package or build
+   files and the last 50 commits, and ends its reply with one fenced `json` block:
+   `{"summary": "...", "found": ["..."], "conflicts": ["..."], "questions": ["...", "..."]}`, with
+   3 to 5 questions about only what it couldn't find out (who it's for, voice, what agents must
+   never do, current focus). The page shows the summary, what it found, any conflicts, and the
+   questions. If the block is missing or can't be read, it falls back to four default questions.
+3. **The gaps interview.** The person answers the 3 to 5 questions (each optional).
+4. **Writing.** "Write agent files" sends a follow-up in the same thread
+   (`POST /v1/runs/:id/messages`, `permission_mode: acceptEdits`), so the same agent, worktree and
+   context write `brain/facts.md`, `brain/projects/<slug>.md` and `brain/decisions.md` from what it
+   read plus the answers. Every line drafted from the repo ends with its source in brackets, for
+   example `[README.md]`, `[docs/setup.md]` or `[commit 3f2a1c9]`; lines from answers end with
+   `[you, YYYY-MM-DD]`. It also writes `AGENTS.md`, `brain/me.md` and `brain/voice.md` when they
+   don't exist. It never changes an existing file, except appending `@AGENTS.md` to a `CLAUDE.md`
+   that doesn't mention it. When what it read disagrees with itself or with an answer (two
+   different test commands, a rule in `CLAUDE.md` that the README contradicts), it lists that
+   under `## Conflicts` in `brain/decisions.md` for the person to settle, and doesn't pick one.
+5. **Delivery.** As for new projects: a pull request when the run succeeds, with a description
+   that lists every file added or appended to and the conflicts, so the pull request's diff is the
+   whole change.
+
+### Where the code goes
+
+- `web/src/lib/sf/agentFiles.ts`: the questions, the tree preview, the task text for each run,
+  reading the JSON block out of a reply, and which repos can have a pull request. Plain functions,
+  no Svelte, so they can be tested with `node --test`.
+- `web/src/lib/sf/agentFiles.svelte.ts`: the runs waiting for a pull request, kept in
+  `localStorage`, and the watcher that asks for it once a run succeeds (once per run).
+- `web/src/lib/sf/ui/AgentFilesInterview.svelte`: the question list, shared by both flows.
+- `web/src/lib/sf/ui/AddAgentFiles.svelte`: the existing-project dialog.
+- Changes to `NewProject.svelte` (the switch, preview and the extra steps), `RunList.svelte` (the
+  menu item) and the layout (mounting the dialog and the watcher).
+
+### Tests
+
+- `node --test web/src/lib/sf/agentFiles.test.ts`: the task text carries every answer and the
+  "never overwrite" rule, skipped answers are left out, the JSON block parses (and a broken one
+  falls back), question counts stay within 3 to 5, and the remote check.
+- `pnpm --dir web check` and `pnpm --dir web build`.
+- By hand against a mock API: the switch default for empty and clone, the interview, the first
+  brief, the existing-project dialog with a reply that has the block and one that doesn't.
 
 ## Later phases
 

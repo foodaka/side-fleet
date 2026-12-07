@@ -39,6 +39,9 @@
 	import ChevronsDownUp from '@lucide/svelte/icons/chevrons-down-up';
 	import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
 	import ListFilter from '@lucide/svelte/icons/list-filter';
+	import FileText from '@lucide/svelte/icons/file-text';
+	import { briefs } from '../briefs.svelte';
+	import { briefFileName, briefsHref } from '../briefs';
 
 	let { query = '', activeId = null }: { query?: string; activeId?: string | null } = $props();
 
@@ -127,7 +130,7 @@
 	const q = $derived(query.trim().toLowerCase());
 	// Archived tasks are searched too once their list has been opened.
 	const matches = $derived(
-		q ? [...fleet.runs, ...(fleet.archived ?? [])].filter((r) => [r.task, repoLabel(r.repo), r.worker_id ?? '', fleet.workerName(r.latest_worker_id)].some((s) => s.toLowerCase().includes(q))) : []
+		q ? [...fleet.runs, ...(fleet.archived ?? [])].filter((r) => [r.task, repoLabel(r.repo), r.worker_id ?? '', fleet.workerName(r.latest_worker_id), r.brief?.path ?? '', r.brief?.title ?? ''].some((s) => s.toLowerCase().includes(q))) : []
 	);
 
 	// Threads waiting on you first, then running, then queued, then those scheduled for later (soonest first).
@@ -269,6 +272,12 @@
 				</span>
 				{/if}
 			</span>
+			{#if briefs.available && r.brief?.path}
+				<span class="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground" title="From brief {r.brief.path}">
+					<span class="shrink-0 rounded bg-muted px-1 py-px text-[10px] font-medium text-foreground/80">Brief</span>
+					<span class="truncate font-mono">{briefFileName(r.brief.path)}</span>
+				</span>
+			{/if}
 		</span>
 	</a>
 	<DropdownMenu.Root>
@@ -361,6 +370,11 @@
 				<DropdownMenu.Item disabled={!myRepos.has(g.repo)} onclick={() => (fleet.agentFilesRepo = g.repo)}>
 					<Sparkles class="size-3.5" /><span class="flex flex-col"><span>Add agent files…</span>{#if !myRepos.has(g.repo)}<span class="text-xs text-muted-foreground">None of your machines online has it</span>{/if}</span>
 				</DropdownMenu.Item>
+				{#if briefs.available}
+					<DropdownMenu.Item onclick={() => void goto(briefsHref(g.repo))}>
+						<FileText class="size-3.5" />Briefs
+					</DropdownMenu.Item>
+				{/if}
 				<DropdownMenu.Separator />
 				<DropdownMenu.Item onclick={() => projects.toggleFolded(g.repo)}>
 					{#if open}<ChevronsDownUp class="size-3.5" />Fold{:else}<ChevronsUpDown class="size-3.5" />Unfold{/if}

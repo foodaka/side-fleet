@@ -32,10 +32,12 @@
 	import { goto } from '$app/navigation';
 	import UsersRound from '@lucide/svelte/icons/users-round';
 	import Boxes from '@lucide/svelte/icons/boxes';
+	import FileText from '@lucide/svelte/icons/file-text';
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import { control } from '#lib/sf/control.svelte';
 	import { agentFilesPr } from '#lib/sf/agentFiles.svelte';
+	import { briefs } from '#lib/sf/briefs.svelte';
 	import { signinLink } from '#lib/sf/signin-link.svelte';
 	import type { LayoutProps } from './$types';
 
@@ -45,14 +47,19 @@
 	// the task list and its "Waiting on you" follow at once rather than on their next poll.
 	onMount(() => inbox.onChange(() => {
 		void control.refresh();
+		void briefs.refresh();
 		void fleet.refresh();
 	}));
-	// Pending approvals show on the sidebar and the collapsed rail.
+	// Pending approvals and active briefs show on the sidebar and the collapsed rail.
 	onMount(() => control.use());
+	onMount(() => briefs.use());
 	$effect(() => {
 		const ready = fleet.loaded && !fleet.needsSignIn;
 		void fleet.orgId;
-		if (ready) untrack(() => void control.refresh());
+		if (ready) untrack(() => {
+			void control.refresh();
+			void briefs.refresh();
+		});
 	});
 	// Signed in with GitHub: your settings follow you to every browser.
 	$effect(() => { if (fleet.me?.user) prefs.connect(); });
@@ -132,6 +139,7 @@
 	}
 	const rail = $derived([
 		{ href: '#/runs', label: 'Overview', icon: LayoutGrid, on: (p: string) => p === '/runs' },
+		...(briefs.available ? [{ href: '#/briefs', label: 'Briefs', icon: FileText, on: (p: string) => p.startsWith('/briefs') }] : []),
 		{ href: '#/pulls', label: 'Pull requests', icon: GitPullRequest, on: (p: string) => p.startsWith('/pulls') },
 		{ href: '#/rooms', label: 'Rooms', icon: Boxes, on: (p: string) => p.startsWith('/rooms') },
 		{ href: '#/machines', label: 'Machines', icon: ServerCog, on: (p: string) => p.startsWith('/machines') },
@@ -197,6 +205,9 @@
 										class="mi-hover relative grid size-8 place-items-center rounded-md {n.on(path) ? 'bg-sidebar-accent text-foreground' : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground'}"
 									>
 										<n.icon size={14} />
+										{#if n.href === '#/briefs' && briefs.activeCount > 0}
+											<span class="absolute top-1 right-1 size-2 rounded-full bg-run" aria-hidden="true"></span>
+										{/if}
 										{#if n.href === '#/control' && control.pending > 0}
 											<span class="absolute top-1 right-1 size-2 rounded-full bg-queue" aria-hidden="true"></span>
 										{/if}
@@ -206,7 +217,7 @@
 									</a>
 								{/snippet}
 							</Tooltip.Trigger>
-							<Tooltip.Content side="right">{n.label}{#if n.href === '#/control' && control.pending}: {control.pending} waiting for approval{/if}{#if n.href === '#/machines' && fleet.updatable.length}: {fleet.updatable.length} can update{/if}</Tooltip.Content>
+							<Tooltip.Content side="right">{n.label}{#if n.href === '#/briefs' && briefs.activeCount}: {briefs.activeCount} running or queued{/if}{#if n.href === '#/control' && control.pending}: {control.pending} waiting for approval{/if}{#if n.href === '#/machines' && fleet.updatable.length}: {fleet.updatable.length} can update{/if}</Tooltip.Content>
 						</Tooltip.Root>
 					{/each}
 				</nav>

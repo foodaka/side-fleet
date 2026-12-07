@@ -36,8 +36,11 @@
 	import DiffViewer, { type DiffScope } from '#lib/sf/diff/DiffViewer.svelte';
 	import DiffStat from '#lib/sf/diff/DiffStat.svelte';
 	import FileDiffIcon from '@lucide/svelte/icons/file-diff';
+	import FileText from '@lucide/svelte/icons/file-text';
 	import Boxes from '@lucide/svelte/icons/boxes';
 	import Avatar from '#lib/sf/ui/Avatar.svelte';
+	import { briefs } from '#lib/sf/briefs.svelte';
+	import { briefFileName, briefsHref } from '#lib/sf/briefs';
 	import type { Room } from '#lib/sf/types';
 
 	let thread = $state<Thread | null>(null);
@@ -322,6 +325,13 @@
 					{#if root.room_id}
 						<a href="#/rooms/{root.room_id}" class="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 hover:text-foreground" title="Open the room">
 							<Boxes class="size-3" /><span class="max-w-[12rem] truncate text-foreground/80">{room?.name ?? 'Room'}</span>
+						</a>
+					{/if}
+					{#if briefs.available && root.brief?.path}
+						<a href={briefsHref(root.repo)} class="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 hover:text-foreground" title="Open briefs for {repoLabel(root.repo)}: {root.brief.path}">
+							<FileText class="size-3 shrink-0" />
+							<span class="font-medium text-foreground/80">Brief</span>
+							<span class="max-w-[14rem] truncate font-mono text-[11.5px]">{briefFileName(root.brief.path)}</span>
 						</a>
 					{/if}
 					{#if thread.machine}

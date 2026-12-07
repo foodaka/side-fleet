@@ -59,6 +59,39 @@ export interface Run {
 	context?: string | null;
 	/** A task scheduled to start later: no machine picks it up before this time. */
 	start_at?: string | null;
+	/** The brief file this task came from, if any (root runs only). */
+	brief?: BriefRef | null;
+}
+
+/** Reference to the brief file a task came from (`briefs/*.md`). */
+export interface BriefRef {
+	path?: string;
+	title?: string;
+	sha256?: string;
+}
+
+/** Pull request summary on a brief row (`GET /v1/briefs`). */
+export interface BriefPr {
+	url: string;
+	state: PullRequest['state'];
+	number?: number;
+	draft?: boolean;
+}
+
+/** Latest root run for one brief file (`GET /v1/briefs`). */
+export interface BriefRow {
+	repo: string;
+	path: string;
+	title?: string | null;
+	sha256?: string | null;
+	run_id: string;
+	state: RunStatus;
+	agent?: AgentId;
+	model?: string | null;
+	worker_id?: string | null;
+	created_at: string;
+	finished_at?: string | null;
+	pr?: BriefPr | null;
 }
 
 export interface PullRequest {

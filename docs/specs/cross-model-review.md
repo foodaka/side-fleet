@@ -19,11 +19,13 @@ The person gets one notification instead of two, and it already says whether the
 1. I turn on review for a project once. From then on, every task in that repo that finishes is
    reviewed by a different agent before I'm notified.
 2. When I start a single task I can turn review on or off for that task, or pick the reviewer.
-3. On any finished thread, review or not, I can press "Review now".
+3. On any finished thread, review or not, I can press "Review", and again after the fixes. The same
+   button sits next to the pull request wherever the page shows one.
 4. The review reads my task's own success criteria, runs the repo's checks, and reads
    `brain/taste.md` or `AGENTS.md` when they exist. Its verdict is one of ship, fix or start over,
    with reasons I can read on the phone.
-5. When the verdict is fix, one tap sends the reasons back to the agent that did the work.
+5. When the verdict is fix (or start over), one tap on "Fix this" sends the reasons back to the agent
+   that did the work, in the same worktree, as a new message. Only I start it.
 6. If the reviewer I want isn't installed or is signed out on that machine, another agent reviews
    instead and the thread says so. If no other agent is there, the thread says the review was
    skipped and why, and I'm notified as usual.
@@ -101,7 +103,9 @@ in `after_finish` are logged and never fail the worker's finish call.
 ## No loops
 
 - A review run is never reviewed (`review_of IS NOT NULL` is excluded).
-- Nothing is ever sent back to the work agent automatically. "Send to Claude Code" is a button.
+- Nothing is ever sent back to the work agent automatically. "Fix this" is a button, and only a
+  person presses it. A run started by "Fix this" is a normal work run: it is reviewed again only
+  when the thread's own setting says so, and it never starts another "Fix this".
 - At most `MAX_AUTO_REVIEWS` automatic reviews per thread; "Review now" is still allowed after
   that, up to `MAX_REVIEWS = 6` in total.
 - If the person sends the findings back and that run succeeds, it is reviewed again (that's the
@@ -238,11 +242,11 @@ All copy short, plain, sentence case, no em dashes.
      note when there is one.
    - A new `VerdictCard.svelte` under it: the verdict as a coloured pill (ship green, fix amber,
      start over red, unknown grey), the summary, the reasons as a list, the checks with a tick or
-     cross. For fix and start over, a button "Send to <work agent>" that posts a follow-up with
-     the work agent and a message listing the reasons ("A review by Codex found these. Fix them,
-     then run the checks again: ..."). For unknown, the button is hidden.
-   - "Review now" in the thread's actions when the thread is finished and has fewer than
-     `MAX_REVIEWS` reviews, with a small menu to pick the reviewer (default: the pairing).
+     cross. For fix and start over, the "Fix this" action (see On-demand review and "Fix this").
+     For unknown, the button is hidden.
+   - "Review" in the thread's actions when the thread is finished and has fewer than
+     `MAX_REVIEWS` reviews, with a small menu to pick the reviewer (default: the pairing). See
+     On-demand review and "Fix this".
    - A thread toggle "Review when it finishes" (calls `PUT /v1/runs/:id/review`).
    - The `review_skipped` note, muted, under the work run's turn.
 3. **Task list** (`RunList.svelte`): while a review is queued or running, the status reads
@@ -258,9 +262,74 @@ All copy short, plain, sentence case, no em dashes.
 
 The Mac app and the MCP server are out of scope for this PR (they ignore the new fields).
 
+## On-demand review and "Fix this"
+
+Two actions a person starts by hand. Neither changes the thread's review setting, and neither
+runs unless someone presses it.
+
+### Review button
+
+`POST /v1/runs/:id/review` (above) already starts a review on demand. This section makes it a
+first-class button and closes its gaps.
+
+- **Where it shows.** On the thread page, in the header actions (label "Review"; "Review again"
+  when the latest work run already has a review). In the pull request section of a thread that has
+  a pull request, next to the checks. On each row of the Pull requests page that belongs to a
+  thread that can be reviewed. All three call the same endpoint with the thread's root run id.
+- **When it is available.** The thread is finished, its latest work run succeeded, and the thread
+  has fewer than `MAX_REVIEWS` reviews. It works whatever the project or thread review setting is,
+  also when it is off. It can be pressed again after fixes: each press is a new review of the
+  latest work run. While a review or a message is queued or running the button is disabled with
+  the reason.
+- **Reviewer.** Default is the opposite-model pairing (the project's pairing, else the default
+  table). A small menu lists the other agents, those not installed on the thread's machine, signed
+  out, at a limit or suspended are disabled with the reason, and the work agent is not offered.
+  Choosing one sends `{agent, model?, effort?}`.
+- **Result.** The review is a run in the same thread, like an automatic one, and its verdict card
+  lands on the thread the same way. The inbox and push work as for automatic reviews.
+- **Same checks as other run actions.** The server checks, in this order: the caller owns the
+  thread (`own_thread`), the run limit (`check_run_limit`), and full access on the work run's
+  permission mode for API tokens (`check_full_access`). The token scope is `tasks`. Errors: 404
+  (not your thread), 409 (running, no successful work run, cap reached, run limit), 400 (bad agent,
+  or one not on the machine), 403 (token without full access).
+
+### Fix this
+
+`POST /v1/runs/:id/fix`, scope `tasks`, no body. `:id` is a review run, or any run of the thread
+(then the thread's latest review run is used). It queues a follow-up for the agent that did the
+work, with the reviewer's findings as the message.
+
+- **What it needs.** The review run succeeded and its stored verdict is `fix` or `start_over`.
+  Otherwise 409 ("the review found nothing to fix", or "the review has no verdict").
+- **Only on the latest review.** The review must be of the thread's latest work run and no run of
+  the thread may have been created after it (queued, running or finished: a reply, a fix, another
+  review). Otherwise 409 ("something already ran after this review"). This also makes a double tap
+  safe. The check and the insert run under the lock on the thread's root run, as for reviews.
+- **Who runs it.** The latest work run's agent, model, effort, permission mode and failover, on
+  the same machine and the same worktree and branch (follow-ups are pinned there, with the work
+  agent's own session). `created_by` is the caller. `review_of` is null: it is a work run. Checks
+  as for the Review button (`own_thread`, `check_run_limit`, `check_full_access`), and errors from
+  `create_follow_up` mapped as `follow_up` does (409 no session, 400 agent missing, and so on).
+- **The brief.** Built by the server from the stored verdict, never taken from the client:
+  - fix: "A review by <Reviewer> found problems with your last change. Fix them, then run the
+    checks again.", the summary, one bullet per reason, and the failed checks.
+  - start over: "A review by <Reviewer> says this approach should be redone. Start again from the
+    task's goal in this same worktree. You may revert your earlier edits first.", then the same.
+- **No loops.** Nothing calls "Fix this" except a person. The follow-up is reviewed automatically
+  only when the thread's own review setting (resolved at the start, see Turning it on) says so,
+  within `MAX_AUTO_REVIEWS`; if that review says fix again, the card shows "Fix this" again and
+  waits for the next press. A "Fix this" run never starts another one.
+- **Response.** 202 `{id, status}` of the new run.
+
+Web: `VerdictCard.svelte` shows "Fix this" for fix and "Start over" for start over, with the work
+agent's icon and name ("Claude Code"), only on the thread's latest review, only for the thread's
+owner, and only when nothing is running or queued. The page no longer builds the message itself
+(`fixMessage` goes away). After the press the card shows "Sent to Claude Code" and the new run's
+turn appears in the thread. "Review" and "Fix this" errors show as a toast with the server's text.
+
 ## Docs
 
-A "Cross-model review" section in `docs/API.md`: the setting, the endpoints, the events
+A "Cross-model review" section in `docs/API.md`: the setting, the endpoints (including `POST /v1/runs/:id/fix`), the events
 (`review_started`, `review_verdict`, `review_skipped`), the verdict block, the reasons, the cap.
 
 ## Tests
@@ -283,7 +352,14 @@ Integration (`crates/server/tests/api.rs`, with the existing fake worker helpers
 - the reviewer missing on the machine falls back to another agent with `review_started.fell_back`;
   no other agent records `review_skipped` and the thread waits as `finished`.
 - a person's message queued before the work run finishes: no review.
-- `POST /v1/runs/:id/review` on a finished thread with review off; 409 while running.
+- `POST /v1/runs/:id/review` on a finished thread with review off; 409 while running; again after
+  a first review (re-review) and after a fix; the run limit and a token without full access are refused.
+- `POST /v1/runs/:id/fix`: a fix verdict queues a follow-up for the work agent, model and effort, in
+  the same thread and on the same machine, whose message lists the reasons; start over says to start
+  again; ship, unknown and a failed review give 409; a second press and a press after any later run
+  give 409; another org's thread gives 404; a token without full access is refused on a full-access
+  thread; with review off the follow-up isn't reviewed, with auto it is, and a fix verdict on that
+  review does not queue anything by itself.
 - `PUT /v1/runs/:id/review` and `GET/PUT /v1/project-settings`, including validation errors.
 - the migration applies on a fresh database (the test harness does this).
 

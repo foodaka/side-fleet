@@ -2,6 +2,7 @@
 	import * as Tooltip from '#lib/components/ui/tooltip';
 	import { Kbd } from '#lib/components/ui/kbd';
 	import Boxes from '@lucide/svelte/icons/boxes';
+	import FileText from '@lucide/svelte/icons/file-text';
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 	import CircleArrowUp from '@lucide/svelte/icons/circle-arrow-up';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -11,6 +12,7 @@
 	import RunList from './RunList.svelte';
 	import AccountMenu from './AccountMenu.svelte';
 	import { fleet } from '../state.svelte';
+	import { briefs } from '../briefs.svelte';
 	import { control } from '../control.svelte';
 	import { MODES } from '../control';
 
@@ -37,14 +39,16 @@
 	);
 	// Tasks get the room: what needs you comes first, and the pages sit at the foot, above the account
 	// menu that holds setup (team, chat apps, settings).
-	const nav = [
+	const nav = $derived([
 		{ href: '#/runs', label: 'Overview', icon: LayoutGrid, on: (p: string) => p === '/runs' },
+		...(briefs.available ? [{ href: '#/briefs', label: 'Briefs', icon: FileText, on: (p: string) => p.startsWith('/briefs') }] : []),
 		{ href: '#/pulls', label: 'Pull requests', icon: GitPullRequest, on: (p: string) => p.startsWith('/pulls') },
 		{ href: '#/rooms', label: 'Rooms', icon: Boxes, on: (p: string) => p.startsWith('/rooms') },
 		{ href: '#/machines', label: 'Machines', icon: ServerCog, on: (p: string) => p.startsWith('/machines') }
-	];
+	]);
 
 	$effect(() => control.use());
+	$effect(() => briefs.use());
 
 	function onkeydown(e: KeyboardEvent) {
 		// `/` jumps to search, unless you're typing somewhere or this copy of the sidebar is hidden.
@@ -117,6 +121,9 @@
 				<a href={n.href} aria-current={n.on(path) ? 'page' : undefined} class={item(n.on(path))}>
 					<n.icon size={14} />
 					<span class="flex-1">{n.label}</span>
+					{#if n.href === '#/briefs' && briefs.activeCount > 0}
+						<span class="tnum inline-flex h-4.5 min-w-5 items-center justify-center rounded-full bg-run-soft px-1.5 text-[11px] font-semibold text-run-ink" aria-label="{briefs.activeCount} running or queued">{briefs.activeCount}</span>
+					{/if}
 					{#if n.href === '#/machines'}
 						<span class="tnum flex items-center gap-1.5 text-[11.5px] font-normal text-muted-foreground" title={connLabel}>
 							{#if fleet.conn === 'unreachable'}

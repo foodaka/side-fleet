@@ -6,14 +6,13 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{bail, Result};
 use clap::ValueEnum;
 use serde_json::{json, Value};
 
-use super::{expand_home, up, worker_env_path};
+use super::{expand_home, fleet, up};
 
 /// Default worker repo scan depth (`sidefleet run --scan-depth`).
 const DEFAULT_SCAN_DEPTH: usize = 3;
@@ -36,7 +35,7 @@ const TPL_EXAMPLE_EVAL_GRADER: &str = include_str!("../templates/init/evals/exam
 const TPL_EXAMPLE_EVAL_CASE: &str = include_str!("../templates/init/evals/example-eval/cases/001-example.md");
 const TPL_EXAMPLE_EVAL_GITKEEP: &str = include_str!("../templates/init/evals/example-eval/results/.gitkeep");
 const TPL_BRIEFS_README: &str = include_str!("../templates/init/briefs/README.md");
-const TPL_BRIEFS_TEMPLATE: &str = include_str!("../templates/init/briefs/TEMPLATE.md");
+pub(crate) const TPL_BRIEFS_TEMPLATE: &str = include_str!("../templates/init/briefs/TEMPLATE.md");
 const TPL_BRIEFS_DONE_GITKEEP: &str = include_str!("../templates/init/briefs/done/.gitkeep");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -188,7 +187,7 @@ pub async fn run(cli: InitCli) -> Result<bool> {
     } else {
         apply(&actions, &root)
     };
-    let is_git = checkout_root(&root).is_some();
+    let is_git = fleet::checkout_root(&root).is_some();
     let fleet = if cli.no_fleet_check {
         None
     } else {
@@ -501,45 +500,6 @@ pub fn apply(actions: &[Action], root: &Path) -> Report {
 
 // ---- Sidefleet connection check ----
 
-/// The top of the git checkout `dir` is in.
-fn checkout_root(dir: &Path) -> Option<&Path> {
-    dir.ancestors().find(|d| d.join(".git").exists())
-}
-
-fn origin_remote_url(root: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["config", "--get", "remote.origin.url"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!url.is_empty()).then_some(url)
-}
-
-fn parse_env_file(contents: &str) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for line in contents.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
-            let val = v.trim().trim_matches('"').trim_matches('\'');
-            if !key.is_empty() {
-                map.insert(key.to_string(), val.to_string());
-            }
-        }
-    }
-    map
-}
-
 fn tilde_display(p: &Path) -> String {
     let s = up::tilde(p);
     if s == "~/" {
@@ -578,13 +538,6 @@ fn check_worker_coverage(worker_env: &HashMap<String, String>, repo_root: &Path)
     } else {
         WorkerCoverage::Included { repos_display, depth }
     }
-}
-
-fn env_nonempty(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
 }
 
 fn agents_from_value(agents_val: &Value) -> Vec<String> {
@@ -628,37 +581,22 @@ fn parse_online_machines(val: &Value, repo_id: &str) -> Result<Vec<OnlineMachine
     Ok(machines)
 }
 
-/// Why the fleet check failed, without the address, which may hold a password.
-fn request_error(e: reqwest::Error) -> String {
-    if e.is_timeout() {
-        "the control plane didn't answer within 5 seconds".into()
-    } else if e.is_connect() {
-        "couldn't reach the control plane".into()
-    } else if e.is_builder() {
-        "the control plane's address or the API token isn't valid".into()
-    } else if e.is_decode() {
-        "invalid JSON response".into()
-    } else {
-        e.without_url().to_string()
-    }
-}
-
 async fn check_remote_fleet(control_url: &str, token: &str, repo_id: &str) -> RemoteCheck {
     let client = match reqwest::Client::builder().timeout(Duration::from_secs(5)).build() {
         Ok(c) => c,
-        Err(e) => return RemoteCheck::Error(request_error(e)),
+        Err(e) => return RemoteCheck::Error(fleet::request_error(e, 5)),
     };
     let url = format!("{}/v1/workers", control_url.trim_end_matches('/'));
     let resp = match client.get(&url).bearer_auth(token).send().await {
         Ok(r) => r,
-        Err(e) => return RemoteCheck::Error(request_error(e)),
+        Err(e) => return RemoteCheck::Error(fleet::request_error(e, 5)),
     };
     if !resp.status().is_success() {
         return RemoteCheck::Error(format!("HTTP {}", resp.status()));
     }
     let val: Value = match resp.json().await {
         Ok(v) => v,
-        Err(e) => return RemoteCheck::Error(request_error(e)),
+        Err(e) => return RemoteCheck::Error(fleet::request_error(e, 5)),
     };
     match parse_online_machines(&val, repo_id) {
         Ok(machines) => RemoteCheck::Machines(machines),
@@ -668,16 +606,9 @@ async fn check_remote_fleet(control_url: &str, token: &str, repo_id: &str) -> Re
 
 /// Inspect repo identity, local worker settings, and optionally online fleet machines.
 pub async fn fleet_report(root: &Path) -> FleetReport {
-    let checkout = checkout_root(root);
-    let origin = checkout.and_then(origin_remote_url);
-    let repo_identity = origin.as_deref().and_then(sidefleet_worker::detect::identity_for);
-
-    let env_path = worker_env_path();
-    let worker_env = if env_path.exists() {
-        std::fs::read_to_string(&env_path).ok().map(|s| parse_env_file(&s))
-    } else {
-        None
-    };
+    let checkout = fleet::checkout_root(root);
+    let (has_origin, repo_identity) = fleet::repo_identity(root);
+    let worker_env = fleet::read_worker_env();
 
     let worker = match (&worker_env, checkout) {
         (None, _) => WorkerCoverage::NotConnected,
@@ -685,21 +616,15 @@ pub async fn fleet_report(root: &Path) -> FleetReport {
         (Some(vars), Some(checkout)) => check_worker_coverage(vars, checkout),
     };
 
-    let control_url = env_nonempty("SIDEFLEET_CONTROL_URL").or_else(|| {
-        worker_env
-            .as_ref()
-            .and_then(|vars| vars.get("SIDEFLEET_CONTROL"))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-    });
-    let api_token = env_nonempty("SIDEFLEET_API_TOKEN");
+    let control_url = fleet::control_url(worker_env.as_ref());
+    let api_token = fleet::api_token();
 
     let remote = match (api_token.as_deref(), control_url.as_deref(), repo_identity.as_deref()) {
         (Some(token), Some(url), Some(id)) => check_remote_fleet(url, token, id).await,
         _ => RemoteCheck::Skipped,
     };
 
-    FleetReport { has_origin: origin.is_some(), repo_identity, worker, remote }
+    FleetReport { has_origin, repo_identity, worker, remote }
 }
 
 // ---- formatting ----
@@ -712,11 +637,8 @@ fn format_fleet_lines(fleet: &FleetReport) -> Vec<String> {
     let mut lines = Vec::new();
     match &fleet.repo_identity {
         Some(id) => lines.push(format!("  This repo: {id}")),
-        None if fleet.has_origin => lines.push("  The `origin` remote isn't on a git host, so Sidefleet machines can't match this repo across machines.".into()),
-        None => lines.push(
-            "  No `origin` remote yet, so Sidefleet machines can't match this repo across machines. Add one with `git remote add origin <url>`."
-                .into(),
-        ),
+        None if fleet.has_origin => lines.push(format!("  {}", fleet::LOCAL_ORIGIN_MSG)),
+        None => lines.push(format!("  {}", fleet::NO_ORIGIN_MSG)),
     }
     match &fleet.worker {
         WorkerCoverage::NotConnected => {
@@ -983,39 +905,9 @@ fn format_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fleet::test_env::{EnvGuard, ENV_LOCK};
     use std::collections::BTreeMap;
     use std::time::SystemTime;
-
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    struct EnvGuard {
-        saved: Vec<(String, Option<std::ffi::OsString>)>,
-    }
-
-    impl EnvGuard {
-        fn set(pairs: &[(&str, Option<&str>)]) -> Self {
-            let mut saved = Vec::new();
-            for (k, v) in pairs {
-                saved.push(((*k).to_string(), std::env::var_os(k)));
-                match v {
-                    Some(val) => std::env::set_var(k, val),
-                    None => std::env::remove_var(k),
-                }
-            }
-            Self { saved }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (k, prev) in &self.saved {
-                match prev {
-                    Some(val) => std::env::set_var(k, val),
-                    None => std::env::remove_var(k),
-                }
-            }
-        }
-    }
 
     fn default_opts(project: &str) -> PlanOpts {
         PlanOpts {

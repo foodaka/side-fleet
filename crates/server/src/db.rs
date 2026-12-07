@@ -47,6 +47,7 @@ fn row_to_run(r: &PgRow) -> Run {
         room_id: r.get("room_id"),
         start_at: r.get("start_at"),
         enforcement: None,
+        brief: r.get("brief"),
     }
 }
 
@@ -204,7 +205,7 @@ fn row_to_worker(r: &PgRow) -> Worker {
 }
 
 const RUN_COLS: &str =
-    "id, task, agent, model, effort, repo, status, worker_id, stop_requested, created_at, started_at, finished_at, result, parent_id, session_id, resume_session_id, pinned_worker_id, permission_mode, isolation, failover, moved_from, resume_from_branch, images, files, kind, restore_to, forked_from, fork_commit, context, archived_at, snoozed_until, pinned_at, pr, created_by, room_id, start_at";
+    "id, task, agent, model, effort, repo, status, worker_id, stop_requested, created_at, started_at, finished_at, result, parent_id, session_id, resume_session_id, pinned_worker_id, permission_mode, isolation, failover, moved_from, resume_from_branch, images, files, kind, restore_to, forked_from, fork_commit, context, archived_at, snoozed_until, pinned_at, pr, created_by, room_id, start_at, brief";
 
 /// Append an event inside `tx`. The caller must already hold the run row lock
 /// (`SELECT ... FOR UPDATE`) so seq assignment is serialised per run.
@@ -262,16 +263,33 @@ pub struct NewRun<'a> {
     pub resume_from_branch: Option<&'a str>,
     /// Start later: no machine claims it before then.
     pub start_at: Option<DateTime<Utc>>,
+    /// Brief file metadata (`{path, title, sha256}`), root runs only.
+    pub brief: Option<Value>,
+    /// Queue a brief again even when its latest task succeeded.
+    pub again: bool,
 }
 
-pub async fn create_run(pool: &PgPool, org: Uuid, new: NewRun<'_>) -> sqlx::Result<(Run, RunEvent)> {
-    let NewRun { task, agent, model, effort, repo, permission_mode, isolation, pinned_worker_id, failover, images, files, created_by, room_id, context, resume_from_branch, start_at } = new;
+pub enum CreateRunOutcome {
+    Created(Box<(Run, RunEvent)>),
+    BriefConflict { run_id: Uuid, message: &'static str },
+}
+
+pub async fn create_run(pool: &PgPool, org: Uuid, new: NewRun<'_>) -> sqlx::Result<CreateRunOutcome> {
+    let NewRun { task, agent, model, effort, repo, permission_mode, isolation, pinned_worker_id, failover, images, files, created_by, room_id, context, resume_from_branch, start_at, brief, again } = new;
     let id = Uuid::new_v4();
     let mut tx = pool.begin().await?;
+    let conflict = match brief.as_ref().and_then(|b| b["path"].as_str()) {
+        Some(path) => crate::briefs::lock_and_find_conflict(&mut tx, org, repo, path, again).await?,
+        None => None,
+    };
+    if let Some((run_id, message)) = conflict {
+        tx.commit().await?;
+        return Ok(CreateRunOutcome::BriefConflict { run_id, message });
+    }
     let row = sqlx::query(&format!(
         "INSERT INTO runs (id, task, model, repo, status, permission_mode, isolation, pinned_worker_id, agent, failover, images, org_id, effort,
-                           created_by, room_id, context, resume_from_branch, start_at)
-         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING {RUN_COLS}"
+                           created_by, room_id, context, resume_from_branch, start_at, brief)
+         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING {RUN_COLS}"
     ))
     .bind(id)
     .bind(task)
@@ -290,6 +308,7 @@ pub async fn create_run(pool: &PgPool, org: Uuid, new: NewRun<'_>) -> sqlx::Resu
     .bind(context)
     .bind(resume_from_branch)
     .bind(start_at)
+    .bind(brief)
     .fetch_one(&mut *tx)
     .await?;
     let mut run = row_to_run(&row);
@@ -301,7 +320,7 @@ pub async fn create_run(pool: &PgPool, org: Uuid, new: NewRun<'_>) -> sqlx::Resu
     }
     let ev = append_event_locked(&mut tx, id, "status", &payload).await?;
     tx.commit().await?;
-    Ok((run, ev))
+    Ok(CreateRunOutcome::Created(Box::new((run, ev))))
 }
 
 /// Start a scheduled task now instead of at its time. Returns the run (unchanged

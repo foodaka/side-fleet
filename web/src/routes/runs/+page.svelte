@@ -1,6 +1,9 @@
 <script lang="ts">
 	import { fleet } from '#lib/sf/state.svelte';
+	import { briefs } from '#lib/sf/briefs.svelte';
+	import { briefFileName, runDisplayTitle } from '#lib/sf/briefs';
 	import { agentModel, duration, money, rel, repoLabel, scheduled, startTime } from '#lib/sf/format';
+	import FileText from '@lucide/svelte/icons/file-text';
 	import StatusPill from '#lib/sf/ui/StatusPill.svelte';
 	import StatusDot from '#lib/sf/ui/StatusDot.svelte';
 	import type { RunSummary } from '#lib/sf/types';
@@ -88,8 +91,15 @@
 			{@const cost = Number(r.result?.total_cost_usd)}
 			<a href="#/runs/{r.id}" class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 border-b px-5 py-3 last:border-b-0 hover:bg-accent/40 md:grid-cols-[minmax(0,1fr)_9rem_8.5rem_5rem_5rem_6rem]">
 				<span class="min-w-0">
-					<span class="block truncate text-[13.5px] font-medium">{r.task}</span>
+					<span class="block truncate text-[13.5px] font-medium">{runDisplayTitle(r)}</span>
 					<span class="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+						{#if briefs.available && r.brief?.path}
+							<span class="inline-flex max-w-[14rem] min-w-0 items-center gap-1 rounded bg-muted px-1.5 py-px text-[11px] text-foreground/80" title="From brief {r.brief.path}">
+								<FileText class="size-3 shrink-0 text-muted-foreground" />
+								<span class="shrink-0 font-medium">Brief</span>
+								<span class="truncate font-mono text-muted-foreground max-sm:hidden">{briefFileName(r.brief.path)}</span>
+							</span>
+						{/if}
 						<span class="truncate font-mono text-[11.5px]">{repoLabel(r.repo)}</span>
 						<span class="shrink-0 max-sm:hidden">{agentModel(r.agent, r.model)}</span>
 						{#if r.follow_ups}<span class="tnum shrink-0 max-sm:hidden">{r.follow_ups + 1} messages</span>{/if}

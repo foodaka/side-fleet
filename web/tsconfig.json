@@ -2,6 +2,8 @@
 	"extends": "$app/tsconfig",
 	"compilerOptions": {
 		"strict": true,
+		"noEmit": true,
+		"allowImportingTsExtensions": true,
 		"types": ["node"],
 		"paths": {
 			"#lib": ["./src/lib/index.ts"],

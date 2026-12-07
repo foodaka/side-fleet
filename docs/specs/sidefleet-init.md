@@ -444,17 +444,11 @@ ever committed to their main branch.
 
 These turn the folder into the loop: brief, run, review, score, learn. Each needs its own spec.
 
-**Phase 2: briefs backlog.** `sidefleet brief add "<title>"` writes a brief from the template;
-`sidefleet brief queue` sends every brief not yet in `done/` to `POST /v1/runs` (repo by identity,
-the brief as the task, `isolation: worktree`). Idle machines already pull work, so the existing
-least-busy rules spread briefs across the fleet. The control plane records which brief file a run
-came from so the page can show the backlog.
+**Phase 2: briefs backlog.** Specified in [briefs-backlog.md](briefs-backlog.md): `sidefleet brief
+add`, `list`, `queue` and `done`, the brief a task came from on the control plane, and a Briefs page.
 
-**Phase 3: a reviewer on a different model.** When a run finishes, start a second run in the same
-thread with another agent (for example Codex reviewing Claude Code), told to check the change
-against the brief's "How to check", the repo's checks and `brain/taste.md`. Its verdict goes on the
-thread before anything reaches the person's phone. Uses the existing agent switch in
-`POST /v1/runs/:id/messages`.
+**Phase 3: a reviewer on a different model.** Its own feature, specified in
+[cross-model review (PR 151)](https://github.com/foodaka/side-fleet/pull/151) and built on `main`.
 
 **Phase 4: evals.** `sidefleet eval run <name>` runs each case through an agent on a machine,
 grades it against `grader.md` with a second model, and writes `evals/<name>/results/<date>.md`

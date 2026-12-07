@@ -91,7 +91,7 @@ what it can call; anything else answers `403`:
 
 | Scope | Can |
 |---|---|
-| `read` | `GET` runs, threads, events, approvals, images, files, workers, repos and project icons; `GET /v1/me` shows the token's name and scope |
+| `read` | `GET` runs, threads, events, approvals, images, files, workers, repos, project icons and briefs; `GET /v1/me` shows the token's name and scope |
 | `tasks` | also start runs (now or later), send messages, stop, start early, restore, fork, open PRs, archive, snooze, pin and set project icons; never with full access (`bypassPermissions`), including a reply or fork that would keep a thread's full access without naming another `permission_mode` |
 | `full` | also approve or deny tool calls, and use full access |
 
@@ -160,7 +160,7 @@ go into a path.
 
 | Method | Path | |
 |---|---|---|
-| `POST` | `/v1/runs` `{task, agent?, model, effort?, repo, permission_mode?, isolation?, worker_id?, failover?, images?, files?, start_at?}` | `202 {id, status}`; agent is `claude` (default), `codex`, `opencode` or `antigravity`; for `claude` the model is one of `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, for the others any model id the machine offers, or empty for its default; `effort` (reasoning) is for `claude` one of `low`, `medium`, `high`, `xhigh`, `max` (its `--effort`), `ultrathink` or `ultracode` (keywords added to the message; ultracode also runs at `xhigh`), for `codex` one of `minimal`, `low`, `medium`, `high`, `xhigh` (its `model_reasoning_effort`), absent for the agent's default, and not accepted for `opencode`; mode one of `acceptEdits`, `bypassPermissions`, `plan`, `ask` (Claude Code only; `400` with another agent), `default`, `dontAsk`; isolation `worktree` (default) or `checkout`; `worker_id` pins the run to that machine (any machine with the repo when omitted); `failover: true` moves the run to another machine if its machine drops, pushing checkpoints of its branch to `origin` (see step 4; default false; follow-ups inherit it); `images` is up to 8 `{media_type, data}` (base64 PNG, JPEG, GIF or WebP, 10 MB each) for the agent to look at; the run lists them as `images: [{id, media_type, bytes}]`; `files` is up to 8 `{name, media_type?, data}` (base64, any type such as markdown, text, code or PDF, 10 MB each) for the agent to read; the name keeps only its last path part, and the run lists them as `files: [{id, name, media_type, bytes}]`; `start_at` (RFC 3339) starts the task later: it stays `queued` and no machine claims it before then (at most 30 days ahead, `400` past that or in a room; a time already past means now), and the run lists it as `start_at` |
+| `POST` | `/v1/runs` `{task, agent?, model, effort?, repo, permission_mode?, isolation?, worker_id?, failover?, images?, files?, start_at?, brief?, again?}` | `202 {id, status}`; agent is `claude` (default), `codex`, `opencode` or `antigravity`; for `claude` the model is one of `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, for the others any model id the machine offers, or empty for its default; `effort` (reasoning) is for `claude` one of `low`, `medium`, `high`, `xhigh`, `max` (its `--effort`), `ultrathink` or `ultracode` (keywords added to the message; ultracode also runs at `xhigh`), for `codex` one of `minimal`, `low`, `medium`, `high`, `xhigh` (its `model_reasoning_effort`), absent for the agent's default, and not accepted for `opencode`; mode one of `acceptEdits`, `bypassPermissions`, `plan`, `ask` (Claude Code only; `400` with another agent), `default`, `dontAsk`; isolation `worktree` (default) or `checkout`; `worker_id` pins the run to that machine (any machine with the repo when omitted); `failover: true` moves the run to another machine if its machine drops, pushing checkpoints of its branch to `origin` (see step 4; default false; follow-ups inherit it); `images` is up to 8 `{media_type, data}` (base64 PNG, JPEG, GIF or WebP, 10 MB each) for the agent to look at; the run lists them as `images: [{id, media_type, bytes}]`; `files` is up to 8 `{name, media_type?, data}` (base64, any type such as markdown, text, code or PDF, 10 MB each) for the agent to read; the name keeps only its last path part, and the run lists them as `files: [{id, name, media_type, bytes}]`; `start_at` (RFC 3339) starts the task later: it stays `queued` and no machine claims it before then (at most 30 days ahead, `400` past that or in a room; a time already past means now), and the run lists it as `start_at`; `brief` (`{path, title, sha256}`) links a root run to a markdown brief file (see [Briefs](#briefs); `400` on invalid fields or in a room; `409 {error, run_id}` when already active or already succeeded without `again: true`) |
 | `GET` | `/v1/runs?limit=50` | threads (root runs) with `thread_status`, `follow_ups`, `last_activity_at`; pinned threads first, then by `last_activity_at`. A queued thread that can't start now has `blocked`: every online machine that could run it has the agent suspended (`{reason: "agent_suspended", agent_id, agent, agent_name, machine, worker_id, by, why, at}`), or has all its task slots taken (`{reason: "busy", machine, worker_id, busy, slots, machines, holders: [{task_id, title, waiting_on_you}]}`, the tasks waiting for your approval first) |
 | `GET` | `/v1/runs/:id` | the run |
 | `GET` | `/v1/runs/:id/thread` | all runs in the thread, root first |
@@ -180,6 +180,7 @@ go into a path.
 | `POST` | `/v1/runs/:id/pin` `{pinned}` | `200` with the thread's root run: its `pinned_at` is when it was pinned, or `null` once unpinned. Any run of the thread may be named. A pin belongs to the thread, so everyone in the org sees it; `GET /v1/runs` lists pinned threads first, so the limit never leaves one out, and the page keeps them in a Pinned section at the top |
 | `GET` | `/v1/project-icons` | the icons set for this org's projects (repos): `[{repo, kind, value, updated_at}]`. `kind` is `emoji` (value: the emoji), `letter` (value: the tile colour, `#rrggbb`) or `image` (value: a PNG, JPEG or WebP `data:` URL, at most 48 KB). A repo with none set gets a default the page picks |
 | `PUT` | `/v1/project-icons` `{repo, icon: {kind, value} \| null}` | set a repo's icon for everyone in the org, or `null` to go back to the default; `200` with every icon, as `GET` answers. `400` for a malformed icon |
+| `GET` | `/v1/briefs?repo=<identity>` | latest root run for each brief file in this org (see [Briefs](#briefs)); `repo` is optional, newest first, at most 500 |
 | `GET` | `/v1/workers` | machines with capabilities, `online` (heartbeat < 45 s) and `limited_until` (`{agent: time}` for agents whose usage limit the machine hit) |
 | `DELETE` | `/v1/workers/:id` | forget a machine (frees a plan slot); `409` while it runs a task |
 | `POST` | `/v1/workers/:id/new-repos` `{name, url?}` | `202 {id, name}`: ask one of your machines to start a project in its repos folder: an empty git repo with a README and a first commit, or a clone of `url` (`https://`, `ssh://`, `git://` or `git@host:path`; `name` defaults to the URL's last part). Only the machine's owner may; `409` when it's offline, already making that name, or too old (no `capabilities.new_repos_root`); `400` for a bad name or URL |
@@ -224,6 +225,69 @@ the database), `GET /v1/auth` (which sign-in methods are on), `GET /v1/me` (the 
 their orgs; `401` when signed out), `GET /auth/github/login` and `/auth/github/callback`,
 `POST /auth/logout`, `POST /v1/enroll` and `GET /v1/enroll/:id` (a machine asking to join, and
 polling with its secret).
+
+## Briefs
+
+Tasks queued from a repo's `briefs/` folder (for example with `sidefleet brief queue`) carry
+`brief` on `POST /v1/runs`:
+
+```json
+{
+  "path": "briefs/2026-12-07-fix-login.md",
+  "title": "Fix the login redirect",
+  "sha256": "0123456789abcdef..."
+}
+```
+
+- **Validation (`400`).** `path` must be strictly `briefs/<name>.md` (relative, lowercase `.md`,
+  no subfolders or `..`, no control characters, at most 300 bytes). `title` is at most 300
+  characters. `sha256` is 64 hex characters or empty (stored lowercase). `brief` is for root runs
+  only and is not allowed on room tasks (`POST /v1/rooms/:id/tasks`).
+- **State.** A brief's `state` is `running` or `queued` when any run in its thread is active
+  (`running` first), else the status of the thread's latest `kind = 'agent'` run. Auxiliary runs
+  (`pr`, `merge`, `integrate`, `handoff`, `restore`) therefore do not overwrite a finished or failed
+  agent result.
+- **Duplicate guard (`409`).** Checked atomically inside the run-creation transaction (serialised
+  per org, repo and path). When another root run in the org has the same `repo` and `brief.path`
+  and its state is `queued` or `running`, `POST /v1/runs` answers
+  `409 {"error": "this brief is already queued", "run_id": "<uuid>"}`. When its latest root run's
+  state is `succeeded`, it answers `409 {"error": "this brief already succeeded", "run_id": "<uuid>"}`
+  unless the request sets `again: true`. Failed and stopped briefs can be queued again without
+  `again`. Archived threads still participate in the guard.
+- **On runs and inbox.** Root runs created with a brief return `brief: {path, title, sha256}` in
+  `GET /v1/runs`, `GET /v1/runs/:id` and `GET /v1/runs/:id/thread` (omitted when null). Inbox items
+  and web push notifications use `brief.title` when present.
+- **Listing.** `GET /v1/briefs?repo=<identity>` (allowed for `read` API tokens; `repo` optional)
+  returns the latest root run for each `(repo, brief.path)` in the caller's org, leaving out
+  archived threads that are no longer active, newest first, up to 500:
+
+```json
+[
+  {
+    "repo": "github.com/foodaka/side-fleet",
+    "path": "briefs/2026-12-07-fix-login.md",
+    "title": "Fix the login redirect",
+    "sha256": "0123456789abcdef...",
+    "run_id": "0b0b8a5e-0000-0000-0000-000000000000",
+    "state": "succeeded",
+    "agent": "claude",
+    "model": "sonnet",
+    "worker_id": "mac-mini",
+    "created_at": "2026-12-07T09:00:00Z",
+    "finished_at": "2026-12-07T09:04:12Z",
+    "pr": {
+      "url": "https://github.com/foodaka/side-fleet/pull/42",
+      "state": "open"
+    }
+  }
+]
+```
+
+`state` is the brief state above (`queued`, `running`, `succeeded`, `failed`, `stopped`), `agent`
+and `model` come from the thread's latest agent run, `worker_id` is the latest machine that ran a
+message in the thread (or `null`), `finished_at` is the latest agent run's finish time (or `null`
+while any run in the thread is active), and `pr` is `{url, state}` when the thread has a pull
+request (else `null`).
 
 ## Tool approvals ("Ask me")
 

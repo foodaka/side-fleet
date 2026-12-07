@@ -39,6 +39,9 @@
 	import ChevronsDownUp from '@lucide/svelte/icons/chevrons-down-up';
 	import ChevronsUpDown from '@lucide/svelte/icons/chevrons-up-down';
 	import ListFilter from '@lucide/svelte/icons/list-filter';
+	import FileText from '@lucide/svelte/icons/file-text';
+	import { briefs } from '../briefs.svelte';
+	import { briefFileName, briefsHref, runDisplayTitle } from '../briefs';
 
 	let { query = '', activeId = null }: { query?: string; activeId?: string | null } = $props();
 
@@ -127,7 +130,7 @@
 	const q = $derived(query.trim().toLowerCase());
 	// Archived tasks are searched too once their list has been opened.
 	const matches = $derived(
-		q ? [...fleet.runs, ...(fleet.archived ?? [])].filter((r) => [r.task, repoLabel(r.repo), r.worker_id ?? '', fleet.workerName(r.latest_worker_id)].some((s) => s.toLowerCase().includes(q))) : []
+		q ? [...fleet.runs, ...(fleet.archived ?? [])].filter((r) => [r.task, repoLabel(r.repo), r.worker_id ?? '', fleet.workerName(r.latest_worker_id), r.brief?.path ?? '', r.brief?.title ?? ''].some((s) => s.toLowerCase().includes(q))) : []
 	);
 
 	// Threads waiting on you first, then running, then queued, then those scheduled for later (soonest first).
@@ -191,6 +194,7 @@
 
 {#snippet row(r: RunSummary, detail: boolean, asleep = false, grouped = false, need: InboxItem | null = null)}
 	{@const on = r.id === activeId}
+	{@const title = runDisplayTitle(r)}
 	{@const waiting = on || need ? undefined : inbox.byId.get(r.id)}
 	{@const unread = !on && (!!waiting || !!need || seen.unread(r))}
 	{@const other = !grouped && (byProject || r.repo !== homeRepo)}
@@ -200,7 +204,7 @@
 		href="#/runs/{r.id}"
 		data-run={r.id}
 		aria-current={on ? 'page' : undefined}
-		title={need ? `${r.task}\n${needDetail(need)}` : r.task}
+		title={need ? `${title}\n${needDetail(need)}` : title}
 		class="group flex items-start gap-2.5 rounded-md px-2.5 py-[7px] text-[13px] leading-[18px] transition-colors pointer-coarse:pr-9 {on
 			? 'bg-sidebar-accent text-foreground'
 			: 'text-foreground/80 hover:bg-sidebar-accent/60 hover:text-foreground'}"
@@ -217,7 +221,7 @@
 		<span class="flex min-w-0 flex-1 flex-col">
 			<span class="flex min-w-0 items-center gap-1.5">
 				{#if filtering && fleet.othersRun(r)}<Avatar login={fleet.login(r.created_by)} size={14} class="ring-0" />{/if}
-				<span class="min-w-0 flex-1 truncate {unread ? 'font-medium text-foreground' : ''}">{r.task}</span>
+				<span class="min-w-0 flex-1 truncate {unread ? 'font-medium text-foreground' : ''}">{title}</span>
 				{#if r.pr}
 					<span class="tnum flex shrink-0 items-center gap-0.5 text-[11px] text-muted-foreground group-hover/row:invisible" title="Pull request #{r.pr.number}: {r.pr.state}">
 						<PrIcon state={r.pr.state} />{r.pr.number}
@@ -269,12 +273,18 @@
 				</span>
 				{/if}
 			</span>
+			{#if briefs.available && r.brief?.path}
+				<span class="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground" title="From brief {r.brief.path}">
+					<span class="shrink-0 rounded bg-muted px-1 py-px text-[10px] font-medium text-foreground/80">Brief</span>
+					<span class="truncate font-mono">{briefFileName(r.brief.path)}</span>
+				</span>
+			{/if}
 		</span>
 	</a>
 	<DropdownMenu.Root>
 		<DropdownMenu.Trigger
 			class="absolute top-[5px] right-1.5 grid size-[22px] place-items-center rounded text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100 hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 data-[state=open]:bg-sidebar-accent data-[state=open]:opacity-100 pointer-coarse:opacity-100"
-			aria-label="Actions for {r.task.slice(0, 60)}"
+			aria-label="Actions for {title.slice(0, 60)}"
 		>
 			<Ellipsis class="size-3.5" />
 		</DropdownMenu.Trigger>
@@ -361,6 +371,11 @@
 				<DropdownMenu.Item disabled={!myRepos.has(g.repo)} onclick={() => (fleet.agentFilesRepo = g.repo)}>
 					<Sparkles class="size-3.5" /><span class="flex flex-col"><span>Add agent files…</span>{#if !myRepos.has(g.repo)}<span class="text-xs text-muted-foreground">None of your machines online has it</span>{/if}</span>
 				</DropdownMenu.Item>
+				{#if briefs.available}
+					<DropdownMenu.Item onclick={() => void goto(briefsHref(g.repo))}>
+						<FileText class="size-3.5" />Briefs
+					</DropdownMenu.Item>
+				{/if}
 				<DropdownMenu.Separator />
 				<DropdownMenu.Item onclick={() => projects.toggleFolded(g.repo)}>
 					{#if open}<ChevronsDownUp class="size-3.5" />Fold{:else}<ChevronsUpDown class="size-3.5" />Unfold{/if}
@@ -587,7 +602,7 @@
 	<Dialog.Content class="sm:max-w-[24rem]">
 		<Dialog.Header>
 			<Dialog.Title>Snooze until…</Dialog.Title>
-			<Dialog.Description class="truncate">{picking?.task}</Dialog.Description>
+			<Dialog.Description class="truncate">{picking ? runDisplayTitle(picking) : ''}</Dialog.Description>
 		</Dialog.Header>
 		<form class="flex flex-col gap-3" onsubmit={snoozePicked}>
 			<input

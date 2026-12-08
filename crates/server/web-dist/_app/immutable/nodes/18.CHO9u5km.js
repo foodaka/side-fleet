@@ -1,1 +1,0 @@
-export{t as component}from"../chunks/Ca8Nome5.js";

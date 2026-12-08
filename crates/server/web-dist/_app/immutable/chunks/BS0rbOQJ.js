@@ -1,1 +1,0 @@
-export{r as default}from"./Ca8Nome5.js";

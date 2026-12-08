@@ -175,7 +175,7 @@ private struct TurnRows: View {
             }
             if live, !turn.liveText.isEmpty {
                 // Takes the place of the final message, which lands here when it is complete.
-                MarkdownView(text: turn.liveText).padding(.vertical, 6)
+                MarkdownView(text: turn.liveText, autoPreviewHTML: false).padding(.vertical, 6)
             }
             if live, let activity = turn.activity, activity != "queued", turn.liveText.isEmpty {
                 HStack(spacing: 8) {

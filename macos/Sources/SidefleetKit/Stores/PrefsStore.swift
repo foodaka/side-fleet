@@ -31,6 +31,7 @@ public final class PrefsStore {
     public var diffHideWhitespace = false
     public var diffCollapsed = false
     public var diffMarkdown: DiffMarkdownMode = .preview
+    public var diffHtml: DiffMarkdownMode = .preview
     public var confirmStop = true
     public var permission = "bypassPermissions"
     public var roomPermission = "acceptEdits"
@@ -62,6 +63,7 @@ public final class PrefsStore {
         if let b = p["diffHideWhitespace"]?.bool { diffHideWhitespace = b }
         if let b = p["diffCollapsed"]?.bool { diffCollapsed = b }
         if let s = p["diffMarkdown"]?.string { diffMarkdown = s == "code" ? .code : .preview }
+        if let s = p["diffHtml"]?.string { diffHtml = s == "code" ? .code : .preview }
         if let b = p["confirmStop"]?.bool { confirmStop = b }
         if let s = p["permission"]?.string, Self.modes.contains(s) { permission = s }
         if let s = p["roomPermission"]?.string, Self.modes.contains(s) { roomPermission = s }
@@ -90,6 +92,7 @@ public final class PrefsStore {
         o["diffHideWhitespace"] = .bool(diffHideWhitespace)
         o["diffCollapsed"] = .bool(diffCollapsed)
         o["diffMarkdown"] = .string(diffMarkdown.rawValue)
+        o["diffHtml"] = .string(diffHtml.rawValue)
         o["appearance"] = .string(appearance.rawValue)
         o["notifications"] = .bool(notifications)
         o["keepRunningInMenuBar"] = .bool(keepRunningInMenuBar)

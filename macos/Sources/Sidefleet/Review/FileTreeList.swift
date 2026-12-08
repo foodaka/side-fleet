@@ -134,6 +134,7 @@ final class DiffRenderCache {
     }
 
     private var previews: [String: [PreviewSection]?] = [:]
+    private var htmlPreviews: [String: String?] = [:]
 
     /// A markdown file as the document, or nil when the change doesn't carry its whole text.
     func preview(for file: DiffFile) -> [PreviewSection]? {
@@ -145,6 +146,18 @@ final class DiffRenderCache {
         if previews.count > 300 { previews.removeAll() }
         previews[key] = sections
         return sections
+    }
+
+    /// An HTML file's whole new text, or nil when the change doesn't carry it.
+    func html(for file: DiffFile) -> String? {
+        guard MarkdownPreview.isHtml(file.path), let patch = file.patch, !patch.isEmpty else { return nil }
+        let key = "\(file.path)\u{0}\(file.status)\u{0}\(patch.hashValue)\u{0}\(file.text?.hashValue ?? 0)"
+        if let hit = htmlPreviews[key] { return hit }
+        let hunks = file.text == nil ? DiffParser.parse(patch) : nil
+        let text = MarkdownPreview.htmlText(file, hunks: hunks)
+        if htmlPreviews.count > 300 { htmlPreviews.removeAll() }
+        htmlPreviews[key] = text
+        return text
     }
 }
 

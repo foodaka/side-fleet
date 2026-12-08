@@ -218,6 +218,8 @@ struct ReviewScreen: View {
                             hideWhitespace: stores.prefs.diffHideWhitespace,
                             markdown: stores.prefs.diffMarkdown,
                             onMarkdown: { stores.prefs.set(\.diffMarkdown, $0) },
+                            htmlMode: stores.prefs.diffHtml,
+                            onHtmlMode: { stores.prefs.set(\.diffHtml, $0) },
                             onToggle: { state.setOpen(scopeID, file.path, $0) },
                             onViewed: { state.setViewed(scopeID, file.path, $0) },
                             onShowWhitespace: { stores.prefs.set(\.diffHideWhitespace, false) }
@@ -269,11 +271,22 @@ private struct FileDiffCard: View {
     /// A markdown file shows as the document or as its lines.
     var markdown: DiffMarkdownMode
     var onMarkdown: (DiffMarkdownMode) -> Void
+    /// An HTML file shows rendered or as its lines.
+    var htmlMode: DiffMarkdownMode
+    var onHtmlMode: (DiffMarkdownMode) -> Void
     var onToggle: (Bool) -> Void
     var onViewed: (Bool) -> Void
     var onShowWhitespace: () -> Void
     /// You asked to see a large diff anyway.
     @State private var forced = false
+    @State private var htmlHeight: CGFloat = 360
+    @State private var htmlOpen = false
+
+    private var htmlDoc: String? { DiffRenderCache.shared.html(for: file) }
+    private var htmlTitle: String {
+        let name = Format.splitPath(file.path).name
+        return htmlDoc.map { PageHTML.title(from: $0, fallback: name) } ?? name
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -287,6 +300,9 @@ private struct FileDiffCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
             if active { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(SF.ink.opacity(0.18)) }
+        }
+        .sheet(isPresented: $htmlOpen) {
+            if let html = htmlDoc { PageSheet(title: htmlTitle, html: html) }
         }
     }
 
@@ -334,6 +350,23 @@ private struct FileDiffCard: View {
                 .controlSize(.small)
                 .fixedSize()
                 .help(markdown == .preview ? "Showing the document, formatted" : "Showing the changed lines")
+            } else if htmlDoc != nil {
+                Picker("Show as", selection: Binding(get: { htmlMode }, set: onHtmlMode)) {
+                    Label("Preview", systemImage: "macwindow").tag(DiffMarkdownMode.preview)
+                    Label("Code", systemImage: "chevron.left.forwardslash.chevron.right").tag(DiffMarkdownMode.code)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .help(htmlMode == .preview ? "Showing the page rendered" : "Showing the changed lines")
+                Button {
+                    htmlOpen = true
+                } label: {
+                    Label("Open", systemImage: "arrow.up.left.and.arrow.down.right").font(SF.font(12))
+                }
+                .buttonStyle(.borderless)
+                .help("Open the page full size")
             }
             DiffStatView(add: file.additions, del: file.deletions, blocks: false, size: 11)
             CopyButton(text: { file.path }, size: 10).help("Copy the path")
@@ -349,6 +382,9 @@ private struct FileDiffCard: View {
     @ViewBuilder private func body(for file: DiffFile) -> some View {
         if markdown == .preview, let sections = DiffRenderCache.shared.preview(for: file) {
             MarkdownDocument(sections: sections)
+        } else if htmlMode == .preview, let html = htmlDoc {
+            PageWebView(html: html) { htmlHeight = min(560, max(160, $0)) }
+                .frame(height: htmlHeight)
         } else if let patch = file.patch, !patch.isEmpty {
             if file.isLarge, !forced {
                 notice("Large diffs are not shown by default. This one changes \((file.additions + file.deletions).formatted()) lines.", action: "Load diff") { forced = true }
@@ -374,7 +410,7 @@ private struct MarkdownDocument: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(sections) { section in
-                MarkdownView(text: section.text, size: 14)
+                MarkdownView(text: section.text, size: 14, autoPreviewHTML: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .modifier(PreviewMarkStyle(mark: section.mark))
             }

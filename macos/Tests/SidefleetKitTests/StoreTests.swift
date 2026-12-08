@@ -662,12 +662,14 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(prefs.sendKeys(.reply), "↵")
         prefs.set(\.sendKey, .modEnter)
         prefs.set(\.diffView, .split)
+        prefs.set(\.diffHtml, .code)
         prefs.set(\.permission, "ask")
         XCTAssertEqual(prefs.sendKeys(.reply), "⌘↵")
         XCTAssertEqual(prefs.permission(for: .codex), "acceptEdits")
         let again = PrefsStore(defaults: d)
         XCTAssertEqual(again.sendKey, .modEnter)
         XCTAssertEqual(again.diffView, .split)
+        XCTAssertEqual(again.diffHtml, .code)
         XCTAssertEqual(again.permission, "ask")
     }
 

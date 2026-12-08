@@ -8,14 +8,13 @@
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import FolderPlus from '@lucide/svelte/icons/folder-plus';
 	import Paperclip from '@lucide/svelte/icons/paperclip';
-	import Cpu from '@lucide/svelte/icons/cpu';
 	import MemoryStick from '@lucide/svelte/icons/memory-stick';
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
 	import { toast } from 'svelte-sonner';
 	import { api } from '#lib/sf/api';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
-	import { AGENTS, MODELS, permsFor, agentName, defaultModel, effortValid, hasAgent, machineModels, modelValid, rel, duration, repoKey, repoLabel, startTime, plural } from '#lib/sf/format';
+	import { AGENTS, MODELS, permsFor, agentName, defaultModel, effortValid, hasAgent, machineModels, modelValid, rel, duration, pct, repoKey, repoLabel, startTime, plural } from '#lib/sf/format';
 	import { FALLBACK_ORDER, reviewForRequest, reviewerBlocked, reviewerFor, reviewState, settingChoice } from '#lib/sf/review';
 	import type { AgentId, ReviewSetting } from '#lib/sf/types';
 	import AddMachine from '#lib/sf/ui/AddMachine.svelte';
@@ -177,18 +176,24 @@
 		const hits = on.map((w) => ({ w, a: control.suspendedOn(w.id, agent) }));
 		return hits.length && hits.every((h) => h.a) ? hits[0] : null;
 	});
-	/** Live load of the machine the task lands on; only when there is one, not "whichever is free first". */
-	const stats = $derived(pinned || machines.length === 1 ? target?.capabilities.system : undefined);
+	/** No one machine: whichever of several is free first takes it. */
+	const anyMachine = $derived(!pinned && machines.length > 1);
+	/** The machine the task lands on, when its memory or disk is nearly full. */
+	const stats = $derived(anyMachine ? undefined : target?.capabilities.system);
+	const memoryFull = $derived(!!stats && pct(stats.mem_used_mb, stats.mem_total_mb) >= 90);
+	const diskFull = $derived(!!stats && stats.disk_total_gb > 0 && stats.disk_free_gb < 10);
 	/** Why the chosen machine may fail the task, if it can tell. */
 	const warning = $derived.by(() => {
 		const a = target?.capabilities.agents;
-		if (!a) return '';
+		if (!a || anyMachine) return '';
 		if (agent === 'claude' && a.claude && !a.claude.signed_in) return 'where Claude Code is not signed in';
 		if (agent === 'codex' && a.codex?.signed_in === false) return 'where Codex is not signed in (run `codex login` there)';
 		if (agent === 'opencode' && a.opencode && !a.opencode.models_total) return 'where opencode has no provider set up (run `opencode auth login` there)';
 		if (agent === 'antigravity' && a.antigravity?.signed_in === false) return 'where Antigravity is not signed in (run `agy` there once)';
 		return '';
 	});
+	/** Spell out what a task does until you've run one, and when it isn't the usual: otherwise the box says enough. */
+	const spellOut = $derived(fleet.newHere || !!warning || iso !== 'worktree');
 
 	function pickRepo(v: string) {
 		if (v === PICK) { fleet.pickerOpen = true; return; }
@@ -455,7 +460,7 @@
 					</span>
 				</div>
 			</div>
-			<p class="min-h-5 text-center text-xs text-muted-foreground">
+			<p class="text-center text-xs text-muted-foreground">
 				{#if !repos.length}
 					{#if online.size}Your machines have {online.size} git checkouts. <button type="button" class="text-foreground underline underline-offset-2" onclick={() => (fleet.pickerOpen = true)}>Choose the ones you work on</button>, or <button type="button" class="text-foreground underline underline-offset-2" onclick={() => (fleet.newProjectOpen = true)}>start a new project</button>.{:else}No git checkouts on your machines yet. <button type="button" class="text-foreground underline underline-offset-2" onclick={() => (fleet.newProjectOpen = true)}>Start a new project</button> or clone one.{/if}
 				{:else if repo && online.has(repo) && !target && withRepo.some((w) => hasAgent(w, agent))}
@@ -463,14 +468,18 @@
 				{:else if repo && online.has(repo) && !target}
 					None of the machines with {repoLabel(repo)} has {agentName(agent)}. Install it there, or pick another agent.
 				{:else if target}
-					{#if !pinned && machines.length > 1}
-						Runs with {agentName(agent)} on whichever of the {machines.length} machines with this repo is free first
-					{:else}
-						Runs with {agentName(agent)} on <span class="text-foreground">{target.display_name}</span>{#if warning}, <span class="text-err-ink">{warning}</span>{/if}
-					{/if}{effectivePerm === 'bypassPermissions' ? ' with full access' : ''}{iso === 'worktree' ? ', on a new branch so your checkout stays untouched.' : ', directly in the checkout.'}
-					{#if startAt}<br />Starts <span class="text-foreground">{startTime(startAt, fleet.now)}</span>; until then no machine picks it up, and you can start it early or cancel it from its page.{/if}
-					{#if activeReviewer}<br />Reviewed by <span class="text-foreground">{agentName(activeReviewer)}</span> when it finishes.{/if}
-					{#if iso === 'worktree' && failover}<br />If that machine drops, the task moves to another one; its branch is pushed to origin as it goes.{/if}
+					{#if spellOut}
+						<span class="block">
+							{#if anyMachine}
+								Runs with {agentName(agent)} on whichever of the {machines.length} machines with this repo is free first
+							{:else}
+								Runs with {agentName(agent)} on <span class="text-foreground">{target.display_name}</span>{#if warning}, <span class="text-err-ink">{warning}</span>{/if}
+							{/if}{effectivePerm === 'bypassPermissions' ? ' with full access' : ''}{iso === 'worktree' ? ', on a new branch so your checkout stays untouched.' : ', directly in the checkout.'}
+						</span>
+					{/if}
+					{#if startAt}<span class="block">Starts <span class="text-foreground">{startTime(startAt, fleet.now)}</span>; until then no machine picks it up, and you can start it early or cancel it from its page.</span>{/if}
+					{#if activeReviewer}<span class="block">Reviewed by <span class="text-foreground">{agentName(activeReviewer)}</span> when it finishes.</span>{/if}
+					{#if iso === 'worktree' && failover}<span class="block">If that machine drops, the task moves to another one; its branch is pushed to origin as it goes.</span>{/if}
 				{/if}
 			</p>
 			{#if suspended?.a}
@@ -484,7 +493,7 @@
 					<SignedOutNotice compact worker_id={s.machines[0].id} machine={s.machines[0].display_name} agent={s.agent} />
 				</p>
 			{/each}
-			<SafetyLine />
+			{#if fleet.newHere}<SafetyLine />{/if}
 			{#if firstTask && committed.length}
 				<div class="flex flex-col items-center gap-2">
 					<div class="text-[12.5px] text-muted-foreground">
@@ -504,11 +513,10 @@
 					</div>
 				</div>
 			{/if}
-			{#if stats}
-				<div class="tnum -mt-1 flex flex-wrap justify-center gap-1.5 text-xs text-muted-foreground" aria-label="{target?.display_name} right now">
-					<span class="inline-flex h-6 items-center gap-1.5 rounded-full border bg-card px-2.5" title="CPU busy, {stats.cpu_cores} cores"><Cpu class="size-3.5" />{Math.round(stats.cpu_percent)}% of {stats.cpu_cores} cores</span>
-					<span class="inline-flex h-6 items-center gap-1.5 rounded-full border bg-card px-2.5" title="Memory in use"><MemoryStick class="size-3.5" />{(stats.mem_used_mb / 1024).toFixed(1)} / {Math.round(stats.mem_total_mb / 1024)} GB</span>
-					<span class="inline-flex h-6 items-center gap-1.5 rounded-full border bg-card px-2.5" title="Free disk where the repos live"><HardDrive class="size-3.5" />{Math.round(stats.disk_free_gb).toLocaleString()} GB free</span>
+			{#if stats && (memoryFull || diskFull)}
+				<div class="tnum flex flex-wrap justify-center gap-1.5 text-xs text-err-ink" role="status">
+					{#if memoryFull}<span class="inline-flex h-6 items-center gap-1.5 rounded-full border bg-card px-2.5"><MemoryStick class="size-3.5" />Memory nearly full: {(stats.mem_used_mb / 1024).toFixed(1)} / {Math.round(stats.mem_total_mb / 1024)} GB</span>{/if}
+					{#if diskFull}<span class="inline-flex h-6 items-center gap-1.5 rounded-full border bg-card px-2.5"><HardDrive class="size-3.5" />Disk nearly full: {stats.disk_free_gb.toFixed(1)} GB free</span>{/if}
 				</div>
 			{/if}
 		</form>

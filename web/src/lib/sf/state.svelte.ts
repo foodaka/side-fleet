@@ -60,6 +60,8 @@ class Fleet {
 	/** Machines that run your tasks: each machine only runs its owner's. */
 	mine = $derived(this.workers.filter((w) => w.mine !== false));
 	myOnline = $derived(this.mine.filter((w) => w.online));
+	/** You haven't run a task here yet, whatever your teammates have. */
+	newHere = $derived(!this.runs.some((r) => !this.othersRun(r)));
 	/** The signed-in user's id; null with the developer key. */
 	userId = $derived(this.me?.user?.id ?? null);
 	/** Several people share this org: show who started what. */

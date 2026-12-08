@@ -116,6 +116,8 @@ public final class FleetStore {
     public var myOnline: [Worker] { mine.filter(\.online) }
     /// The signed-in user's id; nil with the developer key.
     public var userID: String? { me?.user?.id }
+    /// You haven't run a task here yet, whatever your teammates have.
+    public var newHere: Bool { !runs.contains { !othersRun($0.run.createdBy) } }
     /// Several people share this org: show who started what.
     public var multi: Bool { members.count > 1 }
     public var needsSignIn: Bool { conn == .unauthorized }

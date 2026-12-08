@@ -317,10 +317,12 @@ Settings, machines, New project, repos, appearance, feedback and sign out.
 - Pills: agent and model picker, effort, repo, options (machine, permissions, workspace, "Move if
   it drops"), start later, attach, send. The options control is an icon at its defaults and names
   what differs when changed.
-- The line under the box says exactly what happens: "Runs with Claude Code on hetzner-vps with full
-  access, on a new branch so your checkout stays untouched." It covers every branch in the source,
-  including scheduling, failover, sign-in warnings and no machine having the agent.
-- Live CPU, memory and disk chips when one machine is the target.
+- Usually nothing under the box. Lines appear there for what's in the way (no machine has the agent, it's
+  signed out or suspended) and what you chose for this task (a later start, failover).
+- "Runs with Claude Code on hetzner-vps with full access, on a new branch so your checkout stays
+  untouched." and the safety level show until you've run a task of your own. The sentence also shows when
+  the task works directly in the checkout, or the machine may fail it.
+- A chip when one machine is the target and its memory (90% used) or disk (under 10 GB free) is nearly full.
 - While the message is just `/` and a word (Claude Code only), a menu below the box lists the target
   machine's skills and slash commands (`SlashMenu.svelte`). Arrows move, Return or Tab fills in
   `/name `, Escape closes it. The reply box has the same menu, above it.

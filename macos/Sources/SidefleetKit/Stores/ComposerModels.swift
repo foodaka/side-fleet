@@ -99,8 +99,17 @@ public final class NewTaskModel {
     public var canRun: Bool {
         !task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !repo.isEmpty && !machines.isEmpty && modelOK && !busy
     }
-    /// Live load of the machine the task lands on; only when there is one, not "whichever is free first".
-    public var stats: SystemStats? { pinned != nil || machines.count == 1 ? target?.capabilities.system : nil }
+    /// No one machine: whichever of several is free first takes it.
+    private var anyMachine: Bool { pinned == nil && machines.count > 1 }
+    /// The machine the task lands on, when its memory or disk is nearly full.
+    public var memoryFull: String? {
+        guard !anyMachine, let s = target?.capabilities.system, Format.pct(s.memUsedMB, s.memTotalMB) >= 90 else { return nil }
+        return String(format: "Memory nearly full: %.1f / %.0f GB", s.memUsedMB / 1024, s.memTotalMB / 1024)
+    }
+    public var diskFull: String? {
+        guard !anyMachine, let s = target?.capabilities.system, s.diskTotalGB > 0, s.diskFreeGB < 10 else { return nil }
+        return String(format: "Disk nearly full: %.1f GB free", s.diskFreeGB)
+    }
 
     /// The agent is suspended on every machine the task could land on, so it would wait for a reactivation.
     public var suspended: (machine: Worker, agent: ControlAgent)? {
@@ -112,7 +121,7 @@ public final class NewTaskModel {
 
     /// Why the chosen machine may fail the task, if it can tell.
     public var warning: String? {
-        guard let a = target?.capabilities.agents else { return nil }
+        guard !anyMachine, let a = target?.capabilities.agents else { return nil }
         if agent == .claude, let c = a.claude, c.signedIn != true { return "where Claude Code is not signed in" }
         if agent == .codex, a.codex?.signedIn == false { return "where Codex is not signed in (run `codex login` there)" }
         if agent == .opencode, let o = a.opencode, (o.modelsTotal ?? 0) == 0 { return "where opencode has no provider set up (run `opencode auth login` there)" }
@@ -126,8 +135,9 @@ public final class NewTaskModel {
         return !withRepo.contains(where: { $0.hasAgent(a) }) ? "Not on a machine with \(Format.repoLabel(repo))" : nil
     }
 
-    /// Lines of the sentence under the box: what will happen, exactly.
-    public func explanation(now: Date) -> [[HintPart]] {
+    /// The lines under the box: what's in the way, and what you chose for this task. The sentence saying
+    /// exactly what will happen shows until you've run a task (or when `inFull`) and when it isn't the usual.
+    public func explanation(now: Date, inFull: Bool = false) -> [[HintPart]] {
         guard !repos.isEmpty else { return [] }
         if !repo.isEmpty, signedOutEverywhere(agent) {
             return [[HintPart("\(Format.agentName(agent)) is signed out on every machine with \(Format.repoLabel(repo)). Run `\(SignInRules.command(agent))` on one of them, or sign in from Machines.", .warning)]]
@@ -136,23 +146,25 @@ public final class NewTaskModel {
             return [[HintPart("None of the machines with \(Format.repoLabel(repo)) has \(Format.agentName(agent)). Install it there, or pick another agent.")]]
         }
         guard let target else { return [] }
-        var first: [HintPart] = []
-        let name = Format.agentName(agent)
-        if pinned == nil, machines.count > 1 {
-            first.append(HintPart("Runs with \(name) on whichever of the \(machines.count) machines with this repo is free first"))
-        } else {
-            first.append(HintPart("Runs with \(name) on "))
-            first.append(HintPart(target.displayName, .strong))
-            if let warning {
-                first.append(HintPart(", "))
-                first.append(HintPart(warning, .warning))
+        var lines: [[HintPart]] = []
+        if inFull || fleet.newHere || warning != nil || iso != "worktree" {
+            var first: [HintPart] = []
+            let name = Format.agentName(agent)
+            if anyMachine {
+                first.append(HintPart("Runs with \(name) on whichever of the \(machines.count) machines with this repo is free first"))
+            } else {
+                first.append(HintPart("Runs with \(name) on "))
+                first.append(HintPart(target.displayName, .strong))
+                if let warning {
+                    first.append(HintPart(", "))
+                    first.append(HintPart(warning, .warning))
+                }
             }
+            var tail = effectivePerm == "bypassPermissions" ? " with full access" : ""
+            tail += iso == "worktree" ? ", on a new branch so your checkout stays untouched." : ", directly in the checkout."
+            first.append(HintPart(tail))
+            lines.append(first)
         }
-        var tail = effectivePerm == "bypassPermissions" ? " with full access" : ""
-        tail += iso == "worktree" ? ", on a new branch so your checkout stays untouched." : ", directly in the checkout."
-        first.append(HintPart(tail))
-
-        var lines = [first]
         if let startAt {
             lines.append([
                 HintPart("Starts "),

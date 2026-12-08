@@ -7,13 +7,19 @@
 	import UnfoldVertical from '@lucide/svelte/icons/unfold-vertical';
 	import CodeXml from '@lucide/svelte/icons/code-xml';
 	import BookOpen from '@lucide/svelte/icons/book-open';
+	import AppWindow from '@lucide/svelte/icons/app-window';
+	import Maximize from '@lucide/svelte/icons/maximize-2';
 	import { Response } from '#lib/components/ai-elements/response';
+	import { Button } from '#lib/components/ui/button';
 	import CopyButton from '../ui/CopyButton.svelte';
+	import PageDialog from '../thread/PageDialog.svelte';
+	import PageFrame from '../thread/PageFrame.svelte';
+	import { framedHtml, htmlTitle } from '../page';
 	import DiffStat from './DiffStat.svelte';
 	import FileStatus from './FileStatus.svelte';
 	import { highlight, segments, type Tok } from './highlight';
 	import { changes, omittedReason, parsePatch, splitPath, splitRows, type DiffFile, type Line } from './parse';
-	import { isMarkdown, newText, sections, type Mark } from './preview';
+	import { htmlText, isHtml, isMarkdown, newText, sections, type Mark } from './preview';
 	import { prefs } from '../prefs.svelte';
 
 	let {
@@ -69,6 +75,14 @@
 	const previewing = $derived(doc != null && prefs.diffMarkdown === 'preview');
 	const secs = $derived(previewing && near && doc != null && mdHunks ? sections(doc, file.status === 'added' ? [] : mdHunks.hunks) : null);
 	const tag: Record<Exclude<Mark, 'same'>, string> = { add: 'Added', change: 'Changed', del: 'Removed' };
+
+	// HTML files rendered in the same sandboxed frame as `show_html`.
+	const htmlHunks = $derived(file.patch && open && isHtml(file.path) ? parsePatch(file.patch) : null);
+	const htmlDoc = $derived(htmlText(file, htmlHunks));
+	const previewingHtml = $derived(htmlDoc != null && prefs.diffHtml === 'preview');
+	let htmlOpen = $state(false);
+	const htmlPageTitle = $derived(htmlDoc != null ? htmlTitle(htmlDoc, name) : name);
+	const framed = $derived(htmlDoc != null && ((previewingHtml && near) || htmlOpen) ? framedHtml(htmlDoc) : '');
 </script>
 
 {#snippet code(l: Line, side: 'old' | 'new')}
@@ -128,6 +142,25 @@
 						</button>
 					{/each}
 				</span>
+			{:else if htmlDoc != null}
+				<span class="flex items-center gap-1.5">
+					<span class="flex items-center rounded-md border p-px" role="group" aria-label="Show as">
+						{#each [['preview', 'Preview', AppWindow], ['code', 'Code', CodeXml]] as const as [v, label, Icon] (v)}
+							<button
+								type="button"
+								class="flex h-5 items-center gap-1 rounded-[5px] px-1.5 text-[11.5px] {prefs.diffHtml === v ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'}"
+								aria-pressed={prefs.diffHtml === v}
+								title={v === 'preview' ? 'Show the page rendered' : 'Show the changed lines'}
+								onclick={() => prefs.set({ diffHtml: v })}
+							>
+								<Icon class="size-3.5" /><span class="max-sm:hidden">{label}</span>
+							</button>
+						{/each}
+					</span>
+					<Button variant="ghost" size="xs" onclick={() => (htmlOpen = true)}>
+						<Maximize /><span class="max-sm:hidden">Open</span>
+					</Button>
+				</span>
 			{/if}
 			<DiffStat add={file.additions} del={file.deletions} class="max-sm:[&>span:last-child]:hidden" />
 			{#if onviewed}
@@ -152,10 +185,14 @@
 					<div class="mdp-sec {s.mark}" data-line={s.line}>
 						{#if s.mark !== 'same'}<span class="mdp-tag">{tag[s.mark]}</span>{/if}
 						<!-- A repo's markdown doesn't get to load images from elsewhere just by being looked at. -->
-						<Response content={s.text} allowedImagePrefixes={[]} />
+						<Response content={s.text} allowedImagePrefixes={[]} autoPreviewHtml={false} />
 					</div>
 				{/each}
 			</div>
+		{:else if previewingHtml && !near}
+			<div class="h-64"></div>
+		{:else if previewingHtml}
+			<PageFrame html={framed} title={htmlPageTitle} fit />
 		{:else if large}
 			<div class="flex flex-col items-center gap-2 px-4 py-7 text-center">
 				<p class="text-[13px] text-muted-foreground">Large diffs are not shown by default. This one changes {(file.additions + file.deletions).toLocaleString()} lines.</p>
@@ -215,3 +252,6 @@
 		{/if}
 	{/if}
 </section>
+{#if htmlDoc != null}
+	<PageDialog bind:open={htmlOpen} title={htmlPageTitle} html={framed} />
+{/if}

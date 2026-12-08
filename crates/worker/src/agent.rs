@@ -45,7 +45,7 @@ your tool calls and any image a tool returns. When the user asks to see somethin
 PNG or JPEG file and open it with the Read tool: that is how it appears on their page.";
 
 /// Added to [`CLAUDE_PAGE_HINT`] when the `show_html` tool is there.
-pub const CLAUDE_SHOW_HTML_HINT: &str = " When you make an HTML page for the user to look at, such as a mockup, a chart or a report, \
+pub const CLAUDE_SHOW_HTML_HINT: &str = " When you make an HTML page for the user to look at, such as a prototype, a mockup, a chart or a report, \
 show it with the show_html tool: the page shows it live, and the user can open it full screen.";
 
 #[derive(Debug, Clone)]

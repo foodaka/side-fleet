@@ -20,9 +20,20 @@ export interface Section {
 const EXT = /\.(md|markdown|mdown|mkd)$/i;
 export const isMarkdown = (path: string) => EXT.test(path);
 
+const HTML_EXT = /\.(html|htm)$/i;
+export const isHtml = (path: string) => HTML_EXT.test(path);
+
 /** The file's whole new text, when the change carries it: the worker sends it for edited markdown, and an added file's patch is all of it. */
 export function newText(file: DiffFile, parsed: Parsed | null): string | null {
 	if (!isMarkdown(file.path) || file.status === 'deleted') return null;
+	if (file.text != null) return file.text;
+	if (file.status === 'added' && parsed) return parsed.newText.join('\n') + '\n';
+	return null;
+}
+
+/** An HTML file's whole new text, when the change carries it: the worker sends it for edited HTML, and an added file's patch is all of it. */
+export function htmlText(file: DiffFile, parsed: Parsed | null): string | null {
+	if (!isHtml(file.path) || file.status === 'deleted') return null;
 	if (file.text != null) return file.text;
 	if (file.status === 'added' && parsed) return parsed.newText.join('\n') + '\n';
 	return null;

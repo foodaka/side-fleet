@@ -48,6 +48,8 @@ enum Tour {
                 // The review at an edited markdown file, shown as the document with its edits marked. After
                 // another screen, so the thread opens fresh rather than under the pull request sheet's dimming.
                 ("review-markdown", .thread("demo-checkout")),
+                // The review at an added HTML file, shown rendered with Preview/Code and Open.
+                ("review-html", .thread("demo-contrast")),
                 // The sidebar By project, scrolled to a task in a group, then the icon picker over it.
                 ("sidebar-projects", .thread("demo-coupons")),
                 ("machines", .machines),
@@ -84,6 +86,10 @@ enum Tour {
                 if name == "review-markdown" {
                     stores.reviewFocus = "docs/checkout.md"
                     stores.reviewThread = "demo-checkout"
+                }
+                if name == "review-html" {
+                    stores.reviewFocus = "docs/contrast.html"
+                    stores.reviewThread = "demo-contrast"
                 }
                 if name == "page-sheet" { stores.openPage = "page-contrast" }
                 if name == "control-suspend" { stores.suspendAgent = "ag-mac-claude" }

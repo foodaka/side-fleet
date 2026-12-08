@@ -25,9 +25,7 @@ public struct PageRef: Sendable, Hashable, Decodable, Identifiable {
     }
 
     /// "6 KB", "1.1 MB".
-    public var size: String {
-        bytes < 1024 * 1024 ? "\(max(1, Int((Double(bytes) / 1024).rounded()))) KB" : String(format: "%.1f MB", Double(bytes) / 1024 / 1024)
-    }
+    public var size: String { PageHTML.size(bytes: bytes) }
 }
 
 public enum PageHTML {
@@ -49,6 +47,11 @@ public enum PageHTML {
         "base-uri 'none'",
     ].joined(separator: "; ")
 
+    /// "6 KB", "1.1 MB".
+    public static func size(bytes: Int) -> String {
+        bytes < 1024 * 1024 ? "\(max(1, Int((Double(bytes) / 1024).rounded()))) KB" : String(format: "%.1f MB", Double(bytes) / 1024 / 1024)
+    }
+
     /// The page as the web view gets it: the policy goes first, so it applies before anything of the
     /// page's own. After a doctype, so the page keeps it; the parser moves the tag into the head.
     public static func framed(_ html: String) -> String {
@@ -57,5 +60,47 @@ public enum PageHTML {
             return String(html[r]) + meta + String(html[r.upperBound...])
         }
         return meta + html
+    }
+
+    /// Whether a fenced code block's language tag is HTML (`html` or `htm`).
+    public static func isHtmlLang(_ lang: String?) -> Bool {
+        let first = (lang ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .first?
+            .lowercased() ?? ""
+        return first == "html" || first == "htm"
+    }
+
+    /// Whether a fenced code block can be rendered as an HTML preview.
+    public static func isPreviewableHtml(language: String?, code: String) -> Bool {
+        isHtmlLang(language) && code.range(of: #"<[a-zA-Z!/]"#, options: .regularExpression) != nil
+    }
+
+    /// Whether an HTML block looks like a full page (a prototype, mockup, report) rather than a small snippet.
+    public static func isHtmlDocument(_ code: String) -> Bool {
+        code.range(of: #"^\x{FEFF}?\s*(?:<!doctype\s+html\b|<html[\s>])"#, options: [.regularExpression, .caseInsensitive]) != nil
+            || code.range(of: #"<body[\s>]"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static let maxTitle = 120
+
+    /// The page's `<title>` text when it has one, otherwise `fallback`.
+    public static func title(from html: String, fallback: String = "HTML preview") -> String {
+        guard let re = try? NSRegularExpression(pattern: #"<title\b[^>]*>([\s\S]*?)</title>"#, options: .caseInsensitive),
+              let match = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+              let range = Range(match.range(at: 1), in: html)
+        else { return fallback }
+        var clean = String(html[range])
+        clean = clean.replacingOccurrences(of: #"<[^>]*>"#, with: "", options: .regularExpression)
+        for (pattern, repl) in [
+            ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#0*39;|&apos;", "'"),
+        ] {
+            clean = clean.replacingOccurrences(of: pattern, with: repl, options: [.regularExpression, .caseInsensitive])
+        }
+        clean = clean.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return fallback }
+        return String(clean.prefix(maxTitle))
     }
 }

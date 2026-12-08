@@ -21,7 +21,7 @@ const MAX_FILE_PATCH: usize = 96 * 1024;
 const MAX_PATCH: usize = 384 * 1024;
 /// More files than this are listed by name only.
 const MAX_FILES: usize = 300;
-/// Files the page can show formatted as well as line by line.
+/// Files the page can show rendered as well as line by line.
 const MARKDOWN: [&str; 4] = [".md", ".markdown", ".mdown", ".mkd"];
 
 /// The tree id of the working tree as it is now.
@@ -188,20 +188,20 @@ async fn diff(cwd: &Path, from: &str, to: &str) -> Result<Value> {
     )
     .await?;
     let mut set = summarize(&patch);
-    add_markdown_text(cwd, to, &mut set).await;
+    add_preview_text(cwd, to, &mut set).await;
     Ok(set)
 }
 
-/// A changed markdown file also carries its whole new text, so the page can show
-/// the document formatted rather than only the lines around each change. An added
-/// file doesn't need it: its patch is already the whole file. The text comes out of
-/// the same budget as the patches and is redacted the same way.
-async fn add_markdown_text(cwd: &Path, tree: &str, set: &mut Value) {
+/// A changed markdown or HTML file also carries its whole new text, so the page
+/// can show it rendered rather than only the lines around each change. An added
+/// file doesn't need it: its patch is already the whole file. The text comes out
+/// of the same budget as the patches and is redacted the same way.
+async fn add_preview_text(cwd: &Path, tree: &str, set: &mut Value) {
     let Some(files) = set["files"].as_array_mut() else { return };
     let used: usize = files.iter().filter_map(|f| f["patch"].as_str()).map(str::len).sum();
     let mut budget = MAX_PATCH.saturating_sub(used);
     for f in files.iter_mut() {
-        let Some(path) = f["path"].as_str().filter(|p| is_markdown(p)) else { continue };
+        let Some(path) = f["path"].as_str().filter(|p| is_previewable(p)) else { continue };
         if f["patch"].is_null() || !matches!(f["status"].as_str(), Some("modified" | "renamed")) {
             continue;
         }
@@ -212,6 +212,10 @@ async fn add_markdown_text(cwd: &Path, tree: &str, set: &mut Value) {
         budget -= text.len();
         f["text"] = Value::String(redact(&text));
     }
+}
+
+fn is_previewable(path: &str) -> bool {
+    is_markdown(path) || sidefleet_core::page::is_html_path(path)
 }
 
 fn is_markdown(path: &str) -> bool {
@@ -542,13 +546,40 @@ index 7777777..8888888 100644
         assert_eq!(text.lines().count(), changed.lines().count(), "same lines as the file, so the patch's numbers fit");
         assert!(text.contains("Line twenty") && !text.contains("ghp_abc"), "redacted like the patch");
         assert!(by("NEW.md")["text"].is_null(), "an added file's patch is already the whole text");
-        assert!(by("a.txt")["text"].is_null(), "only markdown");
+        assert!(by("a.txt")["text"].is_null(), "only markdown and html");
+    }
+
+    #[tokio::test]
+    async fn changed_html_carries_its_whole_new_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        sh(d, &["init", "-q", "-b", "main"]);
+        let orig = "<!doctype html>\n<html><body><h1>Old</h1></body></html>\n";
+        std::fs::write(d.join("proto.html"), orig).unwrap();
+        sh(d, &["add", "."]);
+        sh(d, &["commit", "-q", "-m", "init"]);
+        let before = point(d).await.unwrap();
+
+        let edited = "<!doctype html>\n<html><body><h1>New ghp_abcdefghijklmnopqrstuvwxyz123456</h1></body></html>\n";
+        std::fs::write(d.join("proto.html"), edited).unwrap();
+        std::fs::write(d.join("new.htm"), "<h1>Added</h1>\n").unwrap();
+        let after = snapshot(d).await.unwrap();
+        let ev = diff_event(d, None, &before, &after).await.unwrap();
+        let f = ev["turn"]["files"].as_array().unwrap();
+        let by = |p: &str| f.iter().find(|x| x["path"] == p).unwrap();
+
+        let text = by("proto.html")["text"].as_str().unwrap();
+        assert!(text.starts_with("<!doctype html>\n"));
+        assert!(text.contains("<h1>New ") && !text.contains("ghp_abc"), "redacted like the patch");
+        assert!(by("new.htm")["text"].is_null(), "an added file's patch is already the whole text");
     }
 
     #[test]
-    fn markdown_is_told_by_its_extension() {
+    fn previewable_files_are_told_by_extension() {
         assert!(is_markdown("docs/SPEC.md") && is_markdown("README.MARKDOWN") && is_markdown("a.mkd"));
         assert!(!is_markdown("md") && !is_markdown("notes.mdx") && !is_markdown("a.txt"));
+        assert!(is_previewable("proto.html") && is_previewable("docs/MOCKUP.HTM") && is_previewable("SPEC.md"));
+        assert!(!is_previewable("app.ts") && !is_previewable("a.html.txt"));
     }
 
     fn files(set: &Value) -> Vec<&str> {

@@ -528,8 +528,27 @@ struct ChangesCard: View {
     var set: DiffSet
     var onOpen: (String?) -> Void
     @State private var all = false
+    @State private var preview: HtmlPreview?
+
+    private struct HtmlPreview: Identifiable {
+        var id: String
+        var title: String
+        var html: String
+    }
 
     private let shown = 6
+
+    private func canPreviewHtml(_ file: DiffFile) -> Bool {
+        MarkdownPreview.isHtml(file.path) && file.status != "deleted"
+            && (file.text != nil || (file.status == "added" && !(file.patch ?? "").isEmpty))
+    }
+
+    private func openHtmlPreview(_ file: DiffFile) {
+        let hunks = file.text == nil ? file.patch.map { DiffParser.parse($0) } : nil
+        guard let raw = MarkdownPreview.htmlText(file, hunks: hunks) else { return }
+        let name = Format.splitPath(file.path).name
+        preview = HtmlPreview(id: file.path, title: PageHTML.title(from: raw, fallback: name), html: raw)
+    }
 
     var body: some View {
         let files = all ? set.files : Array(set.files.prefix(shown))
@@ -555,22 +574,34 @@ struct ChangesCard: View {
             Divider()
             VStack(spacing: 0) {
                 ForEach(files) { file in
-                    Button { onOpen(file.path) } label: {
-                        HStack(spacing: 10) {
-                            FileStatusIcon(status: file.status)
-                            let parts = Format.splitPath(file.path)
-                            (Text(parts.dir).foregroundColor(SF.muted) + Text(parts.name).foregroundColor(SF.ink))
-                                .font(SF.mono(12))
-                                .lineLimit(1)
-                                .truncationMode(.head)
-                            Spacer(minLength: 6)
-                            DiffStatView(add: file.additions, del: file.deletions, blocks: false, size: 11)
+                    HStack(spacing: 6) {
+                        Button { onOpen(file.path) } label: {
+                            HStack(spacing: 10) {
+                                FileStatusIcon(status: file.status)
+                                let parts = Format.splitPath(file.path)
+                                (Text(parts.dir).foregroundColor(SF.muted) + Text(parts.name).foregroundColor(SF.ink))
+                                    .font(SF.mono(12))
+                                    .lineLimit(1)
+                                    .truncationMode(.head)
+                                Spacer(minLength: 6)
+                                DiffStatView(add: file.additions, del: file.deletions, blocks: false, size: 11)
+                            }
+                            .padding(.leading, 14)
+                            .padding(.trailing, canPreviewHtml(file) ? 4 : 14)
+                            .padding(.vertical, 5)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 5)
-                        .hoverBackground(cornerRadius: 0)
+                        .buttonStyle(.plain)
+                        if canPreviewHtml(file) {
+                            Button { openHtmlPreview(file) } label: {
+                                Label("Preview", systemImage: "macwindow").font(SF.font(11.5, .medium))
+                            }
+                            .buttonStyle(SecondaryButtonStyle(height: 22))
+                            .padding(.trailing, 10)
+                            .help("Preview rendered HTML")
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .hoverBackground(cornerRadius: 0)
                 }
                 if hidden > 0 || set.fileCount > set.files.count {
                     Button {
@@ -600,5 +631,8 @@ struct ChangesCard: View {
         .card()
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .padding(.top, 8)
+        .sheet(item: $preview) { item in
+            PageSheet(title: item.title, html: item.html)
+        }
     }
 }

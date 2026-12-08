@@ -461,7 +461,14 @@ enum DemoData {
             ("tool_use", showCall, contrastAt.addingTimeInterval(150)),
             ("tool_result", shown, contrastAt.addingTimeInterval(151)),
         ]
+        let contrastLines = contrastPage.split(separator: "\n", omittingEmptySubsequences: false)
+        let contrastPatch = "@@ -0,0 +1,\(contrastLines.count) @@\n" + contrastLines.map { "+\($0)" }.joined(separator: "\n") + "\n"
+        let contrastDiff: JSONValue = [
+            "files": [diffFile("docs/contrast.html", status: "added", add: contrastLines.count, del: 0, patch: contrastPatch)],
+            "file_count": 1, "additions": .number(Double(contrastLines.count)), "deletions": 0,
+        ]
         contrast[0].events.insert(contentsOf: contrastEvents, at: 1)
+        contrast[0].events.insert(("diff", ["turn": contrastDiff], contrastAt.addingTimeInterval(230)), at: contrast[0].events.count - 2)
         out.append(contrast)
         out.append(simple("demo-sitemap", "Generate the sitemap from the route table", hours: 76, machine: "mac-mini", repo: "github.com/acme/docs"))
         out.append(simple("demo-review", "Summarise what changed on main this week", hours: 30, machine: "mac-mini", extra: ["snoozed_until": iso(now.addingTimeInterval(3 * 3600))]))

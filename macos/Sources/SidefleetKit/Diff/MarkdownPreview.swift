@@ -27,16 +27,33 @@ public struct PreviewSection: Sendable, Hashable, Identifiable {
 
 public enum MarkdownPreview {
     private static let extensions = [".md", ".markdown", ".mdown", ".mkd"]
+    private static let htmlExtensions = [".html", ".htm"]
 
     public static func isMarkdown(_ path: String) -> Bool {
         let lower = path.lowercased()
         return extensions.contains { lower.hasSuffix($0) }
     }
 
+    public static func isHtml(_ path: String) -> Bool {
+        let lower = path.lowercased()
+        return htmlExtensions.contains { lower.hasSuffix($0) }
+    }
+
     /// The file's whole new text, when the change carries it: the worker sends it for edited
     /// markdown, and an added file's patch is all of it.
     public static func newText(_ file: DiffFile, hunks: [DiffHunk]?) -> String? {
         guard isMarkdown(file.path), file.status != "deleted" else { return nil }
+        if let text = file.text { return text }
+        if file.status == "added", let hunks {
+            return hunks.flatMap(\.lines).filter { $0.kind != .del }.map(\.text).joined(separator: "\n") + "\n"
+        }
+        return nil
+    }
+
+    /// An HTML file's whole new text, when the change carries it: the worker sends it for edited
+    /// HTML, and an added file's patch is all of it.
+    public static func htmlText(_ file: DiffFile, hunks: [DiffHunk]?) -> String? {
+        guard isHtml(file.path), file.status != "deleted" else { return nil }
         if let text = file.text { return text }
         if file.status == "added", let hunks {
             return hunks.flatMap(\.lines).filter { $0.kind != .del }.map(\.text).joined(separator: "\n") + "\n"

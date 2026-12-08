@@ -372,6 +372,10 @@ own window. The page uses a nearly full-width drawer, which on a Mac would just 
   document marks added and changed sections and shows removed text where it was
   (`diff/preview.ts`, `MarkdownPreview`). An edited file's `text` in the `diff` event is its whole new
   text; an added file's patch already is.
+- An HTML file (`.html`, `.htm`) shows rendered in the same sandboxed web view (`Preview` / `Code`,
+  remembered between files, with `Open` for full size at Desktop, Tablet or Phone width), and its row
+  in the turn's changes card has a quick `Preview` button. Fenced ` ```html ` blocks in messages also
+  get `Preview` / `Code` and `Open`, opening in `Preview` automatically for full HTML documents.
 - Keys: `j`/`k` file, `v` viewed, `w` whitespace. "3 of 7 viewed" in the footer.
 
 **Machines** (`routes/machines`, `MachineCard.svelte`, `FleetMap.svelte`). Summary line, Choose repos,

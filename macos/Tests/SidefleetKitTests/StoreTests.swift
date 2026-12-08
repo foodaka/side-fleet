@@ -423,8 +423,21 @@ final class StoreTests: XCTestCase {
         XCTAssertTrue(model.canRun)
         XCTAssertEqual(model.machines.map(\.id), ["mac-mini"], "only the online machine with the repo")
         XCTAssertEqual(model.body["task"]?.string, "Tidy the intro")
-        let text = model.explanation(now: Date())[0].map(\.text).joined()
-        XCTAssertEqual(text, "Runs with Claude Code on Mac mini with full access, on a new branch so your checkout stays untouched.")
+        XCTAssertTrue(model.explanation(now: Date()).isEmpty, "nothing unusual, so nothing to say")
+        let sentence = { (inFull: Bool) in model.explanation(now: Date(), inFull: inFull).first?.map(\.text).joined() }
+        XCTAssertEqual(sentence(true), "Runs with Claude Code on Mac mini with full access, on a new branch so your checkout stays untouched.", "before your first task")
+        model.iso = "checkout"
+        XCTAssertEqual(sentence(false), "Runs with Claude Code on Mac mini with full access, directly in the checkout.", "not on its own branch")
+        model.iso = "worktree"
+        XCTAssertNil(model.memoryFull)
+        XCTAssertNil(model.diskFull)
+
+        // Only the VPS has Antigravity, and it's short of memory.
+        model.pick(repo: "github.com/acme/storefront")
+        model.pick(agent: .antigravity)
+        XCTAssertEqual(model.memoryFull, "Memory nearly full: 14.9 / 16 GB")
+        model.pick(agent: .claude)
+        model.pick(repo: "github.com/acme/docs")
 
         let id = await model.run()
         XCTAssertNotNil(id)

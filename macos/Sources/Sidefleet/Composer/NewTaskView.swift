@@ -68,8 +68,8 @@ private struct NewTaskForm: View {
                         .padding(.bottom, 4)
                     box(maxHeight: geo.size.height * 0.55)
                     explanation
-                    safetyLine
-                    statChips
+                    if firstRun || stores.fleet.newHere { safetyLine }
+                    fullChips
                     if firstRun {
                         if stores.fleet.recentRepos.isEmpty {
                             exampleChips.padding(.top, 28)
@@ -249,7 +249,7 @@ private struct NewTaskForm: View {
             } else {
                 LiveText(every: 30) { now in
                     VStack(spacing: 2) {
-                        ForEach(Array(model.explanation(now: now).enumerated()), id: \.offset) { _, line in
+                        ForEach(Array(model.explanation(now: now, inFull: firstRun).enumerated()), id: \.offset) { _, line in
                             line.reduce(Text("")) { text, part in
                                 text + Text(part.text).foregroundColor(part.tone == .strong ? SF.ink : part.tone == .warning ? SF.errInk : SF.muted)
                             }
@@ -277,10 +277,9 @@ private struct NewTaskForm: View {
         }
         .font(SF.font(12))
         .foregroundStyle(SF.muted)
-        .frame(minHeight: 20)
     }
 
-    /// What a task may do under the org's enforcement mode; nothing when it's off.
+    /// Until your first task: what one may do under the org's enforcement mode; nothing when it's off.
     @ViewBuilder private var safetyLine: some View {
         if let summary = stores.fleet.enforcement.summary {
             HStack(spacing: 8) {
@@ -315,12 +314,11 @@ private struct NewTaskForm: View {
         }
     }
 
-    @ViewBuilder private var statChips: some View {
-        if let s = model.stats {
+    @ViewBuilder private var fullChips: some View {
+        if model.memoryFull != nil || model.diskFull != nil {
             HStack(spacing: 6) {
-                StatChip(symbol: "cpu", text: "\(Int(s.cpuPercent.rounded()))% of \(s.cpuCores) cores", help: "CPU busy, \(s.cpuCores) cores")
-                StatChip(symbol: "memorychip", text: String(format: "%.1f / %.0f GB", s.memUsedMB / 1024, s.memTotalMB / 1024), help: "Memory in use")
-                StatChip(symbol: "internaldrive", text: "\(Int(s.diskFreeGB.rounded()).formatted()) GB free", help: "Free disk where the repos live")
+                if let text = model.memoryFull { StatChip(symbol: "memorychip", text: text) }
+                if let text = model.diskFull { StatChip(symbol: "internaldrive", text: text) }
             }
         }
     }
@@ -398,10 +396,9 @@ private struct NewTaskForm: View {
     }
 }
 
-struct StatChip: View {
+private struct StatChip: View {
     var symbol: String
     var text: String
-    var help: String
 
     var body: some View {
         HStack(spacing: 6) {
@@ -409,12 +406,11 @@ struct StatChip: View {
             Text(text).monospacedDigit()
         }
         .font(SF.font(12))
-        .foregroundStyle(SF.muted)
+        .foregroundStyle(SF.errInk)
         .padding(.horizontal, 10)
         .frame(height: 24)
         .background(SF.card, in: Capsule())
         .overlay(Capsule().strokeBorder(SF.border))
-        .help(help)
     }
 }
 

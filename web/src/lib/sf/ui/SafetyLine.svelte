@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Under the composer: what a task may do in the org's enforcement mode, with Change.
+	// Under the composer, until your first task: what a task may do in the org's enforcement mode, with Change.
 	import { control } from '../control.svelte';
 	import { MODES } from '../control';
 </script>

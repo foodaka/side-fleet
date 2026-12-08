@@ -28,7 +28,7 @@ enum Tour {
                 ("new-task-verb", .newTask),
                 // opencode's models, searched.
                 ("model-search", .newTask),
-                // Antigravity on the VPS, with a Gemini model from its Google sign-in.
+                // Antigravity on the VPS, with a Gemini model from its Google sign-in; the VPS is short of memory.
                 ("new-task-antigravity", .newTask),
                 ("thread-finished", .thread("demo-checkout")),
                 ("thread-approval", .thread("demo-rate")),

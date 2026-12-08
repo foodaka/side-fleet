@@ -74,7 +74,7 @@ enum DemoData {
             "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low", "gemini-4-carbon-high", "gemini-3.8-flash-high", "gemini-3.8-flash-medium",
         ]]
         return [
-            worker("hetzner-vps", "Hetzner VPS", os: "linux", cores: 8, cpu: 63, memUsed: 9.6, memTotal: 16, diskFree: 151, diskTotal: 320, up: 864_000, parallel: 2, online: true, agents: ["claude": claude, "opencode": opencode, "antigravity": antigravity], repos: ["acme/storefront", "acme/cli"], seen: now),
+            worker("hetzner-vps", "Hetzner VPS", os: "linux", cores: 8, cpu: 63, memUsed: 14.9, memTotal: 16, diskFree: 151, diskTotal: 320, up: 864_000, parallel: 2, online: true, agents: ["claude": claude, "opencode": opencode, "antigravity": antigravity], repos: ["acme/storefront", "acme/cli"], seen: now),
             worker("mac-mini", "Mac mini", os: "macos", cores: 10, cpu: 18, memUsed: 13.8, memTotal: 32, diskFree: 412, diskTotal: 1000, up: 864_000, parallel: 3, online: true, agents: ["claude": claude, "codex": codex], repos: ["acme/storefront", "acme/cli", "acme/docs"], seen: now),
             worker("macbook-pro", "MacBook Pro", os: "macos", cores: 12, cpu: 4, memUsed: 11.7, memTotal: 36, diskFree: 300, diskTotal: 1000, up: 259_200, parallel: 2, online: false, agents: ["claude": claude, "codex": codex], repos: ["acme/storefront", "acme/cli", "acme/docs"], seen: now.addingTimeInterval(-3 * 3600)),
         ]

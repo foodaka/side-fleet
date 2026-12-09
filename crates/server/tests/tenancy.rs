@@ -190,7 +190,12 @@ async fn orgs_are_isolated_for_developers_and_workers() {
 
     // Bob cannot see, read, stream, stop or reply to it.
     assert!(bob.json(Method::GET, "/v1/runs", None).await.1.as_array().unwrap().is_empty());
-    for path in [format!("/v1/runs/{id}"), format!("/v1/runs/{id}/thread"), format!("/v1/runs/{id}/events")] {
+    for path in [
+        format!("/v1/runs/{id}"),
+        format!("/v1/runs/{id}/thread"),
+        format!("/v1/runs/{id}/thread/events"),
+        format!("/v1/runs/{id}/events"),
+    ] {
         assert_eq!(bob.json(Method::GET, &path, None).await.0, StatusCode::NOT_FOUND, "{path}");
     }
     assert_eq!(bob.json(Method::POST, &format!("/v1/runs/{id}/stop"), None).await.0, StatusCode::NOT_FOUND);

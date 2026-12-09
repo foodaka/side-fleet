@@ -336,6 +336,22 @@ private actor DemoWorld {
         case ("GET", ""):
             return try encode(.object(run.json))
         case ("GET", "thread"):
+            if rest.count == 2, rest[1] == "events" {
+                var out: [JSONValue] = []
+                for rid in thread {
+                    guard let r = runs[rid] else { continue }
+                    for (seq, e) in r.events.enumerated() {
+                        out.append(.object([
+                            "run_id": .string(r.id),
+                            "seq": .number(Double(seq)),
+                            "kind": .string(e.kind),
+                            "payload": e.payload,
+                            "at": .string(Timestamp.format(e.at)),
+                        ]))
+                    }
+                }
+                return try encode(.array(out))
+            }
             return try encode(.array(thread.compactMap { runs[$0].map { .object($0.json) } }))
         case ("POST", "messages"):
             guard thread.contains(where: { runs[$0]?.json["session_id"]?.string != nil }) || thread.contains(where: { runs[$0]?.isLive ?? false }) else {

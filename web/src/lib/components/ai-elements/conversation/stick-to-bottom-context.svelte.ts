@@ -60,6 +60,17 @@ class StickToBottomContext {
 		return distance;
 	}
 
+	/** When a freshly opened thread populates from empty, snap straight to the bottom before paint. */
+	#onMutation = () => {
+		const el = this.#element;
+		if (el && this.#stuck && !this.#holding && el.scrollTop === 0 && el.scrollHeight > el.clientHeight) {
+			el.scrollTop = el.scrollHeight;
+			this.#lastScrollTop = el.scrollTop;
+			this.#measure();
+		}
+		this.#schedule();
+	};
+
 	/** Content or size changed: follow it to the bottom once per frame, unless the reader let go. */
 	#schedule = () => {
 		if (this.#frame) return;
@@ -123,7 +134,7 @@ class StickToBottomContext {
 		this.#resizeObserver.observe(el);
 		for (const child of el.children) this.#resizeObserver.observe(child);
 
-		this.#mutationObserver = new MutationObserver(this.#schedule);
+		this.#mutationObserver = new MutationObserver(this.#onMutation);
 		this.#mutationObserver.observe(el, { childList: true, subtree: true, characterData: true });
 
 		this.#measure();

@@ -9,6 +9,8 @@ public final class ThreadStore {
     public internal(set) var turns: [Turn] = []
     public private(set) var error: String?
     public private(set) var loaded = false
+    /// Runs from `/thread` before `turns` finishes building off-screen, so the header paints at once.
+    private var headerRuns: [Run] = []
 
     /// A run that was live just ended; lists and machine slots have changed.
     @ObservationIgnored public var onRunEnded: (@MainActor () -> Void)?
@@ -28,9 +30,9 @@ public final class ThreadStore {
         self.retryAfter = retryAfter
     }
 
-    public var runs: [Run] { turns.map(\.run) }
-    public var root: Run? { turns.first?.run }
-    public var latest: Run? { turns.last?.run }
+    public var runs: [Run] { turns.isEmpty ? headerRuns : turns.map(\.run) }
+    public var root: Run? { runs.first }
+    public var latest: Run? { runs.last }
     public var live: Bool { latest?.status.isLive ?? false }
     /// Tool calls waiting for someone's OK right now: the header says "Waiting for approval".
     public var held: Int {
@@ -40,10 +42,10 @@ public final class ThreadStore {
         }
     }
     /// The message being worked on: the running one, else the latest (messages can wait behind it).
-    public var current: Run? { turns.last { $0.run.status == .running }?.run ?? latest }
+    public var current: Run? { runs.last { $0.status == .running } ?? latest }
     public var branch: String? { turns.first { $0.branch != nil }?.branch }
-    public var machine: String? { turns.last { $0.machine != nil }?.machine }
-    public var hasSession: Bool { turns.contains { $0.run.sessionID != nil } }
+    public var machine: String? { turns.last { $0.machine != nil }?.machine ?? runs.last { $0.workerID != nil }?.workerID }
+    public var hasSession: Bool { runs.contains { $0.sessionID != nil } }
 
     /// Everything the thread has changed: the latest turn that changed anything knows the total.
     public var changes: DiffSet? {
@@ -89,19 +91,127 @@ public final class ThreadStore {
     public var queuedCount: Int { max(0, turns.filter { $0.run.status.isLive }.count - 1) }
 
     public func load(_ id: String) async {
+        // Fetch runs and stored events in parallel: runs paint the header at once, while events
+        // build every turn off-screen so statuses never flash and the list doesn't jump.
+        let api = api
+        let retryAfter = retryAfter
+        async let eventsFetch: [RunEvent]? = try? api.threadEvents(id)
+        let fetchedRuns: [Run]
         do {
-            turns = try await api.thread(id).map(Turn.init(run:))
+            fetchedRuns = try await api.thread(id)
         } catch {
             self.error = error.localizedDescription
             loaded = true
             return
         }
-        // Replay finished turns in order; live ones (running, or queued behind it) stream side by side.
-        for turn in turns {
-            let task = follow(turn.run.id, wasLive: turn.run.status.isLive)
-            if turn.run.status.isTerminal { await task.value }
+        guard !disposed, !Task.isCancelled else { return }
+        headerRuns = fetchedRuns
+
+        var built = fetchedRuns.map(Turn.init(run:))
+        var byRun: [String: Int] = [:]
+        for (i, r) in fetchedRuns.enumerated() { byRun[r.id] = i }
+        var lastSeqs = Array(repeating: -1, count: built.count)
+        var sawTerminal = Array(repeating: false, count: built.count)
+        var movedTo: [String] = []
+        var refetchIDs: [String] = []
+
+        func applyOffline(_ i: Int, _ ev: RunEvent) {
+            for effect in built[i].apply(ev) {
+                switch effect {
+                case .adopt(let movedID):
+                    if byRun[movedID] == nil { movedTo.append(movedID) }
+                case .pullRequest(let pr):
+                    if !built.isEmpty, built[0].run.pr == nil { built[0].run.pr = pr }
+                case .refetchRun:
+                    refetchIDs.append(built[i].run.id)
+                }
+            }
+            if let seq = ev.seq, seq > lastSeqs[i] { lastSeqs[i] = seq }
+            if ev.kind == "status", let raw = ev.payload["status"]?.string, RunStatus(raw: raw).isTerminal {
+                sawTerminal[i] = true
+            }
         }
+
+        let batch = await eventsFetch
+        guard !disposed, !Task.isCancelled else { return }
+
+        if let batch {
+            for ev in batch {
+                if let i = byRun[ev.runID] { applyOffline(i, ev) }
+            }
+            // If a run finished between /thread/events and /thread, finish its tail off-screen.
+            let incomplete = built.indices.filter { fetchedRuns[$0].status.isTerminal && !sawTerminal[$0] }
+            if !incomplete.isEmpty {
+                let tails = await collectEvents(for: incomplete.map { (built[$0].run.id, lastSeqs[$0]) }, api: api, retryAfter: retryAfter)
+                guard !disposed, !Task.isCancelled else { return }
+                for i in incomplete {
+                    for ev in tails[built[i].run.id] ?? [] { applyOffline(i, ev) }
+                }
+            }
+        } else {
+            // Older control plane without /thread/events: replay finished turns in parallel off-screen.
+            let terminal = built.indices.filter { fetchedRuns[$0].status.isTerminal }
+            if !terminal.isEmpty {
+                let replayed = await collectEvents(for: terminal.map { (built[$0].run.id, -1) }, api: api, retryAfter: retryAfter)
+                guard !disposed, !Task.isCancelled else { return }
+                for i in terminal {
+                    for ev in replayed[built[i].run.id] ?? [] { applyOffline(i, ev) }
+                }
+            }
+        }
+
+        for i in built.indices {
+            if fetchedRuns[i].status.isTerminal || built[i].run.status.isTerminal {
+                if !built[i].run.status.isTerminal { built[i].run.status = fetchedRuns[i].status }
+                built[i].activity = nil
+                built[i].liveText = ""
+            } else if fetchedRuns[i].status == .running && built[i].run.status == .queued {
+                built[i].run.status = fetchedRuns[i].status
+                built[i].run.workerID = built[i].run.workerID ?? fetchedRuns[i].workerID
+                built[i].run.startedAt = built[i].run.startedAt ?? fetchedRuns[i].startedAt
+                built[i].machine = built[i].machine ?? fetchedRuns[i].workerID
+            }
+        }
+
+        // Commit all turns in one update, keeping any turns appended while history loaded.
+        let extra = turns.filter { byRun[$0.run.id] == nil }
+        turns = built + extra
+        headerRuns = []
         loaded = true
+
+        var justFinished = false
+        for i in built.indices {
+            if built[i].run.status.isLive {
+                follow(built[i].run.id, wasLive: true, fromSeq: lastSeqs[i])
+            } else if fetchedRuns[i].status.isLive {
+                justFinished = true
+            }
+        }
+        for moved in movedTo { Task { [weak self] in await self?.adopt(moved) } }
+        for rid in refetchIDs {
+            Task { [weak self] in
+                if let run = try? await api.run(rid) { self?.update(rid) { $0.run.result = run.result } }
+            }
+        }
+        if justFinished { onRunEnded?() }
+    }
+
+    private func collectEvents(for targets: [(id: String, fromSeq: Int)], api: API, retryAfter: Duration) async -> [String: [RunEvent]] {
+        await withTaskGroup(of: (String, [RunEvent]).self) { group in
+            for target in targets {
+                group.addTask {
+                    final class Box: @unchecked Sendable { var events: [RunEvent] = [] }
+                    let box = Box()
+                    await api.followRun(target.id, retryAfter: retryAfter, fromSeq: target.fromSeq, onEvent: { ev in
+                        box.events.append(ev)
+                    }, onReconnect: {})
+                    return (target.id, box.events)
+                }
+            }
+            var out: [String: [RunEvent]] = [:]
+            for await (id, events) in group { out[id] = events }
+            return out
+        }
     }
 
     public func dispose() {
@@ -111,11 +221,11 @@ public final class ThreadStore {
     }
 
     @discardableResult
-    private func follow(_ id: String, wasLive: Bool) -> Task<Void, Never> {
+    private func follow(_ id: String, wasLive: Bool, fromSeq: Int = -1) -> Task<Void, Never> {
         let api = api
         let retryAfter = retryAfter
         let task = Task { [weak self] in
-            await api.followRun(id, retryAfter: retryAfter, onEvent: { ev in
+            await api.followRun(id, retryAfter: retryAfter, fromSeq: fromSeq, onEvent: { ev in
                 self?.receive(ev, runID: id)
             }, onReconnect: {
                 self?.update(id) { $0.reconnecting = true }

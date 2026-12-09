@@ -199,7 +199,12 @@ final class LiveServerTests: XCTestCase {
         }
 
         func setOrg(_ id: String) { inner.setOrg(id) }
-        func send(_ m: String, _ p: String, body: JSONValue?) async throws -> Data { try await inner.send(m, p, body: body) }
+        func send(_ m: String, _ p: String, body: JSONValue?) async throws -> Data {
+            // Simulate an older control plane without /thread/events so the 20 stored events
+            // replay over the flaky SSE stream and exercise Last-Event-ID reconnects.
+            if m == "GET", p.hasSuffix("/thread/events") { throw APIError.status(404, "not found") }
+            return try await inner.send(m, p, body: body)
+        }
 
         func stream(_ path: String, lastEventID: Int?) -> AsyncThrowingStream<SSEFrame, Error> {
             lock.lock()

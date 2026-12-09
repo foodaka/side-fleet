@@ -210,6 +210,11 @@ html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%;
 @utility animate-shimmer { animation: shimmer var(--shimmer-duration, 2s) linear infinite; }
 @media (prefers-reduced-motion: reduce) { .animate-shimmer { animation: none; } }
 
+/* Loading placeholders stay hidden for fast loads and fade in gently if history takes a moment. */
+@keyframes sf-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@utility sf-delayed-fade { opacity: 0; animation: sf-fade-in 150ms ease-out 150ms forwards; }
+@media (prefers-reduced-motion: reduce) { .sf-delayed-fade { opacity: 1; animation: none; } }
+
 /* Agent answers: Streamdown leaves vertical rhythm to its container. */
 .sf-md .whitespace-normal > * + * { margin-top: 0.85em; }
 .sf-md .whitespace-normal > :is(h1, h2, h3, h4) { margin-top: 1.4em; font-weight: 600; letter-spacing: -0.01em; }

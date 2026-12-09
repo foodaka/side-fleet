@@ -59,6 +59,7 @@ public struct API: Sendable {
     // MARK: Threads
 
     public func thread(_ id: String) async throws -> [Run] { try await get("/v1/runs/\(id)/thread") }
+    public func threadEvents(_ id: String) async throws -> [RunEvent] { try await get("/v1/runs/\(id)/thread/events") }
     public func run(_ id: String) async throws -> Run { try await get("/v1/runs/\(id)") }
 
     public func createRun(_ body: JSONValue) async throws -> String { (try await post("/v1/runs", body) as CreatedRun).id }
@@ -159,13 +160,13 @@ public struct API: Sendable {
 
     // MARK: Streams
 
-    /// Follow a run's events: replays from the start, then live, resuming after a dropped connection.
+    /// Follow a run's events: replays from `fromSeq + 1`, then live, resuming after a dropped connection.
     /// Returns when the run ends or the task is cancelled.
-    public func followRun(_ id: String, retryAfter: Duration = .milliseconds(1500),
+    public func followRun(_ id: String, retryAfter: Duration = .milliseconds(1500), fromSeq: Int = -1,
                           onEvent: @escaping @MainActor @Sendable (RunEvent) -> Void,
                           onReconnect: @escaping @MainActor @Sendable () -> Void) async {
         // The server replays what comes after this id, so -1 means from the start.
-        var last = -1
+        var last = fromSeq
         while !Task.isCancelled {
             do {
                 for try await frame in backend.stream("/v1/runs/\(id)/events", lastEventID: last) {

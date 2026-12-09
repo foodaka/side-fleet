@@ -724,4 +724,27 @@ final class StoreTests: XCTestCase {
         noSession.turns = [soloFailed]
         XCTAssertFalse(noSession.canRetry(soloFailed), "needs a session to continue")
     }
+
+    /// Replaying a multi-turn finished thread never flips status back to running or queued.
+    func testFinishedThreadLoadsWithoutStatusFlicker() async throws {
+        let (api, _, _, _) = world()
+        let thread = ThreadStore(api: api)
+        await thread.load("demo-json")
+        XCTAssertTrue(thread.loaded)
+        XCTAssertEqual(thread.turns.count, 2)
+        XCTAssertFalse(thread.live)
+        XCTAssertEqual(thread.current?.status, .succeeded)
+        XCTAssertTrue(thread.turns.allSatisfy { $0.run.status == .succeeded && $0.activity == nil })
+        XCTAssertFalse(thread.turns[0].items.isEmpty)
+        XCTAssertFalse(thread.turns[1].items.isEmpty)
+
+        // Even if a historical queued/running status event hits a finished turn, its status stays terminal.
+        var finished = thread.turns[0]
+        let now = Date()
+        finished.apply(RunEvent(runID: finished.run.id, seq: 99, kind: "status", payload: ["status": "queued"], at: now))
+        XCTAssertEqual(finished.run.status, .succeeded)
+        finished.apply(RunEvent(runID: finished.run.id, seq: 100, kind: "status", payload: ["status": "running", "worker_id": "mac-mini"], at: now))
+        XCTAssertEqual(finished.run.status, .succeeded)
+        XCTAssertNil(finished.activity)
+    }
 }

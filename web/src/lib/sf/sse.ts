@@ -10,9 +10,10 @@ export async function followRun(
 	runId: string,
 	onEvent: (ev: RunEvent) => void,
 	signal: AbortSignal,
-	onReconnect?: () => void
+	onReconnect?: () => void,
+	fromSeq = -1
 ): Promise<void> {
-	let lastSeq = -1;
+	let lastSeq = fromSeq;
 	while (!signal.aborted) {
 		try {
 			const r = await fetch(`/v1/runs/${runId}/events`, {

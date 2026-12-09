@@ -374,7 +374,15 @@ public struct Turn: Sendable, Hashable, Identifiable {
         case "status":
             guard let raw = p["status"]?.string else { break }
             let status = RunStatus(raw: raw)
-            run.status = status
+            let reason = p["reason"]?.string
+            let wasTerminal = run.status.isTerminal
+            if wasTerminal && !status.isTerminal {
+                // Terminal runs never regress during history replay.
+            } else if run.status == .running && status == .queued && reason != "signed out" {
+                // A running run doesn't flash back to queued on historical queued events.
+            } else {
+                run.status = status
+            }
             if let movedTo = p["moved_to"]?.string {
                 run.finishedAt = run.finishedAt ?? ev.at
                 activity = nil
@@ -384,10 +392,10 @@ public struct Turn: Sendable, Hashable, Identifiable {
                 break
             }
             if status == .queued {
-                activity = "queued"
+                if run.status == .queued { activity = "queued" }
                 if p["started_early"]?.bool == true { run.startAt = nil }
                 if p["moved_from"]?.string != nil { movedFromMachine = p["lost_worker"]?.string }
-                if p["reason"]?.string == "signed out" {
+                if reason == "signed out" {
                     let agent = p["agent"]?.string.flatMap(AgentID.init(rawValue:)) ?? run.agent
                     let worker = p["worker_id"]?.string ?? run.workerID ?? ""
                     let target = SignInTarget(workerID: worker, machine: p["machine"]?.string ?? worker, agent: agent)
@@ -396,21 +404,25 @@ public struct Turn: Sendable, Hashable, Identifiable {
                         ? "\(Format.agentName(agent)) is signed out on \(target.machine); another machine will take it."
                         : "\(Format.agentName(agent)) is signed out on \(target.machine). The task waits until it is signed in again.")
                     items.append(.signedOut(SignedOutNotice(key: key, target: target, message: p["message"]?.string ?? "", elsewhere: elsewhere, note: note, at: ev.at)))
-                    // It no longer runs there.
-                    run.workerID = nil
-                    run.startedAt = nil
-                    machine = nil
+                    if !wasTerminal {
+                        // It no longer runs there.
+                        run.workerID = nil
+                        run.startedAt = nil
+                        machine = nil
+                    }
                 }
             } else if status == .running {
                 run.startedAt = run.startedAt ?? ev.at
                 run.workerID = p["worker_id"]?.string ?? run.workerID
                 machine = run.workerID
-                switch run.kind {
-                case .restore: activity = "Restoring the files"
-                case .pr: activity = "Pushing the branch and opening a pull request"
-                case .merge: activity = "Merging the pull request"
-                case .integrate: activity = "Adding the changes to the room"
-                case .agent: activity = "Starting \(Format.agentName(run.agent))"
+                if !wasTerminal {
+                    switch run.kind {
+                    case .restore: activity = "Restoring the files"
+                    case .pr: activity = "Pushing the branch and opening a pull request"
+                    case .merge: activity = "Merging the pull request"
+                    case .integrate: activity = "Adding the changes to the room"
+                    case .agent: activity = "Starting \(Format.agentName(run.agent))"
+                    }
                 }
             } else {
                 run.finishedAt = run.finishedAt ?? ev.at
@@ -424,7 +436,6 @@ public struct Turn: Sendable, Hashable, Identifiable {
                         items[i] = .approval(a)
                     }
                 }
-                let reason = p["reason"]?.string
                 if status != .succeeded || reason != nil {
                     let text = Self.endedNote(status: raw, reason: reason, machine: machine ?? run.workerID)
                     items.append(.note(Note(key: key, tone: status == .succeeded ? .ok : .err, text: text, at: ev.at)))

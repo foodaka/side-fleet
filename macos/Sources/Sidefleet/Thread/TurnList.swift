@@ -27,6 +27,8 @@ struct TurnList: View {
     var onMergePR: (MergeMethod) -> Void = { _ in }
     /// The thread's machine runs a Sidefleet that can merge from here.
     var canManagePRs = false
+    var prDismissed = false
+    var onDismissPR: (() -> Void)? = nil
     var onSendNow: () -> Void
     @Environment(Stores.self) private var stores
     @State private var pinned = true
@@ -141,13 +143,13 @@ struct TurnList: View {
     @ViewBuilder private var closingNote: some View {
         let pushing = thread.live && thread.current?.kind == .pr
         let merging = thread.live && thread.current?.kind == .merge
-        if !thread.turns.isEmpty, let branch = thread.branch, (thread.changes?.fileCount ?? 0) > 0 || pr != nil, !thread.live || pr != nil || pushing {
+        if !prDismissed, !thread.turns.isEmpty, let branch = thread.branch, (thread.changes?.fileCount ?? 0) > 0 || pr != nil, !thread.live || pr != nil || pushing {
             PRSection(
                 pr: pr, branch: branch, repo: Format.repoLabel(thread.root?.repo), machine: thread.machine ?? "its machine",
                 machineOnline: machineOnline, theirs: theirs, busy: thread.live && !pushing && !merging, pushing: pushing || opening,
                 merging: merging, unpushed: thread.unpushed, canMerge: canManagePRs,
                 changes: thread.changes, onPush: onOpenPR, onCheck: onCheckPR, onReview: { onOpenDiff(nil, nil) }, onAsk: onAsk,
-                onMerge: onMergePR
+                onMerge: onMergePR, onDismiss: onDismissPR
             )
         }
     }

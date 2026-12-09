@@ -30,6 +30,8 @@ struct PRSection: View {
     /// Put a request to the agent in the reply box.
     var onAsk: (String) -> Void
     var onMerge: (MergeMethod) -> Void = { _ in }
+    /// Hide this card for the thread.
+    var onDismiss: (() -> Void)? = nil
     @Environment(Stores.self) private var stores
     @AppStorage("sidefleet_merge_method") private var methodRaw = MergeMethod.squash.rawValue
     /// Merging asks twice: the first click turns the button into "Confirm …" for a few seconds.
@@ -108,7 +110,19 @@ struct PRSection: View {
                     titles
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                actionButton
+                HStack(spacing: 6) {
+                    actionButton
+                    if let onDismiss {
+                        Button(action: onDismiss) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .medium))
+                                .frame(width: 26, height: 26)
+                        }
+                        .buttonStyle(QuietButtonStyle())
+                        .help("Hide pull request card")
+                        .accessibilityLabel("Hide pull request card")
+                    }
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)

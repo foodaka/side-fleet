@@ -747,4 +747,28 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(finished.run.status, .succeeded)
         XCTAssertNil(finished.activity)
     }
+
+    func testDismissedPRStorePersistsAndCaps() {
+        let d = defaults()
+        let store = DismissedPRStore(defaults: d, maxCount: 3)
+        XCTAssertFalse(store.isDismissed("r1"))
+
+        store.dismiss("r1")
+        store.dismiss("r2")
+        store.dismiss("r3")
+        XCTAssertTrue(store.isDismissed("r1"))
+        XCTAssertTrue(DismissedPRStore(defaults: d, maxCount: 3).isDismissed("r1"), "it sticks")
+
+        // Re-dismissing r1 refreshes its recency, so adding r4 evicts r2 instead of r1.
+        store.dismiss("r1")
+        store.dismiss("r4")
+        XCTAssertTrue(store.isDismissed("r1"))
+        XCTAssertFalse(store.isDismissed("r2"))
+        XCTAssertTrue(store.isDismissed("r3"))
+        XCTAssertTrue(store.isDismissed("r4"))
+
+        store.restore("r3")
+        XCTAssertFalse(store.isDismissed("r3"))
+        XCTAssertFalse(DismissedPRStore(defaults: d, maxCount: 3).isDismissed("r3"))
+    }
 }

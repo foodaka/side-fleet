@@ -16,6 +16,7 @@
 	import Link from '@lucide/svelte/icons/link';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import FileDiffIcon from '@lucide/svelte/icons/file-diff';
+	import X from '@lucide/svelte/icons/x';
 	import { toast } from 'svelte-sonner';
 	import { cn } from '#lib/utils';
 	import GitMerge from '@lucide/svelte/icons/git-merge';
@@ -49,7 +50,8 @@
 		reviewing = false,
 		reviewAgain = false,
 		reviewWhy = '',
-		onreviewwith
+		onreviewwith,
+		ondismiss
 	}: {
 		pr: PullRequest | null;
 		branch: string;
@@ -88,6 +90,8 @@
 		reviewWhy?: string;
 		/** Have another agent review the thread's work. Throws what the server said. */
 		onreviewwith?: () => Promise<void>;
+		/** Hide this card for the thread. */
+		ondismiss?: () => void;
 	} = $props();
 
 	const open = $derived(pr?.state === 'open');
@@ -186,8 +190,8 @@
 {/snippet}
 
 <section aria-label="Pull request" class="overflow-hidden rounded-xl border bg-card text-xs text-muted-foreground">
-	<div class="flex items-center gap-3 px-3.5 py-3 max-sm:flex-col max-sm:items-stretch">
-		<div class="flex min-w-0 flex-1 items-start gap-2.5">
+	<div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-3 px-3.5 py-3 sm:flex sm:items-center sm:gap-2">
+		<div class="flex min-w-0 flex-1 items-start gap-2.5 sm:mr-1">
 			<span class="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-muted">
 				{#if pr}<PrIcon state={pr.state} draft={pr.draft} class="size-3.5" />{:else}<GitBranch class="size-3.5" />{/if}
 			</span>
@@ -218,11 +222,11 @@
 		</div>
 
 		{#if action === 'view'}
-			{#if pr}<a href={pr.url} target="_blank" rel="noopener noreferrer" class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted">
+			{#if pr}<a href={pr.url} target="_blank" rel="noopener noreferrer" class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full border bg-background px-3 text-xs font-medium text-foreground hover:bg-muted max-sm:col-span-2 max-sm:row-start-2">
 				<ExternalLink class="size-3.5" />View on GitHub
 			</a>{/if}
 		{:else}
-			<div class="flex shrink-0 items-stretch max-sm:w-full">
+			<div class="flex shrink-0 items-stretch max-sm:col-span-2 max-sm:row-start-2 max-sm:w-full">
 				<button
 					type="button"
 					onclick={primary}
@@ -269,6 +273,17 @@
 					</DropdownMenu.Root>
 				{/if}
 			</div>
+		{/if}
+		{#if ondismiss}
+			<button
+				type="button"
+				onclick={ondismiss}
+				aria-label="Hide pull request card"
+				title="Hide pull request card"
+				class="-mr-1 grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground max-sm:col-start-2 max-sm:row-start-1"
+			>
+				<X class="size-3.5" />
+			</button>
 		{/if}
 	</div>
 

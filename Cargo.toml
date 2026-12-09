@@ -20,11 +20,18 @@ dotenvy = "0.15"
 futures = "0.3"
 nix = { version = "0.29", features = ["signal", "term"] }
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# TLS for every outbound connection (workers and the CLI to the control plane, the server to
+# GitHub, push services and Postgres) uses rustls with the aws-lc-rs provider, so it can agree on
+# X25519MLKEM768, a hybrid post-quantum key exchange. The `rustls` line below exists only to turn
+# on `prefer-post-quantum`, which Cargo then applies to reqwest's and sqlx's rustls too: without
+# it the client sends only an X25519 key share, and a server that takes the share it was sent
+# settles on X25519 alone.
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "uuid", "chrono", "json", "migrate"] }
 subtle = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"

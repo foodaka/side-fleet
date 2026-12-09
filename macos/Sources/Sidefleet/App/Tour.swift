@@ -42,6 +42,8 @@ enum Tour {
                 ("thread-scheduled", .thread("demo-audit")),
                 // An open pull request: a failed check, changes requested, a conflict.
                 ("thread-pr", .thread("demo-coupons")),
+                // The pull request card dismissed, with Show PR in the header.
+                ("thread-pr-dismissed", .thread("demo-coupons")),
                 // The sheet that picks the files and the title before a pull request opens.
                 ("pr-sheet", .thread("demo-checkout")),
                 ("pull-requests", .pullRequests),
@@ -83,6 +85,7 @@ enum Tour {
             for (name, route) in stops {
                 stores.newTask.verb = name == "new-task-verb" ? 1 : 0
                 if name == "sidebar-projects" { stores.fleet.projects.setView(.project) }
+                if name == "thread-pr-dismissed" { stores.dismissedPRs.dismiss("demo-coupons") }
                 if name == "pr-sheet" { stores.prSheetThread = "demo-checkout" }
                 if name == "review-markdown" {
                     stores.reviewFocus = "docs/checkout.md"
@@ -153,6 +156,7 @@ enum Tour {
                     continue
                 }
                 capture(folder.appendingPathComponent("\(name)-\(suffix).png"))
+                if name == "thread-pr-dismissed" { stores.dismissedPRs.restore("demo-coupons") }
                 if name == "onboarding-safety" || name == "first-task" { stores.onboardingPreview = nil }
                 if name == "new-task-antigravity" {
                     // Back as it was: the composer on Claude Code, empty.

@@ -32,6 +32,7 @@ final class Stores {
     let inbox: InboxStore
     let prefs = PrefsStore()
     let seen = SeenStore()
+    let dismissedPRs = DismissedPRStore()
     let notifier = Notifier()
     /// The new-task box keeps what you've typed while you look at something else.
     let newTask: NewTaskModel

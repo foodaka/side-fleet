@@ -297,19 +297,17 @@ struct UsageScreen: View {
             Rectangle().fill(SF.border).frame(width: 1)
 
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("\(data.resolution == "hour" ? "Hourly" : "Daily") \(isTok ? "processed tokens" : "API-equivalent cost")")
-                        .font(SF.font(13, .semibold))
-                    Spacer()
-                    HStack(spacing: 10) {
-                        ForEach(store.sortedAgents) { a in
-                            HStack(spacing: 5) {
-                                Circle().fill(agentColor(a.agent)).frame(width: 7, height: 7)
-                                Text(Format.agentName(AgentID(rawValue: a.agent) ?? .claude))
-                                    .font(SF.font(11))
-                                    .foregroundStyle(SF.muted)
-                            }
-                        }
+                // Side by side when the card is wide enough, otherwise the legend
+                // drops under the title so agent names never wrap mid-word.
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        chartTitle(data, isTok)
+                        Spacer(minLength: 16)
+                        chartLegend
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        chartTitle(data, isTok)
+                        chartLegend
                     }
                 }
                 UsageAreaChart(
@@ -324,6 +322,26 @@ struct UsageScreen: View {
         }
         .background(SF.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(SF.border))
+    }
+
+    private func chartTitle(_ data: UsageResponse, _ isTok: Bool) -> some View {
+        Text("\(data.resolution == "hour" ? "Hourly" : "Daily") \(isTok ? "processed tokens" : "API-equivalent cost")")
+            .font(SF.font(13, .semibold))
+            .fixedSize()
+    }
+
+    private var chartLegend: some View {
+        HStack(spacing: 10) {
+            ForEach(store.sortedAgents) { a in
+                HStack(spacing: 5) {
+                    Circle().fill(agentColor(a.agent)).frame(width: 7, height: 7)
+                    Text(Format.agentName(AgentID(rawValue: a.agent) ?? .claude))
+                        .font(SF.font(11))
+                        .foregroundStyle(SF.muted)
+                }
+                .fixedSize()
+            }
+        }
     }
 
     private func totalsStrip(_ t: UsageTotals) -> some View {

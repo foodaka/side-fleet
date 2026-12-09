@@ -50,14 +50,33 @@ struct TurnList: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(thread.turns.enumerated()), id: \.element.id) { i, turn in
-                        TurnRows(
-                            turn: turn, first: i == 0, prev: thread.previousAgentTurn(before: i),
-                            live: turn.id == thread.current?.id && thread.live, waiting: thread.isWaiting(turn.id), theirs: theirs,
-                            thread: thread, onOpenDiff: onOpenDiff, onFork: onFork, onSendNow: onSendNow
-                        )
+                    if !thread.loaded, thread.turns.isEmpty, thread.error == nil {
+                        VStack(alignment: .leading, spacing: 18) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                SkeletonBar(width: 420, height: 14)
+                                SkeletonBar(width: 480, height: 14)
+                                SkeletonBar(width: 280, height: 14)
+                            }
+                            HStack {
+                                Spacer()
+                                SkeletonBar(width: 220, height: 34)
+                            }
+                            VStack(alignment: .leading, spacing: 8) {
+                                SkeletonBar(width: 450, height: 14)
+                                SkeletonBar(width: 360, height: 14)
+                            }
+                        }
+                        .padding(.top, 8)
+                    } else {
+                        ForEach(Array(thread.turns.enumerated()), id: \.element.id) { i, turn in
+                            TurnRows(
+                                turn: turn, first: i == 0, prev: thread.previousAgentTurn(before: i),
+                                live: turn.id == thread.current?.id && thread.live, waiting: thread.isWaiting(turn.id), theirs: theirs,
+                                thread: thread, onOpenDiff: onOpenDiff, onFork: onFork, onSendNow: onSendNow
+                            )
+                        }
+                        closingNote
                     }
-                    closingNote
                     bottomMarker.id(Self.bottomID)
                 }
                 .column()

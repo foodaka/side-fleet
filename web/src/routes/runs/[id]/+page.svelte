@@ -527,69 +527,84 @@
 	{/if}
 	{#if forkTurn}<ForkDialog bind:open={forkOpen} run={forkTurn.run} hasFiles={!!forkTurn.snapshot} />{/if}
 
-	<Conversation class="min-h-0 flex-1">
-		<div class="min-h-0 flex-1 overflow-y-auto overscroll-y-contain" data-scroller>
-			<ConversationContent class="mx-auto w-full max-w-3xl gap-10 px-4 py-6">
-				{#if thread}
-					{#each thread.turns as turn, i (turn.run.id)}
-						{@const reviewedWork = turn.run.review_of ? thread.runs.find((r) => r.id === turn.run.review_of) ?? thread.latestWork : null}
-						<TurnView
-							{turn}
-							first={i === 0}
-							prev={thread.turns.slice(0, i).findLast((t) => t.run.kind === 'agent')}
-							live={turn.run.id === thread.current?.id && live}
-							waiting={thread.waiting(turn.run.id)}
-							{blocked}
-							onsendnow={sendNow}
-							oncancel={() => cancel(turn.run.id)}
-							onstartnow={theirs ? undefined : () => startNow(turn.run.id)}
-							onopendiff={openDiff}
-							onrestore={!live && !theirs && !turn.run.review_of && turn.run.isolation === 'worktree' ? () => restore(turn.run.id) : undefined}
-							onretry={!theirs && thread.canRetry(turn)
-								? () => thread!.reply(turn.run.task, turn.run.permission_mode ?? undefined, undefined, { agent: turn.run.agent, model: turn.run.model }, turn.run.effort ?? undefined)
-								: undefined}
-							ondecide={theirs ? undefined : (item, approve) => thread!.decide(item, approve).then(() => void fleet.refresh())}
-							reviewWorkAgent={reviewedWork?.agent ?? null}
-							isLatestReview={turn.run.id === latestReviewId}
-							canAct={!theirs && !live && !thread.outbox.length && !startingReview}
-							onfix={() => thread!.fix()}
-						/>
-					{/each}
-					{#each thread.outbox as m (m.key)}
-						<PendingMessage msg={m} onretry={() => thread!.retry(m.key)} ondiscard={() => discard(m.key, m.text)} />
-					{/each}
-					{#if thread.turns.length && thread.branch && (thread.changes?.file_count || pr) && (!live || pr || pushing)}
-						<PrSection
-							{pr}
-							branch={thread.branch}
-							repo={repoLabel(root?.repo)}
-							machine={thread.machine ?? 'its machine'}
-							{machineOnline}
-							{theirs}
-							busy={(live && !pushing && !merging) || !!thread.outbox.length}
-							pushing={pushing || opening}
-							{merging}
-							{unpushed}
-							canMerge={canManagePrs}
-							changes={thread.changes}
-							onpush={() => (prDialog = true)}
-							oncheck={checkPr}
-							onreview={() => openDiff(null, null)}
-							onask={askAgent}
-							onmerge={mergePr}
-							{reviewable}
-							{reviewer}
-							reviewing={startingReview}
-							reviewAgain={!!thread.latestReview}
-							{reviewWhy}
-							onreviewwith={() => startReview()}
-						/>
+	{#key id}
+		<Conversation class="min-h-0 flex-1">
+			<div class="min-h-0 flex-1 overflow-y-auto overscroll-y-contain" data-scroller>
+				<ConversationContent class="mx-auto w-full max-w-3xl gap-10 px-4 py-6">
+					{#if thread && !loaded && !thread.error && !thread.turns.length}
+						<div class="sf-delayed-fade flex flex-col gap-6 pt-2" aria-busy="true" aria-label="Loading conversation">
+							<div class="flex flex-col gap-2.5">
+								<div class="h-3.5 w-3/4 animate-pulse rounded bg-muted"></div>
+								<div class="h-3.5 w-5/6 animate-pulse rounded bg-muted"></div>
+								<div class="h-3.5 w-1/2 animate-pulse rounded bg-muted"></div>
+							</div>
+							<div class="ml-auto h-10 w-2/5 animate-pulse rounded-2xl bg-muted"></div>
+							<div class="flex flex-col gap-2.5">
+								<div class="h-3.5 w-4/5 animate-pulse rounded bg-muted"></div>
+								<div class="h-3.5 w-2/3 animate-pulse rounded bg-muted"></div>
+							</div>
+						</div>
+					{:else if thread}
+						{#each thread.turns as turn, i (turn.run.id)}
+							{@const reviewedWork = turn.run.review_of ? thread.runs.find((r) => r.id === turn.run.review_of) ?? thread.latestWork : null}
+							<TurnView
+								{turn}
+								first={i === 0}
+								prev={thread.turns.slice(0, i).findLast((t) => t.run.kind === 'agent')}
+								live={turn.run.id === thread.current?.id && live}
+								waiting={thread.waiting(turn.run.id)}
+								{blocked}
+								onsendnow={sendNow}
+								oncancel={() => cancel(turn.run.id)}
+								onstartnow={theirs ? undefined : () => startNow(turn.run.id)}
+								onopendiff={openDiff}
+								onrestore={!live && !theirs && !turn.run.review_of && turn.run.isolation === 'worktree' ? () => restore(turn.run.id) : undefined}
+								onretry={!theirs && thread.canRetry(turn)
+									? () => thread!.reply(turn.run.task, turn.run.permission_mode ?? undefined, undefined, { agent: turn.run.agent, model: turn.run.model }, turn.run.effort ?? undefined)
+									: undefined}
+								ondecide={theirs ? undefined : (item, approve) => thread!.decide(item, approve).then(() => void fleet.refresh())}
+								reviewWorkAgent={reviewedWork?.agent ?? null}
+								isLatestReview={turn.run.id === latestReviewId}
+								canAct={!theirs && !live && !thread.outbox.length && !startingReview}
+								onfix={() => thread!.fix()}
+							/>
+						{/each}
+						{#each thread.outbox as m (m.key)}
+							<PendingMessage msg={m} onretry={() => thread!.retry(m.key)} ondiscard={() => discard(m.key, m.text)} />
+						{/each}
+						{#if thread.turns.length && thread.branch && (thread.changes?.file_count || pr) && (!live || pr || pushing)}
+							<PrSection
+								{pr}
+								branch={thread.branch}
+								repo={repoLabel(root?.repo)}
+								machine={thread.machine ?? 'its machine'}
+								{machineOnline}
+								{theirs}
+								busy={(live && !pushing && !merging) || !!thread.outbox.length}
+								pushing={pushing || opening}
+								{merging}
+								{unpushed}
+								canMerge={canManagePrs}
+								changes={thread.changes}
+								onpush={() => (prDialog = true)}
+								oncheck={checkPr}
+								onreview={() => openDiff(null, null)}
+								onask={askAgent}
+								onmerge={mergePr}
+								{reviewable}
+								{reviewer}
+								reviewing={startingReview}
+								reviewAgain={!!thread.latestReview}
+								{reviewWhy}
+								onreviewwith={() => startReview()}
+							/>
+						{/if}
 					{/if}
-				{/if}
-			</ConversationContent>
-		</div>
-		<ConversationScrollButton class="size-10" aria-label="Scroll to the latest message" />
-	</Conversation>
+				</ConversationContent>
+			</div>
+			<ConversationScrollButton class="size-10" aria-label="Scroll to the latest message" />
+		</Conversation>
+	{/key}
 
 	{#if diffScopes.length}
 		<DiffViewer bind:open={diffOpen} scopes={diffScopes} bind:scope={diffScope} focus={diffFocus} />

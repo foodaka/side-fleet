@@ -1580,6 +1580,22 @@ pub async fn events_since(pool: &PgPool, run_id: Uuid, from_seq: i64) -> sqlx::R
     Ok(rows.iter().map(row_to_event).collect())
 }
 
+/// All stored events of every run in a thread, oldest run first and in sequence order.
+pub async fn thread_events(pool: &PgPool, org: Uuid, root_id: Uuid) -> sqlx::Result<Vec<RunEvent>> {
+    let rows = sqlx::query(
+        "SELECT e.run_id, e.seq, e.kind, e.payload, e.at
+         FROM run_events e
+         JOIN runs r ON r.id = e.run_id
+         WHERE (r.id = $1 OR r.parent_id = $1) AND r.org_id = $2
+         ORDER BY r.created_at, e.run_id, e.seq",
+    )
+    .bind(root_id)
+    .bind(org)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.iter().map(row_to_event).collect())
+}
+
 /// Append worker-reported events. Returns the stored events and the current
 /// control state. Events are only accepted while the run is `running` and
 /// owned by `worker_id`.

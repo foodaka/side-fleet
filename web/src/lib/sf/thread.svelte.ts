@@ -4,6 +4,7 @@ import { fleet } from './state.svelte';
 import type { AgentId, ApprovalStatus, MergeMethod, PrOptions, ReviewSetting, Run, RunEvent, Verdict, VerdictKind } from './types';
 import { agentName } from './format';
 import { MAX_REVIEWS } from './review';
+import { isTerminalStatus, mapLimit, nextRunStatus, reconcileLoadedRun } from './threadReplay';
 import type { DiffSet } from './diff/parse';
 import type { AttachedPayload } from './attach.svelte';
 import type { PageRef } from './page';
@@ -200,7 +201,7 @@ export class Thread {
 	/** How many tool calls wait for someone's OK right now (on the running message). */
 	held = $derived(this.live ? this.turns.reduce((n, t) => n + t.items.filter((i) => i.kind === 'approval' && i.status === 'pending').length, 0) : 0);
 	branch = $derived(this.turns.find((t) => t.branch)?.branch ?? null);
-	machine = $derived(this.turns.findLast((t) => t.machine)?.machine ?? null);
+	machine = $derived(this.turns.findLast((t) => t.machine)?.machine ?? this.runs.findLast((r) => r.worker_id)?.worker_id ?? null);
 	hasSession = $derived(this.runs.some((r) => !!r.session_id));
 	/** How many review runs have already run or been queued in this thread. */
 	reviewCount = $derived(this.runs.filter((r) => !!r.review_of).length);
@@ -234,17 +235,96 @@ export class Thread {
 	});
 
 	async load(id: string) {
+		const signal = this.#abort.signal;
+		// Fetch runs and stored events together: runs paint the header at once, while events
+		// build every turn off-screen so statuses never flash and the scroll stays steady.
+		const eventsReq = api<RunEvent[]>(`/v1/runs/${id}/thread/events`, { signal }).catch(() => null);
+		let runs: Run[];
 		try {
-			this.runs = await api<Run[]>(`/v1/runs/${id}/thread`);
+			runs = await api<Run[]>(`/v1/runs/${id}/thread`, { signal });
 		} catch (e) {
+			if (signal.aborted) return;
 			this.error = (e as Error).message;
 			return;
 		}
-		this.turns = this.runs.map(newTurn);
-		// Replay finished turns in order; live ones (running, or queued behind it) stream side by side.
-		for (let i = 0; i < this.runs.length; i++) {
-			const p = this.#follow(i);
-			if (isTerminal(this.runs[i])) await p;
+		if (signal.aborted) return;
+		this.runs = runs;
+
+		const builtRuns = runs.map((r) => ({ ...r }));
+		const builtTurns = builtRuns.map(newTurn);
+		const byRun = new Map<string, number>();
+		builtRuns.forEach((r, i) => byRun.set(r.id, i));
+		const lastSeqs = new Array<number>(builtRuns.length).fill(-1);
+		const sawTerminal = new Array<boolean>(builtRuns.length).fill(false);
+		const movedTo: string[] = [];
+
+		const applyOffline = (i: number, ev: RunEvent) => {
+			apply(builtTurns[i], builtRuns[i], ev);
+			if (ev.seq > lastSeqs[i]) lastSeqs[i] = ev.seq;
+			if (ev.kind === 'status' && ev.payload?.status && isTerminalStatus(ev.payload.status)) sawTerminal[i] = true;
+			if (ev.kind === 'status' && ev.payload?.moved_to && !byRun.has(ev.payload.moved_to)) movedTo.push(ev.payload.moved_to);
+			if ((ev.kind === 'pull_request' || ev.kind === 'merged') && builtRuns[0] && !builtRuns[0].pr && ev.payload?.url) {
+				const { url, number, state } = ev.payload;
+				builtRuns[0].pr = { url, number, state: state ?? (ev.kind === 'merged' ? 'merged' : 'open') };
+			}
+		};
+
+		const batch = await eventsReq;
+		if (signal.aborted) return;
+
+		if (batch) {
+			for (const ev of batch) {
+				const i = byRun.get(ev.run_id);
+				if (i !== undefined) applyOffline(i, ev);
+			}
+			// If a run finished between /thread/events and /thread, finish its tail off-screen.
+			const incompleteTerminal = builtRuns
+				.map((_, i) => (isTerminal(runs[i]) && !sawTerminal[i] ? i : -1))
+				.filter((i) => i >= 0);
+			if (incompleteTerminal.length) {
+				await mapLimit(incompleteTerminal, 6, (i) =>
+					followRun(builtRuns[i].id, (ev) => applyOffline(i, ev), signal, undefined, lastSeqs[i])
+				);
+			}
+		} else {
+			// Older control plane without /thread/events: replay finished turns in parallel off-screen.
+			const terminal = builtRuns.map((r, i) => (isTerminal(r) ? i : -1)).filter((i) => i >= 0);
+			await mapLimit(terminal, 6, (i) =>
+				followRun(builtRuns[i].id, (ev) => applyOffline(i, ev), signal)
+			);
+		}
+		if (signal.aborted) return;
+
+		for (let i = 0; i < builtRuns.length; i++) {
+			const { terminal } = reconcileLoadedRun(runs[i], builtRuns[i]);
+			if (terminal) {
+				builtTurns[i].activity = null;
+				builtTurns[i].liveText = '';
+			} else if (builtRuns[i].worker_id && !builtTurns[i].machine) {
+				builtTurns[i].machine = builtRuns[i].worker_id;
+			}
+		}
+
+		// Commit the full history in one update, keeping anything sent while it loaded.
+		const extraRuns = this.runs.filter((r) => !byRun.has(r.id));
+		const extraTurns = this.turns.filter((t) => !byRun.has(t.run.id));
+		this.runs = [...builtRuns, ...extraRuns];
+		for (let i = 0; i < builtTurns.length; i++) builtTurns[i].run = this.runs[i];
+		this.turns = [...builtTurns, ...extraTurns];
+
+		// Follow only runs that are still live, picking up right after what we already loaded.
+		let justFinishedWork = false;
+		for (let i = 0; i < builtRuns.length; i++) {
+			if (!isTerminal(this.runs[i])) {
+				void this.#follow(i, lastSeqs[i]);
+			} else if (!isTerminal(runs[i]) && this.runs[i].kind === 'agent' && !this.runs[i].review_of) {
+				justFinishedWork = true;
+			}
+		}
+		for (const moved of movedTo) void this.#adopt(moved);
+		if (justFinishedWork) {
+			void fleet.refresh();
+			void this.sync();
 		}
 	}
 
@@ -487,23 +567,28 @@ export class Thread {
 		void this.#follow(this.runs.length - 1);
 	}
 
-	#follow(i: number) {
-		const turn = this.turns[i];
+	#follow(i: number, fromSeq = -1) {
 		const live = !isTerminal(this.runs[i]);
 		return followRun(
 			this.runs[i].id,
 			(ev) => {
+				const turn = this.turns[i];
+				const run = this.runs[i];
+				if (!turn || !run) return;
 				turn.reconnecting = false;
-				apply(turn, this.runs[i], ev);
+				apply(turn, run, ev);
 				// The machine dropped and the run was queued again elsewhere: follow the new run too.
 				if (ev.kind === 'status' && ev.payload?.moved_to) void this.#adopt(ev.payload.moved_to);
-				if (ev.kind === 'pull_request' && this.root && ev.payload?.url) {
+				if ((ev.kind === 'pull_request' || ev.kind === 'merged') && this.root && ev.payload?.url) {
 					const { url, number, state } = ev.payload;
-					this.root.pr = { url, number, state };
+					this.root.pr = { url, number, state: state ?? (ev.kind === 'merged' ? 'merged' : 'open') };
 				}
 			},
 			this.#abort.signal,
-			() => (turn.reconnecting = true)
+			() => {
+				if (this.turns[i]) this.turns[i].reconnecting = true;
+			},
+			fromSeq
 		).then(() => {
 			// A run that just finished changes the lists and machine slots: refresh now, and check for an automatic review.
 			if (live && !this.#abort.signal.aborted) {
@@ -514,7 +599,7 @@ export class Thread {
 	}
 }
 
-const isTerminal = (r: Run) => r.status !== 'queued' && r.status !== 'running';
+const isTerminal = (r: Run) => isTerminalStatus(r.status);
 
 const verbs: Record<string, string> = {
 	Bash: 'Ran', Read: 'Read', Grep: 'Searched', Glob: 'Listed', Edit: 'Edited', Write: 'Wrote',
@@ -528,7 +613,8 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 	const key = run.id + ':' + ev.seq;
 	switch (ev.kind) {
 		case 'status': {
-			run.status = p.status;
+			const wasTerminal = isTerminal(run);
+			run.status = nextRunStatus(run.status, p.status, p.reason);
 			if (p.moved_to) {
 				run.finished_at ??= ev.at;
 				t.activity = null;
@@ -536,9 +622,11 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 				break;
 			}
 			if (p.status === 'queued' && p.reason === 'signed out') {
-				t.activity = 'queued';
-				run.worker_id = null;
-				run.started_at = null;
+				if (!wasTerminal) {
+					t.activity = 'queued';
+					run.worker_id = null;
+					run.started_at = null;
+				}
 				t.items.push({
 					kind: 'signed_out', key, at: ev.at, agent: (p.agent ?? run.agent) as AgentId, machine: p.machine ?? p.worker_id ?? 'its machine',
 					workerId: p.worker_id ?? null, note: p.note ?? '', resumed: false
@@ -546,7 +634,7 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 				break;
 			}
 			if (p.status === 'queued') {
-				t.activity = 'queued';
+				if (run.status === 'queued') t.activity = 'queued';
 				if (p.started_early) run.start_at = null;
 				if (p.moved_from) t.movedFrom = p.lost_worker ?? null;
 			}
@@ -555,7 +643,9 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 				run.started_at ??= ev.at;
 				run.worker_id = p.worker_id ?? run.worker_id;
 				t.machine = run.worker_id;
-				t.activity = run.kind === 'restore' ? 'Restoring the files' : run.kind === 'pr' ? 'Pushing the branch and opening a pull request' : run.kind === 'merge' ? 'Merging the pull request' : run.kind === 'integrate' ? 'Adding the changes to the room' : run.kind === 'handoff' ? 'Checking the files for secrets and sending them to the fork' : 'Starting ' + agentName(run.agent);
+				if (!wasTerminal) {
+					t.activity = run.kind === 'restore' ? 'Restoring the files' : run.kind === 'pr' ? 'Pushing the branch and opening a pull request' : run.kind === 'merge' ? 'Merging the pull request' : run.kind === 'integrate' ? 'Adding the changes to the room' : run.kind === 'handoff' ? 'Checking the files for secrets and sending them to the fork' : 'Starting ' + agentName(run.agent);
+				}
 			} else {
 				run.finished_at ??= ev.at;
 				t.activity = null;

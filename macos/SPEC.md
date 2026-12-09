@@ -174,7 +174,8 @@ because each live run holds one open and several windows could otherwise starve 
 
 | Stream | Rules |
 |---|---|
-| `GET /v1/runs/:id/events` | Send `Last-Event-ID`, starting at `-1`. `id:` is the seq; only update it from frames that have one. Ends on `event: end`. Retry after 1.5 s and show "reconnecting…". |
+| `GET /v1/runs/:id/thread/events` | All stored events for every run in the thread, fetched alongside `/thread` so turns build off-screen without flashing intermediate statuses. Falls back to per-run SSE replay on `404`. |
+| `GET /v1/runs/:id/events` | Send `Last-Event-ID`, starting at `-1` (or the last `seq` already loaded from `/thread/events`). `id:` is the seq; only update it from frames that have one. Ends on `event: end`. Retry after 1.5 s and show "reconnecting…". |
 | `GET /v1/inbox/events` | `event: inbox` with the full `{items}`. Stop on `401`. Retry after 3 s. |
 
 Ignore comment keep-alives. Reconnect on `NSWorkspace.didWakeNotification`, since a sleeping laptop

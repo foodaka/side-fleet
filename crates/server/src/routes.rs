@@ -64,6 +64,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/runs", post(create_run).get(list_runs).layer(DefaultBodyLimit::max(MAX_EVENTS_BODY_BYTES)))
         .route("/v1/runs/{id}", get(get_run))
         .route("/v1/runs/{id}/thread", get(get_thread))
+        .route("/v1/runs/{id}/thread/events", get(get_thread_events))
         .route("/v1/runs/{id}/summary", get(run_summary))
         .route("/v1/runs/{id}/messages", post(follow_up).layer(DefaultBodyLimit::max(MAX_EVENTS_BODY_BYTES)))
         .route("/v1/runs/{id}/events", get(run_events_sse))
@@ -532,6 +533,16 @@ async fn get_thread(
 ) -> Result<Json<Vec<Run>>, ApiError> {
     let run = db::get_run(&state.pool, caller.org_id(), id).await?.ok_or_else(not_found)?;
     Ok(Json(db::thread_runs(&state.pool, caller.org_id(), run.parent_id.unwrap_or(run.id)).await?))
+}
+
+/// All stored events for every run in the thread this run belongs to, oldest run first and in sequence order.
+async fn get_thread_events(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<RunEvent>>, ApiError> {
+    let run = db::get_run(&state.pool, caller.org_id(), id).await?.ok_or_else(not_found)?;
+    Ok(Json(db::thread_events(&state.pool, caller.org_id(), run.parent_id.unwrap_or(run.id)).await?))
 }
 
 /// Continue the conversation: queue a run that resumes the thread's session, with the same agent

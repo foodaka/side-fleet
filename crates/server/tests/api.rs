@@ -3814,3 +3814,53 @@ async fn manual_review_cap_teammate_authz_token_scope_and_live_sse_skip() {
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
     env.teardown().await;
 }
+
+#[tokio::test]
+async fn thread_events_returns_all_runs_in_order() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    api.register("w1", &["r"]).await;
+
+    let first = create_id(&api, json!({"task": "first", "model": "claude-sonnet-5-5", "repo": "r"})).await;
+    let _ = api.claim("w1", &["r"]).await.unwrap();
+    api.post_events("w1", first, json!([
+        {"kind": "agent_init", "payload": {"model": "claude-sonnet-5-5", "session_id": "s1"}},
+        {"kind": "assistant_text", "payload": {"text": "first reply"}},
+    ])).await;
+    api.finish("w1", first, "succeeded", json!({"session_id": "s1"})).await;
+
+    let r = api.dev(reqwest::Method::POST, &format!("/v1/runs/{first}/messages"))
+        .json(&json!({"task": "second"}))
+        .send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let second = api.claim("w1", &["r"]).await.unwrap().id;
+    api.post_events("w1", second, json!([
+        {"kind": "assistant_text", "payload": {"text": "second reply"}},
+    ])).await;
+    api.finish("w1", second, "succeeded", json!({"session_id": "s1"})).await;
+
+    // Works from either the root or a follow-up id, in run and sequence order.
+    for id in [first, second] {
+        let events: Vec<sidefleet_core::RunEvent> = api
+            .dev(reqwest::Method::GET, &format!("/v1/runs/{id}/thread/events"))
+            .send().await.unwrap()
+            .json().await.unwrap();
+        let first_events: Vec<_> = events.iter().filter(|e| e.run_id == first).collect();
+        let second_events: Vec<_> = events.iter().filter(|e| e.run_id == second).collect();
+        assert!(!first_events.is_empty());
+        assert!(!second_events.is_empty());
+        assert!(first_events.windows(2).all(|w| w[0].seq < w[1].seq));
+        assert!(second_events.windows(2).all(|w| w[0].seq < w[1].seq));
+        let last_first = events.iter().rposition(|e| e.run_id == first).unwrap();
+        let first_second = events.iter().position(|e| e.run_id == second).unwrap();
+        assert!(last_first < first_second, "root events precede follow-up events");
+        assert!(first_events.iter().any(|e| e.kind == "assistant_text" && e.payload["text"] == "first reply"));
+        assert!(second_events.iter().any(|e| e.kind == "assistant_text" && e.payload["text"] == "second reply"));
+    }
+
+    let r = api.dev(reqwest::Method::GET, &format!("/v1/runs/{}/thread/events", Uuid::new_v4()))
+        .send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    env.teardown().await;
+}

@@ -642,7 +642,8 @@ async fn add_worktree(repo: &Path, repo_name: &str, root_id: Uuid, worktrees_dir
     let path = worktrees_dir.join(slug).join(root_id.to_string());
     let branch = task_branch(root_id);
     if path.join(".git").exists() {
-        return Ok(Worktree { path, branch, from: None });
+        let current = git(&path, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await.ok().filter(|b| !b.is_empty());
+        return Ok(Worktree { path, branch: current.unwrap_or(branch), from: None });
     }
     std::fs::create_dir_all(path.parent().unwrap()).context("creating worktrees dir")?;
     let p = path.to_string_lossy().to_string();
@@ -839,7 +840,7 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
                     payload: json!({"mode": "worktree", "path": wt.path.to_string_lossy(), "branch": wt.branch, "repo": repo_dir.to_string_lossy(), "resumed_from": resume_from, "from": wt.from.as_ref().map(|f| json!({"ref": f.reference, "commit": f.commit}))}),
                 });
                 if run.failover {
-                    checkpoints = Some((wt.path.clone(), wt.branch.clone()));
+                    checkpoints = Some((wt.path.clone(), task_branch(root_id)));
                 }
                 wt.path
             }
@@ -900,7 +901,8 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
     }
 
     if run.kind == "pr" {
-        let (status, result) = match run_pr(client, cfg, &run, root_id, &cwd, branch.as_deref()).await {
+        let task_br = in_worktree.then(|| task_branch(root_id));
+        let (status, result) = match run_pr(client, cfg, &run, root_id, &cwd, task_br.as_deref()).await {
             Ok(pr) => (RunStatus::Succeeded, json!({"pr": pr})),
             Err(e) => {
                 let msg = sidefleet_core::redact::redact(&format!("{e:#}"));
@@ -913,7 +915,8 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
     }
 
     if run.kind == "integrate" {
-        let (status, result) = match run_integrate(client, &run, &cwd, branch.as_deref()).await {
+        let task_br = in_worktree.then(|| task_branch(root_id));
+        let (status, result) = match run_integrate(client, &run, &cwd, task_br.as_deref()).await {
             Ok(i) => (RunStatus::Succeeded, json!({"integrated": {"branch": i.branch, "commit": i.commit, "files": i.files}})),
             Err(f) => {
                 let msg = sidefleet_core::redact::redact(&f.message);
@@ -1152,6 +1155,19 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
             tracing::warn!(run_id = %run_id, why, "gave up recording the run's changes");
             let msg = format!("This turn's changes were not recorded: {why}.");
             let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
+        }
+    }
+    if in_worktree {
+        if let Ok(now) = checkpoint::git(&diff_cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"], Some(Duration::from_secs(5))).await {
+            if !now.is_empty() && branch.as_deref() != Some(now.as_str()) {
+                let ev = NewEvent {
+                    kind: "workspace".into(),
+                    payload: json!({"mode": "worktree", "path": diff_cwd.to_string_lossy(), "branch": now, "repo": repo_dir.to_string_lossy()}),
+                };
+                if let Err(e) = client.post_events(run_id, vec![ev]).await {
+                    tracing::warn!(error = %e, "posting updated branch failed");
+                }
+            }
         }
     }
 
@@ -1425,7 +1441,7 @@ async fn run_pr(client: &ControlClient, cfg: &WorkerConfig, run: &Run, root_id: 
     let o = crate::pr::open(cwd, branch, &req, Some(&writer)).await?;
     client.report_prs(vec![PrReport { thread: root_id, pr: o.pr.clone() }]).await?;
     let payload = json!({
-        "url": o.pr.url, "number": o.pr.number, "state": o.pr.state, "opened": o.opened, "branch": branch,
+        "url": o.pr.url, "number": o.pr.number, "state": o.pr.state, "opened": o.opened, "branch": o.branch,
         "written": o.written, "draft": o.pr.draft || (o.opened && req.draft), "kept_out": o.kept_out, "already_pushed": o.already_pushed,
     });
     client.post_events(run.id, vec![NewEvent { kind: "pull_request".into(), payload }]).await?;
@@ -1689,5 +1705,22 @@ mod tests {
         std::fs::write(&copied, "{}").unwrap();
         super::prepare_worktree(&repo, "r", id, &wts, None, None).await.unwrap();
         assert_eq!(std::fs::read_to_string(&copied).unwrap(), "{}");
+    }
+
+    #[tokio::test]
+    async fn reusing_a_worktree_reports_the_checked_out_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        sh(tmp.path(), &["init", "--quiet", "-b", "main", repo.to_str().unwrap()]).await;
+        commit(&repo, "one").await;
+        let wts = tmp.path().join("wts");
+        let id = uuid::Uuid::new_v4();
+
+        let wt = super::prepare_worktree(&repo, "r", id, &wts, None, None).await.unwrap();
+        assert_eq!(wt.branch, super::task_branch(id));
+
+        sh(&wt.path, &["checkout", "--quiet", "-b", "feat/public-qr-sheet"]).await;
+        let reused = super::prepare_worktree(&repo, "r", id, &wts, None, None).await.unwrap();
+        assert_eq!(reused.branch, "feat/public-qr-sheet");
     }
 }

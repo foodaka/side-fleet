@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use sidefleet_core::{AuthoredPr, FailedCheck, MergeRequest, PrChecks, PrRequest, PullRequest};
 
-use crate::checkpoint::{commit_staged, git, is_task_branch, push_branch};
+use crate::checkpoint::{commit_staged, git, is_task_branch, PUSH_TIMEOUT};
 use crate::pr_text::Writer;
 
 const GH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -141,6 +141,8 @@ impl From<GhPr> for PullRequest {
 #[derive(Debug)]
 pub struct Opened {
     pub pr: PullRequest,
+    /// The branch that was pushed and used as the pull request's head.
+    pub branch: String,
     /// This call opened it (rather than pushing to the open one).
     pub opened: bool,
     /// The agent wrote its title and description.
@@ -151,8 +153,32 @@ pub struct Opened {
     pub already_pushed: Vec<String>,
 }
 
-/// Commit the thread's changes (but the files `req` leaves out), push `branch` from
-/// `worktree` and open a pull request for it, or push to the one already open.
+/// Branches a pull request run must never push directly to.
+fn is_protected_branch(name: &str) -> bool {
+    matches!(name, "main" | "master") || name.starts_with("release/")
+}
+
+/// A local branch name safe to pass as a git refspec and `--head` argument.
+fn is_safe_branch_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains(':')
+        && !name.contains("..")
+        && !name.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// Push `branch` (checked out in the task's worktree) to `origin`.
+async fn push_pr_branch(worktree: &Path, branch: &str) -> Result<()> {
+    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    git(worktree, &["push", "--no-verify", "--quiet", "--", "origin", &refspec], Some(PUSH_TIMEOUT)).await?;
+    Ok(())
+}
+
+/// Commit the thread's changes (but the files `req` leaves out), push the worktree's
+/// branch to `origin` and open a pull request for it, or push to the one already open.
+/// `branch` is the thread's original `sidefleet/...` task branch; if the agent switched
+/// the worktree to another branch, that branch is pushed instead as long as it isn't
+/// the default or a protected branch, a room branch, or a detached HEAD.
 /// A new one gets the title and description `req` gives, else ones `writer` writes,
 /// else the task's.
 pub async fn open(worktree: &Path, branch: &str, req: &PrRequest, writer: Option<&Writer<'_>>) -> Result<Opened> {
@@ -160,8 +186,29 @@ pub async fn open(worktree: &Path, branch: &str, req: &PrRequest, writer: Option
         anyhow::bail!("{branch} is not a sidefleet task branch; not pushing it");
     }
     let head = git(worktree, &["symbolic-ref", "--quiet", "--short", "HEAD"], None).await.unwrap_or_default();
-    if head != branch {
-        anyhow::bail!("the worktree is on {} instead of {branch}; not pushing", if head.is_empty() { "a detached HEAD" } else { &head });
+    if head.is_empty() {
+        anyhow::bail!("the worktree is on a detached HEAD instead of {branch}; not pushing");
+    }
+    let base = git(worktree, &["rev-parse", "--abbrev-ref", "origin/HEAD"], None).await.ok().and_then(|b| b.strip_prefix("origin/").map(str::to_string));
+    if base.as_deref() == Some(head.as_str()) || is_protected_branch(&head) {
+        anyhow::bail!("the worktree is on {head}, which is a protected or default branch; not pushing");
+    }
+    if head != branch && crate::integrate::is_room_branch(&head) {
+        anyhow::bail!("the worktree is on room branch {head}; not pushing");
+    }
+    if !is_safe_branch_name(&head) {
+        anyhow::bail!("the worktree is on {head}, which cannot be pushed safely; not pushing");
+    }
+    let target = head.as_str();
+
+    let existing = view(worktree, target).await?.filter(|p| p.state != "closed");
+    if existing.is_none() && target != branch {
+        if let Some(other) = view(worktree, branch).await?.filter(|p| p.state == "open") {
+            anyhow::bail!(
+                "pull request #{} is already open on {branch}, but the worktree is on {target}; switch back to {branch} to push to it",
+                other.number
+            );
+        }
     }
 
     // Stage everything, then take back what's left out.
@@ -183,7 +230,6 @@ pub async fn open(worktree: &Path, branch: &str, req: &PrRequest, writer: Option
         }
     }
 
-    let base = git(worktree, &["rev-parse", "--abbrev-ref", "origin/HEAD"], None).await.ok().and_then(|b| b.strip_prefix("origin/").map(str::to_string));
     let merge_base = match &base {
         Some(b) => git(worktree, &["merge-base", &format!("origin/{b}"), "HEAD"], None).await.ok(),
         None => None,
@@ -198,7 +244,6 @@ pub async fn open(worktree: &Path, branch: &str, req: &PrRequest, writer: Option
         }
     }
 
-    let existing = view(worktree, branch).await?.filter(|p| p.state != "closed");
     let fallback_title = if req.fallback_title.trim().is_empty() { "Changes from Sidefleet" } else { req.fallback_title.trim() };
     let given_title = req.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
     let mut written = false;
@@ -235,10 +280,10 @@ pub async fn open(worktree: &Path, branch: &str, req: &PrRequest, writer: Option
         }
     };
     commit_staged(worktree, &message).await.context("committing the changes")?;
-    push_branch(worktree, branch).await.context("pushing the branch")?;
+    push_pr_branch(worktree, target).await.context("pushing the branch")?;
 
     if let Some(pr) = existing {
-        return Ok(Opened { pr, opened: false, written, kept_out, already_pushed });
+        return Ok(Opened { pr, branch: target.to_string(), opened: false, written, kept_out, already_pushed });
     }
     let ahead = match &base {
         Some(b) => git(worktree, &["rev-list", "--count", &format!("origin/{b}..HEAD")], None).await.unwrap_or_default(),
@@ -247,7 +292,7 @@ pub async fn open(worktree: &Path, branch: &str, req: &PrRequest, writer: Option
     if ahead == "0" {
         anyhow::bail!("the branch has no commits that {} doesn't already have, so there is nothing to open a pull request for", base.as_deref().unwrap_or("the base branch"));
     }
-    let mut args = vec!["pr", "create", "--head", branch, "--title", title.as_str(), "--body", body.as_str()];
+    let mut args = vec!["pr", "create", "--head", target, "--title", title.as_str(), "--body", body.as_str()];
     if let Some(b) = &base {
         args.extend(["--base", b.as_str()]);
     }
@@ -255,8 +300,8 @@ pub async fn open(worktree: &Path, branch: &str, req: &PrRequest, writer: Option
         args.push("--draft");
     }
     gh(worktree, &args).await?;
-    let pr = view(worktree, branch).await?.context("gh opened the pull request but can't find it")?;
-    Ok(Opened { pr, opened: true, written, kept_out, already_pushed })
+    let pr = view(worktree, target).await?.context("gh opened the pull request but can't find it")?;
+    Ok(Opened { pr, branch: target.to_string(), opened: true, written, kept_out, already_pushed })
 }
 
 /// What `merge` did.
@@ -462,10 +507,14 @@ async fn gh(dir: &Path, args: &[&str]) -> Result<String> {
 mod tests {
     use super::*;
 
+    static PATH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// Commits what's left (but what's left out), pushes the branch, asks `gh` (a stand-in
     /// here) to open it, pushes to it again, then merges it.
     #[tokio::test]
     async fn opens_a_pull_request_after_pushing_the_branch() {
+        let _guard = PATH_LOCK.lock().await;
+        let orig_path = std::env::var("PATH").unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let (origin, repo, wt, bin) = (tmp.path().join("origin.git"), tmp.path().join("repo"), tmp.path().join("wt"), tmp.path().join("bin"));
         std::fs::create_dir_all(&repo).unwrap();
@@ -490,7 +539,7 @@ mod tests {
         std::fs::write(bin.join("gh"), script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+        std::env::set_var("PATH", format!("{}:{orig_path}", bin.display()));
         let req = |exclude: &[&str]| PrRequest {
             fallback_title: "Fix the thing".into(),
             fallback_body: "Because.".into(),
@@ -513,6 +562,7 @@ mod tests {
         let writer = Writer { agent: sidefleet_core::Agent::Claude, claude_bin: claude.to_str().unwrap(), codex_bin: "/nonexistent/codex" };
         let o = open(&wt, "sidefleet/pr123", &PrRequest { write: true, ..req(&["scratch notes.md"]) }, Some(&writer)).await.unwrap();
         assert_eq!(o.pr, PullRequest { url: "https://github.com/o/r/pull/5".into(), number: 5, state: "open".into(), ..Default::default() });
+        assert_eq!(o.branch, "sidefleet/pr123");
         assert!(o.opened && o.written);
         assert_eq!((o.kept_out, o.already_pushed), (vec!["scratch notes.md".to_string()], vec![]));
         assert_eq!(g(wt.clone(), s(&["log", "-1", "--format=%s"])).await, "Do the work");
@@ -538,6 +588,92 @@ mod tests {
         let head = g(wt.clone(), s(&["rev-parse", "HEAD"])).await;
         assert!(std::fs::read_to_string(&gh_log).unwrap().contains(&format!("pr merge https://github.com/o/r/pull/5 --squash --match-head-commit {head}")));
         assert!(format!("{:#}", merge(&wt, "sidefleet/pr123", &m("squash")).await.unwrap_err()).contains("merged already"));
+        std::env::set_var("PATH", orig_path);
+    }
+
+    /// When the agent switched the worktree to a feature branch of its own, opening a PR
+    /// pushes and opens from that branch; protected, detached, room, and superseded branches
+    /// are still refused.
+    #[tokio::test]
+    async fn opens_a_pull_request_from_a_switched_feature_branch() {
+        let _guard = PATH_LOCK.lock().await;
+        let orig_path = std::env::var("PATH").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let (origin, repo, wt, bin) = (tmp.path().join("origin.git"), tmp.path().join("repo"), tmp.path().join("wt"), tmp.path().join("bin"));
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let g = |dir: std::path::PathBuf, args: Vec<String>| async move { git(&dir, &args.iter().map(String::as_str).collect::<Vec<_>>(), None).await.unwrap() };
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        g(tmp.path().into(), s(&["init", "--quiet", "--bare", origin.to_str().unwrap()])).await;
+        g(repo.clone(), s(&["init", "--quiet", "-b", "main"])).await;
+        g(repo.clone(), s(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "--allow-empty", "-m", "init"])).await;
+        g(repo.clone(), s(&["remote", "add", "origin", origin.to_str().unwrap()])).await;
+        g(repo.clone(), s(&["push", "--quiet", "origin", "main"])).await;
+        g(repo.clone(), s(&["remote", "set-head", "origin", "main"])).await;
+        g(repo.clone(), s(&["worktree", "add", "--quiet", "-b", "sidefleet/a8f29a86", wt.to_str().unwrap(), "HEAD"])).await;
+
+        // Track PRs per head branch so `view` answers accurately for each branch name.
+        let gh_log = tmp.path().join("gh.log");
+        let prs_file = tmp.path().join("prs.txt");
+        std::fs::write(&prs_file, "").unwrap();
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> {log}\ncase \"$2\" in\n  view)\n    branch=\"$3\"\n    if ! grep -qx \"$branch\" {prs}; then echo \"no pull requests found for branch \\\"$branch\\\"\" >&2; exit 1; fi\n    echo \"{{\\\"number\\\":7,\\\"url\\\":\\\"https://github.com/o/r/pull/7\\\",\\\"state\\\":\\\"OPEN\\\",\\\"headRefOid\\\":\\\"$(git -C {wt} rev-parse HEAD)\\\"}}\" ;;\n  create)\n    while [ $# -gt 0 ]; do\n      if [ \"$1\" = \"--head\" ]; then echo \"$2\" >> {prs}; break; fi\n      shift\n    done\n    echo https://github.com/o/r/pull/7 ;;\nesac\n",
+            log = gh_log.display(),
+            prs = prs_file.display(),
+            wt = wt.display()
+        );
+        std::fs::write(bin.join("gh"), script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", format!("{}:{orig_path}", bin.display()));
+
+        let req = PrRequest {
+            fallback_title: "Add QR sheet".into(),
+            fallback_body: "Public sheet.".into(),
+            messages: vec!["Add QR sheet".into()],
+            ..Default::default()
+        };
+
+        // Agent switches the worktree to a feature branch and makes changes.
+        g(wt.clone(), s(&["checkout", "--quiet", "-b", "feat/public-qr-sheet"])).await;
+        std::fs::write(wt.join("qr.txt"), "sheet").unwrap();
+
+        let o = open(&wt, "sidefleet/a8f29a86", &req, None).await.unwrap();
+        assert!(o.opened);
+        assert_eq!(o.branch, "feat/public-qr-sheet");
+        assert_eq!(o.pr.number, 7);
+        assert_eq!(
+            g(origin.clone(), s(&["rev-parse", "refs/heads/feat/public-qr-sheet"])).await,
+            g(wt.clone(), s(&["rev-parse", "HEAD"])).await
+        );
+        let log = std::fs::read_to_string(&gh_log).unwrap();
+        assert!(log.contains("pr create --head feat/public-qr-sheet --title Add QR sheet"), "{log}");
+
+        // Follow-up push updates the same PR on feat/public-qr-sheet.
+        std::fs::write(wt.join("qr2.txt"), "more").unwrap();
+        let o2 = open(&wt, "sidefleet/a8f29a86", &req, None).await.unwrap();
+        assert!(!o2.opened);
+        assert_eq!(o2.branch, "feat/public-qr-sheet");
+
+        // Refuses protected branches, room branches, and detached HEAD.
+        g(wt.clone(), s(&["checkout", "--quiet", "-b", "release/1.0"])).await;
+        assert!(format!("{:#}", open(&wt, "sidefleet/a8f29a86", &req, None).await.unwrap_err()).contains("protected or default branch"));
+
+        g(wt.clone(), s(&["checkout", "--quiet", "-b", "sidefleet/room-12345678"])).await;
+        assert!(format!("{:#}", open(&wt, "sidefleet/a8f29a86", &req, None).await.unwrap_err()).contains("room branch"));
+
+        g(wt.clone(), s(&["checkout", "--quiet", "--detach", "HEAD"])).await;
+        assert!(format!("{:#}", open(&wt, "sidefleet/a8f29a86", &req, None).await.unwrap_err()).contains("detached HEAD"));
+
+        // If the original task branch already has an open PR, switching to another branch without a PR is refused.
+        std::fs::write(&prs_file, "sidefleet/a8f29a86\n").unwrap();
+        g(wt.clone(), s(&["checkout", "--quiet", "-b", "feat/unrelated"])).await;
+        std::fs::write(wt.join("untracked.txt"), "stay unstaged").unwrap();
+        let err = format!("{:#}", open(&wt, "sidefleet/a8f29a86", &req, None).await.unwrap_err());
+        assert!(err.contains("already open on sidefleet/a8f29a86"), "{err}");
+        assert_eq!(g(wt.clone(), s(&["diff", "--cached", "--name-only"])).await, "", "index must stay untouched on refusal");
+
+        std::env::set_var("PATH", orig_path);
     }
 
     /// What `gh pr view` says, boiled down to what the page shows.

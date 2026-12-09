@@ -21,7 +21,7 @@ use crate::client::ControlClient;
 const CHANGING_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"];
 
 pub const MIN_INTERVAL: Duration = Duration::from_secs(60);
-const PUSH_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const PUSH_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Only branches the worker made for a task are ever fetched or pushed.
 pub fn is_task_branch(name: &str) -> bool {

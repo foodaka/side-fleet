@@ -200,7 +200,7 @@ export class Thread {
 	current = $derived(this.runs.findLast((r) => r.status === 'running') ?? this.latest);
 	/** How many tool calls wait for someone's OK right now (on the running message). */
 	held = $derived(this.live ? this.turns.reduce((n, t) => n + t.items.filter((i) => i.kind === 'approval' && i.status === 'pending').length, 0) : 0);
-	branch = $derived(this.turns.find((t) => t.branch)?.branch ?? null);
+	branch = $derived(this.turns.findLast((t) => t.branch)?.branch ?? null);
 	machine = $derived(this.turns.findLast((t) => t.machine)?.machine ?? this.runs.findLast((r) => r.worker_id)?.worker_id ?? null);
 	hasSession = $derived(this.runs.some((r) => !!r.session_id));
 	/** How many review runs have already run or been queued in this thread. */
@@ -671,7 +671,7 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 		case 'workspace':
 			if (p.mode === 'worktree') {
 				t.branch = p.branch;
-				t.startedFrom = p.from ?? null;
+				if (p.from) t.startedFrom = p.from;
 			}
 			else t.workspaceNote = p.note ?? 'in the checkout';
 			break;
@@ -776,6 +776,7 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 			t.activity = null;
 			break;
 		case 'pull_request': {
+			if (typeof p.branch === 'string' && p.branch) t.branch = p.branch;
 			const extra = [
 				p.written ? 'the agent wrote its title and description' : '',
 				p.kept_out?.length ? `left out ${listFiles(p.kept_out)}` : '',

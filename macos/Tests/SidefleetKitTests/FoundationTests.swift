@@ -152,6 +152,25 @@ final class TurnTests: XCTestCase {
         XCTAssertEqual(t.run.status, .succeeded)
     }
 
+    @MainActor
+    func testBranchUpdatesOnSwitchAndPullRequest() async throws {
+        var first = Turn(run: try run())
+        first.apply(ev(1, "workspace", ["mode": "worktree", "branch": "sidefleet/x", "from": ["ref": "origin/main", "commit": "abc"]]))
+        XCTAssertEqual(first.branch, "sidefleet/x")
+        XCTAssertEqual(first.startedFromCommit, "abc")
+        first.apply(ev(2, "workspace", ["mode": "worktree", "branch": "feat/qr-sheet"]))
+        XCTAssertEqual(first.branch, "feat/qr-sheet")
+        XCTAssertEqual(first.startedFromCommit, "abc", "updating the branch keeps where it started")
+
+        var second = Turn(run: try run(["id": "r2", "kind": "pr"]))
+        second.apply(ev(1, "pull_request", ["url": "https://github.com/o/r/pull/1", "number": 1, "state": "open", "opened": true, "branch": "feat/qr-sheet-v2"]))
+        XCTAssertEqual(second.branch, "feat/qr-sheet-v2")
+
+        let store = ThreadStore(api: API(backend: DemoBackend()))
+        store.turns = [first, second]
+        XCTAssertEqual(store.branch, "feat/qr-sheet-v2")
+    }
+
     func testApprovalsCancelWhenTheRunEnds() throws {
         var t = Turn(run: try run(["status": "running"]))
         t.apply(ev(0, "approval_requested", ["id": "x", "tool_name": "Bash", "input": ["command": "rm -rf build", "description": "Clean"], "summary": "rm"]))

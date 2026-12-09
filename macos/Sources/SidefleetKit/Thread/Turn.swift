@@ -450,8 +450,8 @@ public struct Turn: Sendable, Hashable, Identifiable {
         case "workspace":
             if p["mode"]?.string == "worktree" {
                 branch = p["branch"]?.string
-                startedFromRef = p["from"]?["ref"]?.string
-                startedFromCommit = p["from"]?["commit"]?.string
+                if let ref = p["from"]?["ref"]?.string { startedFromRef = ref }
+                if let commit = p["from"]?["commit"]?.string { startedFromCommit = commit }
             } else {
                 workspaceNote = p["note"]?.string ?? "in the checkout"
             }
@@ -541,6 +541,7 @@ public struct Turn: Sendable, Hashable, Identifiable {
             items.append(.note(Note(key: key, tone: .ok, text: "Restored the files", at: ev.at)))
             activity = nil
         case "pull_request":
+            if let b = p["branch"]?.string, !b.isEmpty { branch = b }
             let number = p["number"]?.int ?? 0
             let url = p["url"]?.string
             let strings = { (k: String) in p[k]?.array?.compactMap(\.string) ?? [] }

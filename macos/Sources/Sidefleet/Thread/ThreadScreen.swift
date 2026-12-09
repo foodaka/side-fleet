@@ -85,6 +85,11 @@ private struct ThreadContent: View {
     private var machineOnline: Bool { fleet.workers.first { $0.id == thread.machine }?.online ?? false }
     /// The list's copy is re-checked by the machine, the thread's is set the moment one opens.
     private var pr: PullRequest? { fleet.runs.first { $0.id == root?.id }?.run.pr ?? root?.pr }
+    private var prCardAvailable: Bool {
+        let pushing = thread.live && thread.current?.kind == .pr
+        return !thread.turns.isEmpty && thread.branch != nil && ((thread.changes?.fileCount ?? 0) > 0 || pr != nil) && (!thread.live || pr != nil || pushing)
+    }
+    private var prDismissed: Bool { root.map { stores.dismissedPRs.isDismissed($0.id) } ?? false }
 
     private var actions: ThreadActions {
         ThreadActions(
@@ -165,7 +170,8 @@ private struct ThreadContent: View {
                      },
                      onFork: { forking = ForkRequest(run: $0.run, hasFiles: $0.hasSnapshot) },
                      onOpenPR: { prSheet = true }, onCheckPR: checkPR,
-                     onAsk: { reply.text = $0 }, onMergePR: mergePR, canManagePRs: canManagePRs, onSendNow: sendNow)
+                     onAsk: { reply.text = $0 }, onMergePR: mergePR, canManagePRs: canManagePRs,
+                     prDismissed: prDismissed, onDismissPR: dismissPRCard, onSendNow: sendNow)
             Divider()
             if let root, theirs { teammateBar(root) } else if root != nil { composer.zIndex(1) }
         }
@@ -273,6 +279,20 @@ private struct ThreadContent: View {
                     .background(SF.fill, in: RoundedRectangle(cornerRadius: 6))
                 }
                 .help("Open pull request #\(pr.number) on GitHub")
+            }
+            if prCardAvailable, prDismissed {
+                Button { stores.dismissedPRs.restore(root.id) } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.pull").font(.system(size: 10))
+                        Text(pr != nil ? "Show PR" : "Pull request")
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(SF.card, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(SF.border))
+                }
+                .buttonStyle(.plain)
+                .help("Show the pull request card at the bottom of the thread")
             }
             if thread.runs.count > 1 { Text("\(thread.runs.count) messages").monospacedDigit() }
             if let from = root.forkedFrom {
@@ -425,7 +445,16 @@ private struct ThreadContent: View {
     private func askPRSheet(_ id: String?) {
         guard thread.loaded, let id, id == root?.id else { return }
         stores.prSheetThread = nil
+        stores.dismissedPRs.restore(id)
         prSheet = true
+    }
+
+    private func dismissPRCard() {
+        guard let id = root?.id else { return }
+        stores.dismissedPRs.dismiss(id)
+        stores.toasts.show("Pull request card hidden", detail: "Show it again from the header.", actionTitle: "Undo") {
+            stores.dismissedPRs.restore(id)
+        }
     }
 
     private func askReview(_ id: String?) {
@@ -437,6 +466,7 @@ private struct ThreadContent: View {
 
     private func openPR(_ options: PROptions) async -> Bool {
         opening = true
+        if let id = root?.id { stores.dismissedPRs.restore(id) }
         defer { opening = false }
         do {
             try await thread.openPR(options)

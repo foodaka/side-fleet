@@ -209,3 +209,50 @@ public final class SeenStore {
         if let data = try? JSONEncoder().encode(body) { defaults.set(data, forKey: Self.key) }
     }
 }
+
+/// Which threads have their pull request card hidden at the bottom of the conversation. On this Mac only.
+@MainActor
+@Observable
+public final class DismissedPRStore {
+    private var ids: [String] = []
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let maxCount: Int
+    private static let key = "sidefleet_dismissed_prs"
+
+    public init(defaults: UserDefaults = .standard, maxCount: Int = 300) {
+        self.defaults = defaults
+        self.maxCount = maxCount
+        if let data = defaults.data(forKey: Self.key), let stored = try? JSONDecoder().decode([String].self, from: data) {
+            var seen = Set<String>()
+            var clean: [String] = []
+            for id in stored where !id.isEmpty && seen.insert(id).inserted {
+                clean.append(id)
+            }
+            ids = clean.count > maxCount ? Array(clean.suffix(maxCount)) : clean
+        }
+    }
+
+    public func isDismissed(_ threadID: String) -> Bool {
+        ids.contains(threadID)
+    }
+
+    public func dismiss(_ threadID: String) {
+        guard !threadID.isEmpty else { return }
+        ids.removeAll { $0 == threadID }
+        ids.append(threadID)
+        if ids.count > maxCount {
+            ids = Array(ids.suffix(maxCount))
+        }
+        save()
+    }
+
+    public func restore(_ threadID: String) {
+        guard ids.contains(threadID) else { return }
+        ids.removeAll { $0 == threadID }
+        save()
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(ids) { defaults.set(data, forKey: Self.key) }
+    }
+}

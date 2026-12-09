@@ -8,6 +8,7 @@
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import GitBranch from '@lucide/svelte/icons/git-branch';
 	import GitFork from '@lucide/svelte/icons/git-fork';
+	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 	import Square from '@lucide/svelte/icons/square';
 	import CircleStop from '@lucide/svelte/icons/circle-stop';
 	import Paperclip from '@lucide/svelte/icons/paperclip';
@@ -39,6 +40,7 @@
 	import StopDialog from '#lib/sf/thread/StopDialog.svelte';
 	import ContextMeter from '#lib/sf/thread/ContextMeter.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
+	import { prDismiss } from '#lib/sf/prDismiss.svelte';
 	import DiffViewer, { type DiffScope } from '#lib/sf/diff/DiffViewer.svelte';
 	import DiffStat from '#lib/sf/diff/DiffStat.svelte';
 	import FileDiffIcon from '@lucide/svelte/icons/file-diff';
@@ -346,6 +348,7 @@
 	});
 	async function openPr(opts?: PrOptions) {
 		opening = true;
+		if (root) prDismiss.restore(root.id);
 		try {
 			await thread?.openPr(opts);
 			void fleet.refresh();
@@ -355,6 +358,22 @@
 			throw err;
 		}
 		opening = false;
+	}
+	const prCardAvailable = $derived(
+		!!thread && !!thread.turns.length && !!thread.branch && !!(thread.changes?.file_count || pr) && (!live || !!pr || pushing)
+	);
+	const prDismissed = $derived(!!root && prDismiss.isDismissed(root.id));
+	function dismissPrCard() {
+		const rid = root?.id;
+		if (!rid) return;
+		prDismiss.dismiss(rid);
+		toast('Pull request card hidden', {
+			description: 'Show it again from the header.',
+			action: { label: 'Undo', onClick: () => prDismiss.restore(rid) }
+		});
+	}
+	function restorePrCard() {
+		if (root) prDismiss.restore(root.id);
 	}
 	async function mergePr(method: MergeMethod) {
 		try {
@@ -473,6 +492,16 @@
 							<PrIcon state={pr.state} draft={pr.draft} /><span class="tnum text-foreground/80">#{pr.number}</span>{pr.state === 'open' && pr.draft ? 'Draft' : prLabel[pr.state]}
 						</a>
 					{/if}
+					{#if prCardAvailable && prDismissed}
+						<button
+							type="button"
+							class="inline-flex items-center gap-1 rounded-md border bg-card px-2 py-0.5 transition-colors hover:bg-muted hover:text-foreground"
+							onclick={restorePrCard}
+							title="Show the pull request card at the bottom of the thread"
+						>
+							<GitPullRequest class="size-3" /><span>{pr ? 'Show PR' : 'Pull request'}</span>
+						</button>
+					{/if}
 					{#if messages > 1}<span class="tnum max-md:hidden">{messages} messages</span>{/if}
 					<!-- On phones the composer has no room for it. -->
 					{#if thread.context && !theirs}
@@ -572,10 +601,10 @@
 						{#each thread.outbox as m (m.key)}
 							<PendingMessage msg={m} onretry={() => thread!.retry(m.key)} ondiscard={() => discard(m.key, m.text)} />
 						{/each}
-						{#if thread.turns.length && thread.branch && (thread.changes?.file_count || pr) && (!live || pr || pushing)}
+						{#if prCardAvailable && !prDismissed}
 							<PrSection
 								{pr}
-								branch={thread.branch}
+								branch={thread.branch!}
 								repo={repoLabel(root?.repo)}
 								machine={thread.machine ?? 'its machine'}
 								{machineOnline}
@@ -597,6 +626,7 @@
 								reviewAgain={!!thread.latestReview}
 								{reviewWhy}
 								onreviewwith={() => startReview()}
+								ondismiss={dismissPrCard}
 							/>
 						{/if}
 					{/if}

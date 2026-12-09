@@ -424,6 +424,7 @@ struct SidebarView: View {
     private var nav: some View {
         VStack(spacing: 0) {
             NavRow(title: "Overview", symbol: "square.grid.2x2", active: stores.route == .overview) { stores.route = .overview }
+            NavRow(title: "Usage", symbol: "chart.xyaxis.line", active: stores.route == .usage) { stores.route = .usage }
             NavRow(title: "Pull requests", symbol: "arrow.triangle.pull", active: stores.route == .pullRequests) { stores.route = .pullRequests }
             NavRow(title: "Rooms", symbol: "shippingbox", active: inRooms) { stores.route = .rooms }
             NavRow(title: "Machines", symbol: "server.rack", active: stores.route == .machines) { stores.route = .machines } trailing: { machineStatus }

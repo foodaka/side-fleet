@@ -2273,10 +2273,12 @@ pub async fn finish_run(
     ))
     .bind(run_id)
     .bind(status.as_str())
-    .bind(result)
+    .bind(&result)
     .bind(&verdict)
     .fetch_one(&mut *tx)
     .await?;
+    let finished = row_to_run(&row);
+    crate::usage::record_run_usage(&mut tx, org, &finished, result.as_ref()).await?;
     if let Some(v) = &verdict {
         let mut payload = v.clone();
         payload["review_of"] = json!(run.review_of);
@@ -2285,7 +2287,7 @@ pub async fn finish_run(
     }
     events.push(append_event_locked(&mut tx, run_id, "status", &status_payload(status)).await?);
     tx.commit().await?;
-    Ok(FinishOutcome::Finished(row_to_run(&row), events))
+    Ok(FinishOutcome::Finished(finished, events))
 }
 
 /// Runs assigned to `worker_id` that are `running` but not in `active`: the

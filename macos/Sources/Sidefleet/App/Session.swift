@@ -7,6 +7,7 @@ import SwiftUI
 enum Route: Hashable {
     case newTask
     case overview
+    case usage
     case machines
     case pullRequests
     case rooms
@@ -89,6 +90,7 @@ final class Stores {
         newProject = NewProjectModel(fleet: fleet)
         rooms = RoomsStore(fleet: fleet)
         pullRequests = PullRequestsStore(api: api)
+        usage = UsageStore(api: api)
         team = TeamStore(fleet: fleet)
         chatApps = ChatAppsStore(fleet: fleet)
         control = ControlStore(fleet: fleet)
@@ -208,6 +210,7 @@ final class Stores {
     /// The list of rooms outlives the screen, so coming back to it shows what was there.
     let rooms: RoomsStore
     let pullRequests: PullRequestsStore
+    let usage: UsageStore
     let team: TeamStore
     let chatApps: ChatAppsStore
     /// The control plane's pages.

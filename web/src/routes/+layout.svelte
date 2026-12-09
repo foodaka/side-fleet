@@ -33,6 +33,7 @@
 	import UsersRound from '@lucide/svelte/icons/users-round';
 	import Boxes from '@lucide/svelte/icons/boxes';
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
+	import ChartLine from '@lucide/svelte/icons/chart-line';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import { control } from '#lib/sf/control.svelte';
 	import { agentFilesPr } from '#lib/sf/agentFiles.svelte';
@@ -132,6 +133,7 @@
 	}
 	const rail = $derived([
 		{ href: '#/runs', label: 'Overview', icon: LayoutGrid, on: (p: string) => p === '/runs' },
+		{ href: '#/usage', label: 'Usage', icon: ChartLine, on: (p: string) => p.startsWith('/usage') },
 		{ href: '#/pulls', label: 'Pull requests', icon: GitPullRequest, on: (p: string) => p.startsWith('/pulls') },
 		{ href: '#/rooms', label: 'Rooms', icon: Boxes, on: (p: string) => p.startsWith('/rooms') },
 		{ href: '#/machines', label: 'Machines', icon: ServerCog, on: (p: string) => p.startsWith('/machines') },
@@ -144,6 +146,9 @@
 		if ((isMac ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
 			e.preventDefault();
 			toggle();
+		} else if ((isMac ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'u') {
+			e.preventDefault();
+			void goto('#/usage');
 		}
 	}
 

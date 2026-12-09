@@ -65,6 +65,7 @@ private actor DemoWorld {
     private var team = DemoTeam(now: Date())
     /// Agents, activity, approvals, policies and the audit log.
     private var control = DemoControl(now: Date())
+    private var usage = DemoUsage()
     private var worktrees: [String: [JSONValue]] = [:]
     private var previews: [String: JSONValue] = [:]
     private var cleanups: [String: JSONValue] = [:]
@@ -145,6 +146,7 @@ private actor DemoWorld {
             if method == "POST", seg.count == 4, seg[1] == "agents", seg[3] == "reactivate" { startUnblocked() }
             return data
         }
+        if let data = try usage.handle(method, seg, query: query, body: body, now: now) { return data }
 
         switch (method, seg.count > 1 ? seg[1] : "") {
         case ("GET", "me") where seg.count == 2:

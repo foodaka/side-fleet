@@ -182,21 +182,22 @@ impl OpencodeStream {
             (None, true) => "opencode exited with an error".to_string(),
             (None, false) => self.last_text.clone(),
         };
-        vec![NewEvent {
-            kind: "result".into(),
-            payload: json!({
-                "subtype": if is_error { "error" } else { "success" },
-                "is_error": is_error,
-                "result": redact(&text),
-                "duration_ms": self.started.elapsed().as_millis() as u64,
-                "num_turns": self.steps,
-                "total_cost_usd": if self.steps > 0 { json!((self.cost * 1e6).round() / 1e6) } else { Value::Null },
-                "usage": Value::Object(self.tokens.clone()),
-                "session_id": self.session_id,
-                // opencode does not say how big the model's window is.
-                "context": self.context_used.map(|used| context_payload(used, None)),
-            }),
-        }]
+        let mut payload = json!({
+            "subtype": if is_error { "error" } else { "success" },
+            "is_error": is_error,
+            "result": redact(&text),
+            "duration_ms": self.started.elapsed().as_millis() as u64,
+            "num_turns": self.steps,
+            "total_cost_usd": if self.steps > 0 { json!((self.cost * 1e6).round() / 1e6) } else { Value::Null },
+            "usage": Value::Object(self.tokens.clone()),
+            "session_id": self.session_id,
+            // opencode does not say how big the model's window is.
+            "context": self.context_used.map(|used| context_payload(used, None)),
+        });
+        if !self.model.is_empty() {
+            payload["model"] = json!(self.model);
+        }
+        vec![NewEvent { kind: "result".into(), payload }]
     }
 }
 

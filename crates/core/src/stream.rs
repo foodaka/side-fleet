@@ -88,9 +88,16 @@ impl ClaudeStream {
             _ => {}
         }
         let mut mapped = map_value(&v);
-        if let (MappedLine::Events(evs), Some(used)) = (&mut mapped, self.context_used) {
+        if let MappedLine::Events(evs) = &mut mapped {
             for e in evs.iter_mut().filter(|e| e.kind == "result") {
-                e.payload["context"] = context_payload(used, context_window(&v, self.model.as_deref()));
+                if let Some(used) = self.context_used {
+                    e.payload["context"] = context_payload(used, context_window(&v, self.model.as_deref()));
+                }
+                if let Some(m) = &self.model {
+                    if !m.is_empty() {
+                        e.payload["model"] = json!(m);
+                    }
+                }
             }
         }
         mapped
@@ -158,6 +165,52 @@ fn context_window(result: &Value, model: Option<&str>) -> Option<u64> {
         usage.values().max_by_key(|e| e.get("outputTokens").and_then(Value::as_u64).unwrap_or(0))
     })?;
     entry.get("contextWindow").and_then(Value::as_u64)
+}
+
+/// Claude's `usage` with keys renamed so none contain `"token"` (which redaction treats as a secret).
+fn claude_usage(u: Option<&Value>) -> Option<Value> {
+    let u = u?.as_object()?;
+    let n = |k: &str| u.get(k).and_then(Value::as_u64);
+    let mut out = serde_json::Map::new();
+    for (from, to) in [
+        ("input_tokens", "input"),
+        ("output_tokens", "output"),
+        ("cache_read_input_tokens", "cache_read"),
+        ("cache_creation_input_tokens", "cache_write"),
+    ] {
+        if let Some(v) = n(from) {
+            out.insert(to.into(), json!(v));
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
+/// Claude's per-model `modelUsage` with safe key names (e.g. main model + subagent models).
+fn claude_model_usage(mu: Option<&Value>) -> Option<Value> {
+    let mu = mu?.as_object()?;
+    let mut out = serde_json::Map::new();
+    for (model, entry) in mu {
+        let Some(obj) = entry.as_object() else { continue };
+        let n = |k: &str| obj.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let input = n("inputTokens");
+        let output = n("outputTokens");
+        let cache_read = n("cacheReadInputTokens");
+        let cache_write = n("cacheCreationInputTokens");
+        let cost_usd = obj.get("costUSD").and_then(Value::as_f64);
+        if input == 0 && output == 0 && cache_read == 0 && cache_write == 0 && cost_usd.is_none_or(|c| c <= 0.0) {
+            continue;
+        }
+        let mut m = serde_json::Map::new();
+        m.insert("input".into(), json!(input));
+        m.insert("output".into(), json!(output));
+        m.insert("cache_read".into(), json!(cache_read));
+        m.insert("cache_write".into(), json!(cache_write));
+        if let Some(c) = cost_usd {
+            m.insert("cost_usd".into(), json!(c));
+        }
+        out.insert(model.clone(), Value::Object(m));
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
 }
 
 /// The part of a text block in progress that may be shown: redacted, and without
@@ -264,19 +317,23 @@ fn map_value(v: &Value) -> MappedLine {
                 Some(other) if !other.is_null() => other.to_string(),
                 _ => String::new(),
             };
-            out.push(NewEvent {
-                kind: "result".into(),
-                payload: json!({
-                    "subtype": subtype,
-                    "is_error": is_error,
-                    "result": redact(&text),
-                    "duration_ms": v.get("duration_ms").cloned().unwrap_or(Value::Null),
-                    "num_turns": v.get("num_turns").cloned().unwrap_or(Value::Null),
-                    "total_cost_usd": v.get("total_cost_usd").cloned().unwrap_or(Value::Null),
-                    "session_id": v.get("session_id").cloned().unwrap_or(Value::Null),
-                    "errors": redact_json(&v.get("errors").cloned().unwrap_or(Value::Null)),
-                }),
+            let mut payload = json!({
+                "subtype": subtype,
+                "is_error": is_error,
+                "result": redact(&text),
+                "duration_ms": v.get("duration_ms").cloned().unwrap_or(Value::Null),
+                "num_turns": v.get("num_turns").cloned().unwrap_or(Value::Null),
+                "total_cost_usd": v.get("total_cost_usd").cloned().unwrap_or(Value::Null),
+                "session_id": v.get("session_id").cloned().unwrap_or(Value::Null),
+                "errors": redact_json(&v.get("errors").cloned().unwrap_or(Value::Null)),
             });
+            if let Some(u) = claude_usage(v.get("usage")) {
+                payload["usage"] = u;
+            }
+            if let Some(mu) = claude_model_usage(v.get("modelUsage")) {
+                payload["model_usage"] = mu;
+            }
+            out.push(NewEvent { kind: "result".into(), payload });
         }
         _ => {
             out.push(NewEvent {

@@ -30,6 +30,7 @@ pub mod summary;
 pub mod team;
 pub mod tenancy;
 pub mod test_support;
+pub mod usage;
 
 use std::sync::Arc;
 
@@ -191,6 +192,8 @@ pub struct AppState {
     pub claims: claims::ClaimSignal,
     /// Agents being signed in on machines from the page (in memory only).
     pub sign_ins: signins::SignIns,
+    /// Model pricing catalog for `/v1/usage` (built-in + lazily refreshed LiteLLM rates).
+    pub usage_rates: usage::PricingCatalog,
 }
 
 impl AppState {
@@ -203,6 +206,7 @@ impl AppState {
             inbox: inbox::Inbox::default(),
             claims: claims::ClaimSignal::default(),
             sign_ins: signins::SignIns::default(),
+            usage_rates: usage::PricingCatalog::default(),
         };
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(inbox::watch(state.clone()));

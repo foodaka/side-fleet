@@ -98,6 +98,9 @@ impl AntigravityStream {
         let Some(id) = id.and_then(Value::as_str).filter(|s| !s.is_empty()) else { return };
         self.session_id = Some(id.to_string());
         let model = model.or_else(|| (!self.model.is_empty()).then(|| self.model.clone()));
+        if let Some(m) = &model {
+            self.model = m.clone();
+        }
         out.push(NewEvent {
             kind: "agent_init".into(),
             payload: json!({
@@ -245,22 +248,23 @@ impl AntigravityStream {
             (false, _) => r.get("response").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| self.last_text.clone()),
         };
         let duration_ms = r.get("duration_seconds").and_then(Value::as_f64).map(|s| (s * 1000.0).round() as u64);
-        out.push(NewEvent {
-            kind: "result".into(),
-            payload: json!({
-                "subtype": if is_error { "error" } else { "success" },
-                "is_error": is_error,
-                "result": redact(text.trim_end()),
-                "duration_ms": duration_ms.unwrap_or_else(|| self.started.elapsed().as_millis() as u64),
-                "num_turns": r.get("num_turns").cloned().unwrap_or(Value::Null),
-                // A subscription or the Gemini API's own billing: Antigravity reports no price.
-                "total_cost_usd": Value::Null,
-                "usage": usage(r.get("usage")),
-                "session_id": self.session_id,
-                // Antigravity does not say how big the model's window is.
-                "context": self.context_used.map(|used| context_payload(used, None)),
-            }),
+        let mut payload = json!({
+            "subtype": if is_error { "error" } else { "success" },
+            "is_error": is_error,
+            "result": redact(text.trim_end()),
+            "duration_ms": duration_ms.unwrap_or_else(|| self.started.elapsed().as_millis() as u64),
+            "num_turns": r.get("num_turns").cloned().unwrap_or(Value::Null),
+            // A subscription or the Gemini API's own billing: Antigravity reports no price.
+            "total_cost_usd": Value::Null,
+            "usage": usage(r.get("usage")),
+            "session_id": self.session_id,
+            // Antigravity does not say how big the model's window is.
+            "context": self.context_used.map(|used| context_payload(used, None)),
         });
+        if !self.model.is_empty() {
+            payload["model"] = json!(self.model);
+        }
+        out.push(NewEvent { kind: "result".into(), payload });
         out
     }
 

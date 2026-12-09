@@ -118,20 +118,23 @@ impl CodexStream {
     }
 
     fn result(&self, is_error: bool, text: &str, usage: Option<&Value>) -> NewEvent {
-        NewEvent {
-            kind: "result".into(),
-            payload: json!({
-                "subtype": if is_error { "error" } else { "success" },
-                "is_error": is_error,
-                "result": redact(text),
-                "duration_ms": self.started.elapsed().as_millis() as u64,
-                "num_turns": self.turns.max(1),
-                "total_cost_usd": Value::Null,
-                "usage": usage.cloned().unwrap_or(Value::Null),
-                "session_id": self.session_id,
-                "context": if is_error { None } else { self.context() },
-            }),
+        let (context, rollout_model) = if is_error { (None, None) } else { self.rollout_meta() };
+        let model = if !self.model.is_empty() { Some(self.model.clone()) } else { rollout_model };
+        let mut payload = json!({
+            "subtype": if is_error { "error" } else { "success" },
+            "is_error": is_error,
+            "result": redact(text),
+            "duration_ms": self.started.elapsed().as_millis() as u64,
+            "num_turns": self.turns.max(1),
+            "total_cost_usd": Value::Null,
+            "usage": usage.cloned().unwrap_or(Value::Null),
+            "session_id": self.session_id,
+            "context": context,
+        });
+        if let Some(m) = model {
+            payload["model"] = json!(m);
         }
+        NewEvent { kind: "result".into(), payload }
     }
 
     /// A `tool_use` for an item that is a tool call, once per item id.
@@ -241,12 +244,17 @@ impl CodexStream {
 }
 
 impl CodexStream {
-    /// How full the context window is, from the session's latest `token_count`.
-    fn context(&self) -> Option<Value> {
-        let file = find_rollout(self.sessions_dir.as_deref()?, self.session_id.as_deref()?)?;
-        let info = last_token_count(&file)?;
-        let used = info.pointer("/last_token_usage/total_tokens").and_then(Value::as_u64)?;
-        Some(context_payload(used, info.get("model_context_window").and_then(Value::as_u64)))
+    /// Context window and resolved model from the session's rollout file.
+    fn rollout_meta(&self) -> (Option<Value>, Option<String>) {
+        let Some(dir) = self.sessions_dir.as_deref() else { return (None, None) };
+        let Some(sid) = self.session_id.as_deref() else { return (None, None) };
+        let Some(file) = find_rollout(dir, sid) else { return (None, None) };
+        let (info, model) = rollout_tail(&file);
+        let context = info.and_then(|info| {
+            let used = info.pointer("/last_token_usage/total_tokens").and_then(Value::as_u64)?;
+            Some(context_payload(used, info.get("model_context_window").and_then(Value::as_u64)))
+        });
+        (context, model)
     }
 }
 
@@ -272,18 +280,44 @@ fn find_rollout(sessions: &Path, thread_id: &str) -> Option<PathBuf> {
     None
 }
 
-/// The `info` of the last `token_count` event in a rollout, read from its tail.
-fn last_token_count(file: &Path) -> Option<Value> {
+/// The `info` of the last `token_count` event and resolved model from a rollout tail.
+fn rollout_tail(file: &Path) -> (Option<Value>, Option<String>) {
     const TAIL: u64 = 1 << 20;
-    let mut f = std::fs::File::open(file).ok()?;
-    let len = f.metadata().ok()?.len();
-    f.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let Ok(mut f) = std::fs::File::open(file) else { return (None, None) };
+    let Ok(meta) = f.metadata() else { return (None, None) };
+    let len = meta.len();
+    if f.seek(SeekFrom::Start(len.saturating_sub(TAIL))).is_err() {
+        return (None, None);
+    }
     let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    String::from_utf8_lossy(&buf).lines().rev().filter(|l| l.contains("\"token_count\"")).find_map(|l| {
-        let v: Value = serde_json::from_str(l).ok()?;
-        (v.pointer("/payload/type")? == "token_count").then(|| v.pointer("/payload/info").filter(|i| !i.is_null()).cloned())?
-    })
+    if f.read_to_end(&mut buf).is_err() {
+        return (None, None);
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut token_info = None;
+    let mut model = None;
+    for l in text.lines().rev() {
+        if token_info.is_none() && l.contains("\"token_count\"") {
+            if let Ok(v) = serde_json::from_str::<Value>(l) {
+                if v.pointer("/payload/type").and_then(Value::as_str) == Some("token_count") {
+                    token_info = v.pointer("/payload/info").filter(|i| !i.is_null()).cloned();
+                }
+            }
+        }
+        if model.is_none() && l.contains("\"model\"") {
+            if let Ok(v) = serde_json::from_str::<Value>(l) {
+                if matches!(v.get("type").and_then(Value::as_str), Some("turn_context" | "session_meta")) {
+                    if let Some(m) = v.pointer("/payload/model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        model = Some(m.to_string());
+                    }
+                }
+            }
+        }
+        if token_info.is_some() && model.is_some() {
+            break;
+        }
+    }
+    (token_info, model)
 }
 
 /// Codex's usage with the keys renamed: names containing "token" are redacted as secrets.
@@ -293,6 +327,7 @@ fn usage(u: &Value) -> Value {
         "input": n("input_tokens"),
         "output": n("output_tokens"),
         "cache_read": n("cached_input_tokens"),
+        "cache_write": n("cache_write_input_tokens"),
         "reasoning": n("reasoning_output_tokens"),
     })
 }

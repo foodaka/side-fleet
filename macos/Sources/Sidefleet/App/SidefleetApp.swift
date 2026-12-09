@@ -148,6 +148,8 @@ private struct MainView: View {
                     NewTaskScreen()
                 case .overview:
                     OverviewScreen()
+                case .usage:
+                    UsageScreen()
                 case .machines:
                     MachinesScreen()
                 case .pullRequests:
@@ -191,6 +193,7 @@ private struct MainView: View {
         switch stores.route {
         case .newTask: "New task"
         case .overview: "Overview"
+        case .usage: "Usage"
         case .machines: "Machines"
         case .pullRequests: "Pull requests"
         case .rooms, .room: "Rooms"
@@ -443,6 +446,7 @@ struct SidefleetCommands: Commands {
             Divider()
             Button("New Task") { stores?.route = .newTask }.keyboardShortcut("1")
             Button("Overview") { stores?.route = .overview }.keyboardShortcut("2")
+            Button("Usage") { stores?.route = .usage }.keyboardShortcut("u")
             Button("Machines") { stores?.route = .machines }.keyboardShortcut("3")
             Button("Rooms") { stores?.route = .rooms }.keyboardShortcut("4")
             Button("Chat Apps") { stores?.route = .chatApps }.keyboardShortcut("5")

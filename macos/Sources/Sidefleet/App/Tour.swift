@@ -60,6 +60,7 @@ enum Tour {
                 ("overview", .overview),
                 // Watch mode's card: what Balanced would have asked about or stopped.
                 ("overview-insight", .overview),
+                ("usage", .usage),
                 ("rooms", .rooms),
                 ("room", .room("room-applepay")),
                 ("team", .team),

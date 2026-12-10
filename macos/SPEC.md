@@ -221,6 +221,7 @@ is the normal case here.
 | Worker tokens | `GET`/`POST`/`DELETE /v1/orgs/:org/tokens` |
 | Prefs | `GET`/`PUT /v1/me/prefs`, synced keys only: `permission`, `roomPermission`, `workspace`, `sendKey`, `confirmStop`, `snoozePresets` |
 | Sign-in discovery | `GET /v1/auth` `{github, dev_key, hosted}` |
+| Billing | `GET /v1/billing` → `{enabled, plan, managed}` with the org, for an owner of an org with plan limits (a `404` from an older control plane means not enabled). After the plan sentence on Machines: Upgrade to Pro when `enabled` and the plan is `free` (`POST /v1/billing/checkout {plan: "pro"}` → `{url}`), Manage billing when `enabled` and `managed` (`POST /v1/billing/portal` → `{url}`); each opens the Stripe page in the default browser. Members see the sentence only. The demo answers `enabled: false` |
 
 **Errors.** Non-2xx bodies carry `{error}`; show that text. `402` is a plan limit, `409` a state
 conflict, `410` an expired approval. `204` and an empty `202` have no body.

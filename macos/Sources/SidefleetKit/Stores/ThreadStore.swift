@@ -43,7 +43,7 @@ public final class ThreadStore {
     }
     /// The message being worked on: the running one, else the latest (messages can wait behind it).
     public var current: Run? { runs.last { $0.status == .running } ?? latest }
-    public var branch: String? { turns.first { $0.branch != nil }?.branch }
+    public var branch: String? { turns.last { $0.branch != nil }?.branch }
     public var machine: String? { turns.last { $0.machine != nil }?.machine ?? runs.last { $0.workerID != nil }?.workerID }
     public var hasSession: Bool { runs.contains { $0.sessionID != nil } }
 

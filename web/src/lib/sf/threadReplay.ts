@@ -14,6 +14,14 @@ export function nextRunStatus(current: Run['status'], incoming: Run['status'], r
 }
 
 /**
+ * Whether a `status` event means the run lost the session it had reported: the server forgets it
+ * when a signed-out agent or a usage limit puts the run back in the queue.
+ */
+export function dropsSession(incoming: Run['status'], reason?: string): boolean {
+	return incoming === 'queued' && (reason === 'signed out' || reason === 'usage limit');
+}
+
+/**
  * After replaying stored history off-screen, reconcile a run's replayed status against the
  * authoritative snapshot from `/thread` (for example if `/thread/events` read the database
  * milliseconds before a status transition committed).

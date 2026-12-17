@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { isTerminalStatus, mapLimit, nextRunStatus, reconcileLoadedRun } from './threadReplay.ts';
+import { dropsSession, isTerminalStatus, mapLimit, nextRunStatus, reconcileLoadedRun } from './threadReplay.ts';
 import type { Run } from './types.ts';
 
 function makeRun(overrides: Partial<Run> = {}): Run {
@@ -70,6 +70,19 @@ describe('nextRunStatus', () => {
 	it('allows normal forward transitions from queued', () => {
 		assert.equal(nextRunStatus('queued', 'running'), 'running');
 		assert.equal(nextRunStatus('queued', 'stopped'), 'stopped');
+	});
+});
+
+describe('dropsSession', () => {
+	it('forgets the session when the run goes back in the queue to start over', () => {
+		assert.equal(dropsSession('queued', 'signed out'), true);
+		assert.equal(dropsSession('queued', 'usage limit'), true);
+	});
+
+	it('keeps it otherwise', () => {
+		assert.equal(dropsSession('queued'), false);
+		assert.equal(dropsSession('running'), false);
+		assert.equal(dropsSession('failed', 'worker restarted'), false);
 	});
 });
 

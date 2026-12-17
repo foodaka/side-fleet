@@ -132,7 +132,6 @@ fn not_queued(outcome: FollowUpOutcome, agent: Agent) -> ApiError {
     match outcome {
         FollowUpOutcome::Created(..) | FollowUpOutcome::NotFound => not_found(),
         FollowUpOutcome::QueueFull => ApiError(StatusCode::CONFLICT, format!("{} messages are already waiting; wait for them or stop some", db::MAX_QUEUED_MESSAGES)),
-        FollowUpOutcome::NoSession(_) => conflict("this thread has no agent session to resume; start a new task instead"),
         FollowUpOutcome::BadModel(e) => ApiError(StatusCode::BAD_REQUEST, e),
         FollowUpOutcome::AgentMissing(w) => ApiError(
             StatusCode::BAD_REQUEST,

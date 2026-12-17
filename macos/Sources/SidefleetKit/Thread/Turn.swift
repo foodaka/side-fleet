@@ -383,6 +383,10 @@ public struct Turn: Sendable, Hashable, Identifiable {
             } else {
                 run.status = status
             }
+            if status == .queued, reason == "signed out" || reason == "usage limit" {
+                // Back in the queue to start over: the server forgot the session it had reported.
+                run.sessionID = nil
+            }
             if let movedTo = p["moved_to"]?.string {
                 run.finishedAt = run.finishedAt ?? ev.at
                 activity = nil

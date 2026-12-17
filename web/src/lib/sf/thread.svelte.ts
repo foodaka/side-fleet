@@ -4,7 +4,7 @@ import { fleet } from './state.svelte';
 import type { AgentId, ApprovalStatus, MergeMethod, PrOptions, ReviewSetting, Run, RunEvent, Verdict, VerdictKind } from './types';
 import { agentName } from './format';
 import { MAX_REVIEWS } from './review';
-import { isTerminalStatus, mapLimit, nextRunStatus, reconcileLoadedRun } from './threadReplay';
+import { dropsSession, isTerminalStatus, mapLimit, nextRunStatus, reconcileLoadedRun } from './threadReplay';
 import type { DiffSet } from './diff/parse';
 import type { AttachedPayload } from './attach.svelte';
 import type { PageRef } from './page';
@@ -543,7 +543,6 @@ export class Thread {
 		const r = turn.run;
 		return (
 			!this.live &&
-			this.hasSession &&
 			this.latest?.id === r.id &&
 			r.kind === 'agent' &&
 			!r.review_of &&
@@ -615,6 +614,7 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 		case 'status': {
 			const wasTerminal = isTerminal(run);
 			run.status = nextRunStatus(run.status, p.status, p.reason);
+			if (dropsSession(p.status, p.reason)) run.session_id = null;
 			if (p.moved_to) {
 				run.finished_at ??= ev.at;
 				t.activity = null;

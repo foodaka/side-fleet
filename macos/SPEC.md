@@ -352,7 +352,8 @@ PR state, message count, forked-from link, changes button.
 **Reply composer.** Agent, model, effort, "Same permissions", hint line, context ring, attach, send.
 - While running with an empty box, Stop replaces Send (asking first, per Settings). With a draft it
   is Queue.
-- Switching agent changes the placeholder and hint. It's disabled when there's no session to continue.
+- Switching agent changes the placeholder and hint. So does a thread with no session to continue: a
+  reply there starts a new session with the conversation so far.
 
 **Teammate's task.** No composer: "This is @x's task. It runs on their machine, so only they can
 reply to it." with Continue on my machine. No restore, start-now or approval buttons. Owners get Stop.

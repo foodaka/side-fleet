@@ -1223,6 +1223,32 @@ async fn an_expired_sign_in_requeues_the_task_and_a_recheck_resumes_it() {
     env.teardown().await;
 }
 
+/// Stopping the requeued task doesn't lock its thread: once signed in again, the message that
+/// waited behind it runs, and so does the next one.
+#[tokio::test]
+async fn a_thread_stopped_while_signed_out_carries_on_after_signing_in() {
+    std::env::set_var("SIDEFLEET_SIGNIN_RECHECK_SECS", "1");
+    let env = TestEnv::start().await;
+    let http = Client::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (worker, id) = signed_out_machine(dir.path(), &env, &http).await;
+    wait_for(&http, &env, "/v1/workers", "the signed-out mark", |v| v[0]["capabilities"]["signed_out"][0]["agent"] == "claude").await;
+
+    let messages = format!("/v1/runs/{id}/messages");
+    let waiting = dev_json(&http, &env, reqwest::Method::POST, &messages, Some(json!({"task": "are you there?"}))).await;
+    dev_json(&http, &env, reqwest::Method::POST, &format!("/v1/runs/{id}/stop"), None).await;
+    std::fs::write(dir.path().join("signed-in"), "").unwrap();
+
+    let path = format!("/v1/runs/{}", waiting["id"].as_str().unwrap());
+    let run = wait_for(&http, &env, &path, "the waiting message to end", |r| r["status"] == "succeeded" || r["status"] == "failed").await;
+    assert_eq!(run["status"], "succeeded", "{}", run["result"]);
+    let next = dev_json(&http, &env, reqwest::Method::POST, &messages, Some(json!({"task": "and again"}))).await;
+    let path = format!("/v1/runs/{}", next["id"].as_str().unwrap());
+    wait_for(&http, &env, &path, "the next message to run", |r| r["status"] == "succeeded").await;
+    worker.abort();
+    env.teardown().await;
+}
+
 /// Sign in from the page: the worker runs the agent's own sign-in in a terminal, the page
 /// gets the link and sends the code it asks for, and the queued task resumes.
 #[tokio::test]

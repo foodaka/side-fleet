@@ -255,6 +255,7 @@ event sequences recorded from a real control plane and assert the resulting turn
 | `policy_denied`, `policy_noted` | A call a policy blocked, with the rule and what to do instead; in watch mode, a quiet line with what Balanced would have done |
 | `result` | Duration, turns, cost or tokens, context fill |
 | `diff` | `{turn, total}` |
+| `title` | The thread's topic, `{title}`, kept on its first run |
 | `restored`, `pull_request`, `error`, `omitted`, `stderr` | Notes, with a link for the PR; stderr groups into a log |
 
 Replay finished runs in order and follow live ones side by side, as `Thread.load()` does. Consecutive
@@ -344,6 +345,8 @@ PR state, message count, forked-from link, changes button.
 - Activity line with a breathing dot and shimmer: "Thinking", "Ran…", "Waiting for you to approve".
 - End of turn: changes card, stats ("431.0s  18 turns  $1.1200"), Restore to before (asks for a
   second click within 4 s), Fork from here.
+- The header shows the thread's topic (`title`, written by its agent when the task starts; the first line of the
+  message until then). The first message opens the conversation in full, folded to 8 lines when long.
 - Queued messages show "Send now" and "Cancel". Scheduled tasks show "Start now" and "Cancel".
 - End of thread: the dashed note about the branch, with Open pull request or Push changes.
 - Stays pinned to the bottom unless you scroll up; a button returns you. Opening a follow-up's id

@@ -240,7 +240,7 @@ private struct MachineCard: View {
                 Button { stores.open(t.id) } label: {
                     HStack(spacing: 8) {
                         Circle().fill(SF.run).frame(width: 6, height: 6)
-                        Text(t.run.task).font(SF.font(12.5)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(t.run.topic).font(SF.font(12.5)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         LiveText { now in
                             Text(Format.duration(start: t.run.startedAt, now: now)).font(SF.font(12.5)).monospacedDigit().foregroundStyle(SF.muted)
                         }

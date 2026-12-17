@@ -207,7 +207,7 @@ pub async fn notes(pool: &PgPool, room: Uuid, limit: i64) -> sqlx::Result<Vec<No
 /// The room's tasks (its threads), most recently active first.
 pub async fn tasks(pool: &PgPool, room: Uuid) -> sqlx::Result<Vec<TaskCard>> {
     let rows = sqlx::query(
-        "SELECT root.id, root.task, root.created_by, u.login AS created_by_login, root.pr,
+        "SELECT root.id, COALESCE(root.title, root.task) AS title, root.created_by, u.login AS created_by_login, root.pr,
                 l.agent, l.model, l.status, COALESCE(l.finished_at, l.started_at, l.created_at) AS last_activity_at,
                 (SELECT r.worker_id FROM runs r WHERE (r.id = root.id OR r.parent_id = root.id) AND r.worker_id IS NOT NULL
                   ORDER BY r.created_at DESC LIMIT 1) AS worker_id,
@@ -244,7 +244,7 @@ pub async fn tasks(pool: &PgPool, room: Uuid) -> sqlx::Result<Vec<TaskCard>> {
             });
             TaskCard {
                 id: r.get("id"),
-                title: r.get("task"),
+                title: r.get("title"),
                 created_by: r.get("created_by"),
                 created_by_login: r.get("created_by_login"),
                 agent: r.get("agent"),

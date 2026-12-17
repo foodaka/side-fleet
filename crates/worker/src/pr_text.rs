@@ -104,8 +104,8 @@ pub async fn write(w: &Writer<'_>, dir: &Path, m: &Material) -> Result<(String, 
     let mut last = anyhow::anyhow!("no agent could write it");
     for agent in order {
         let answer = match agent {
-            Agent::Codex => codex(w.codex_bin, dir, &prompt).await,
-            _ => claude(w.claude_bin, dir, &prompt).await,
+            Agent::Codex => codex(w.codex_bin, dir, &prompt, SCHEMA, None, TIMEOUT).await,
+            _ => claude(w.claude_bin, dir, &prompt, SCHEMA, TIMEOUT).await,
         };
         match answer.and_then(|text| parse(&text)) {
             Ok(r) => return Ok(r),
@@ -115,14 +115,14 @@ pub async fn write(w: &Writer<'_>, dir: &Path, m: &Material) -> Result<(String, 
     Err(last)
 }
 
-/// `{"title", "body"}` from what the agent printed: Claude's JSON envelope (structured
-/// output or a result string), or the bare object, maybe in a code fence.
-pub fn parse(out: &str) -> Result<(String, String)> {
+/// The object an agent was asked for, from what it printed: Claude's JSON envelope
+/// (structured output or a result string), or the bare object, maybe in a code fence.
+pub(crate) fn answer(out: &str) -> Result<Value> {
     let v: Value = serde_json::from_str(out.trim()).unwrap_or(Value::Null);
     if v["is_error"] == true {
         anyhow::bail!("the agent answered with an error: {}", v["result"].as_str().unwrap_or(""));
     }
-    let obj = if v["structured_output"].is_object() {
+    Ok(if v["structured_output"].is_object() {
         v["structured_output"].clone()
     } else if v["title"].is_string() {
         v
@@ -132,7 +132,12 @@ pub fn parse(out: &str) -> Result<(String, String)> {
         let start = text.find('{').context("no JSON in the agent's answer")?;
         let end = text.rfind('}').context("no JSON in the agent's answer")?;
         serde_json::from_str(&text[start..=end]).context("reading the agent's answer")?
-    };
+    })
+}
+
+/// `{"title", "body"}` from what the agent printed.
+pub fn parse(out: &str) -> Result<(String, String)> {
+    let obj = answer(out)?;
     let title = obj["title"].as_str().unwrap_or("").lines().next().unwrap_or("").trim().trim_end_matches('.').to_string();
     let body = obj["body"].as_str().unwrap_or("").trim().to_string();
     if title.is_empty() {
@@ -141,27 +146,34 @@ pub fn parse(out: &str) -> Result<(String, String)> {
     Ok((cut(&title, MAX_TITLE_CHARS).to_string(), cut(&body, MAX_BODY_CHARS).to_string()))
 }
 
-async fn claude(bin: &str, dir: &Path, prompt: &str) -> Result<String> {
+/// One call to Claude Code with no tools, answering in the shape of `schema`.
+pub(crate) async fn claude(bin: &str, dir: &Path, prompt: &str, schema: &str, timeout: Duration) -> Result<String> {
     let args = [
-        "-p", "--model", "haiku", "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--output-format", "json", "--json-schema", SCHEMA,
+        "-p", "--model", "haiku", "--tools", "", "--no-session-persistence", "--strict-mcp-config", "--output-format", "json", "--json-schema", schema,
     ];
-    run(bin, &args, dir, prompt).await
+    run(bin, &args, dir, prompt, timeout).await
 }
 
-async fn codex(bin: &str, dir: &Path, prompt: &str) -> Result<String> {
+/// The same from Codex, which can only read.
+pub(crate) async fn codex(bin: &str, dir: &Path, prompt: &str, schema: &str, effort: Option<&str>, timeout: Duration) -> Result<String> {
     let tmp = std::env::temp_dir().join(format!("sidefleet-pr-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&tmp)?;
-    let (schema, answer) = (tmp.join("schema.json"), tmp.join("answer.json"));
-    std::fs::write(&schema, SCHEMA)?;
-    let (s, a) = (schema.to_string_lossy().to_string(), answer.to_string_lossy().to_string());
-    let args = ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--output-schema", &s, "--output-last-message", &a, "-"];
-    let out = run(bin, &args, dir, prompt).await.and_then(|_| std::fs::read_to_string(&answer).context("reading codex's answer"));
+    let (schema_file, answer) = (tmp.join("schema.json"), tmp.join("answer.json"));
+    std::fs::write(&schema_file, schema)?;
+    let (s, a) = (schema_file.to_string_lossy().to_string(), answer.to_string_lossy().to_string());
+    let effort = effort.map(|e| format!("model_reasoning_effort=\"{e}\""));
+    let mut args = vec!["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--output-schema", &s, "--output-last-message", &a];
+    if let Some(e) = &effort {
+        args.extend(["-c", e]);
+    }
+    args.push("-");
+    let out = run(bin, &args, dir, prompt, timeout).await.and_then(|_| std::fs::read_to_string(&answer).context("reading codex's answer"));
     let _ = std::fs::remove_dir_all(&tmp);
     out
 }
 
 /// `bin args` in `dir` with `prompt` on stdin, never waiting long.
-async fn run(bin: &str, args: &[&str], dir: &Path, prompt: &str) -> Result<String> {
+async fn run(bin: &str, args: &[&str], dir: &Path, prompt: &str, timeout: Duration) -> Result<String> {
     let mut child = tokio::process::Command::new(bin)
         .args(args)
         .current_dir(dir)
@@ -176,7 +188,7 @@ async fn run(bin: &str, args: &[&str], dir: &Path, prompt: &str) -> Result<Strin
     tokio::spawn(async move {
         let _ = stdin.write_all(input.as_bytes()).await;
     });
-    let out = tokio::time::timeout(TIMEOUT, child.wait_with_output()).await.map_err(|_| anyhow::anyhow!("{bin} took too long"))??;
+    let out = tokio::time::timeout(timeout, child.wait_with_output()).await.map_err(|_| anyhow::anyhow!("{bin} took too long"))??;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         anyhow::bail!("{bin} failed: {}", cut(err.trim(), 300));

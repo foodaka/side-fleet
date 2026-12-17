@@ -11,6 +11,7 @@
 	import Gauge from './Gauge.svelte';
 	import { telemetry } from '../telemetry.svelte';
 	import { duration } from '../format';
+	import { topic } from '../topic';
 	import StatusDot from './StatusDot.svelte';
 	import Avatar from './Avatar.svelte';
 	import CleanupDialog from './CleanupDialog.svelte';
@@ -153,7 +154,7 @@
 				{#each tasks as t (t.id)}
 					<a href="#/runs/{t.id}" class="flex min-w-0 items-center gap-2 text-[12.5px] hover:underline">
 						<span class="size-1.5 shrink-0 rounded-full bg-run"></span>
-						<span class="min-w-0 flex-1 truncate">{t.task}</span>
+						<span class="min-w-0 flex-1 truncate">{topic(t)}</span>
 						<span class="tnum shrink-0 text-muted-foreground">{duration(t.started_at, null, fleet.now)}</span>
 					</a>
 				{/each}

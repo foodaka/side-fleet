@@ -506,7 +506,7 @@ fn tasks_text(runs: &Value, heading: &str) -> String {
         let machine = r["worker_id"].as_str().map(|m| format!(", on {m}")).unwrap_or_default();
         out.push_str(&format!(
             "\n- [{status}] {} ({}{machine}) id {}",
-            first_line(r["task"].as_str().unwrap_or(""), 90),
+            first_line(r["title"].as_str().or(r["task"].as_str()).unwrap_or(""), 90),
             repo_label(r["repo"].as_str().unwrap_or("")),
             r["id"].as_str().unwrap_or("")
         ));
@@ -526,7 +526,7 @@ fn status_word(s: &Value) -> String {
 }
 
 fn summary_text(s: &Value) -> String {
-    let mut out = format!("Task: {} (id {})\n", first_line(s["task"].as_str().unwrap_or(""), 120), s["id"].as_str().unwrap_or(""));
+    let mut out = format!("Task: {} (id {})\n", first_line(s["title"].as_str().or(s["task"].as_str()).unwrap_or(""), 120), s["id"].as_str().unwrap_or(""));
     let machine = s["machine"].as_str().map(|m| format!(" on {m}")).unwrap_or_default();
     let model = s["model"].as_str().filter(|m| !m.is_empty()).map(|m| format!(" ({m})")).unwrap_or_default();
     out.push_str(&format!(

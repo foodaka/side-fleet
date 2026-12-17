@@ -794,6 +794,9 @@ function apply(t: Turn, run: Run, ev: RunEvent) {
 			t.activity = null;
 			break;
 		}
+		case 'title':
+			if (typeof p.title === 'string') run.title = p.title;
+			break;
 		case 'activity':
 			if (typeof p.text === 'string') t.activity = p.text;
 			break;

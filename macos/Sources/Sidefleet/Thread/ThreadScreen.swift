@@ -136,7 +136,7 @@ private struct ThreadContent: View {
         .task(id: root?.forkedFrom) {
             // The title of the thread this one was forked from.
             forkSource = nil
-            if let from = root?.forkedFrom, let t = try? await stores.api.thread(from) { forkSource = t.first?.task }
+            if let from = root?.forkedFrom, let t = try? await stores.api.thread(from) { forkSource = t.first?.topic }
         }
         .task(id: root?.roomID) {
             roomName = nil
@@ -187,10 +187,10 @@ private struct ThreadContent: View {
                 Text(error).font(SF.font(13)).foregroundStyle(SF.muted)
             } else if let root, let latest = thread.current {
                 HStack(alignment: .top, spacing: 16) {
-                    Text(root.task)
+                    Text(root.topic)
                         .font(SF.font(19, .medium))
                         .tracking(-0.25)
-                        .lineLimit(3)
+                        .lineLimit(2)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if thread.live, theirs, fleet.isOwner {

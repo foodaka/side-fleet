@@ -15,6 +15,7 @@
 	import { fleet } from '../state.svelte';
 	import { agentModel, agentName, clock, durationMs, effortName, modelName, permName, repoLabel, scheduled, startTime, until, plural } from '../format';
 	import { MAX_AUTO_REVIEWS, focusNoteFromTask, stripVerdictBlock } from '../review';
+	import { foldable } from '../topic';
 	import ToolGroup from './ToolGroup.svelte';
 	import ApprovalCard from './ApprovalCard.svelte';
 	import PolicyNote from './PolicyNote.svelte';
@@ -95,6 +96,9 @@
 	let forking = $state(false);
 	let restoring = $state(false);
 	let confirming = $state(false);
+	/** The thread's first message shows in full here (the header has its topic), folded when long. */
+	const folds = $derived(first && foldable(run.task));
+	let unfolded = $state(false);
 
 	async function restore() {
 		if (!onrestore) return;
@@ -172,12 +176,6 @@
 </script>
 
 <div class="flex flex-col gap-4">
-	{#if first && run.images?.length}
-		<ToolImages images={run.images} inset={false} alt="Attached to the task" />
-	{/if}
-	{#if first && run.files?.length}
-		<AttachedFiles files={run.files} />
-	{/if}
 	{#if run.room_id && run.kind === 'agent' && !run.forked_from && run.context}
 		<details class="self-end text-[11.5px] text-muted-foreground max-w-[85%]">
 			<summary class="cursor-pointer text-right select-none hover:text-foreground">Room brief sent with this message</summary>
@@ -244,9 +242,12 @@
 				</p>
 			{/if}
 		</div>
-	{:else if !first}
+	{:else}
 		<Message from="user">
-			<MessageContent class="max-w-[85%] rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-primary-foreground group-[.is-user]:bg-primary group-[.is-user]:text-primary-foreground">{run.task}</MessageContent>
+			<MessageContent class="max-w-[85%] rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap text-primary-foreground group-[.is-user]:bg-primary group-[.is-user]:text-primary-foreground"><span class={folds && !unfolded ? 'line-clamp-8' : ''}>{run.task}</span></MessageContent>
+			{#if folds}
+				<button type="button" class="self-end text-xs text-muted-foreground hover:text-foreground" aria-expanded={unfolded} onclick={() => (unfolded = !unfolded)}>{unfolded ? 'Show less' : 'Show the whole message'}</button>
+			{/if}
 			{#if run.images?.length}<div class="self-end"><ToolImages images={run.images} inset={false} alt="Attached to the message" /></div>{/if}
 			{#if run.files?.length}<AttachedFiles files={run.files} class="self-end justify-end" />{/if}
 			{#if waiting}

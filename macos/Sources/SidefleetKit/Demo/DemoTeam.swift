@@ -63,7 +63,7 @@ struct DemoTeam {
                 card("demo-room-server", "Merchant validation endpoint and payment intent for Apple Pay", by: "grace", model: "sonnet", worker: "grace-mbp", status: "succeeded", minutes: 60 * 3,
                      files: ["src/routes/api/apple-pay/session.ts", "src/lib/payments/intent.ts", "src/lib/payments/intent.test.ts"], add: 184, del: 12,
                      integration: ["status": "succeeded", "at": ago(60 * 3), "commit": "4e61fe7e2b9a"]),
-                card("demo-checkout", "The checkout e2e test is flaky on CI. Find out why and fix it", by: "linus", worker: "linus-desktop", status: "succeeded", minutes: 35,
+                card("demo-checkout", "Fix the flaky checkout test", by: "linus", worker: "linus-desktop", status: "succeeded", minutes: 35,
                      files: ["src/lib/checkout/PayButton.tsx", "tests/e2e/checkout.spec.ts"], add: 8, del: 8,
                      integration: ["status": "failed", "at": ago(30), "conflicts": ["src/lib/checkout/PayButton.tsx"]]),
                 card("demo-room-totals", "Send shipping options and the order total to the payment sheet", by: "ada", agent: "codex", model: "", worker: "mac-mini", status: "succeeded", minutes: 50,

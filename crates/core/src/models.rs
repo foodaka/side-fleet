@@ -53,6 +53,10 @@ impl RunStatus {
 pub struct Run {
     pub id: Uuid,
     pub task: String,
+    /// On a root run: a short topic for the thread, written by its agent when the task
+    /// starts. None until then, and for short messages (see [`Run::topic`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Which coding agent runs the task. A follow-up keeps the thread's latest agent unless it switches.
     #[serde(default = "default_agent")]
     pub agent: Agent,
@@ -168,6 +172,37 @@ pub struct Run {
     /// On a finished review run: the parsed verdict `{verdict, summary, reasons, checks}`.
     #[serde(default)]
     pub verdict: Option<Value>,
+}
+
+/// The event a machine posts when a thread's topic is written: `{"title": "..."}`.
+pub const TITLE_EVENT: &str = "title";
+/// The longest topic kept.
+pub const MAX_TITLE_CHARS: usize = 80;
+
+impl Run {
+    /// What to call this run's thread: its topic, else the first line of its message.
+    pub fn topic(&self) -> &str {
+        self.title.as_deref().unwrap_or_else(|| first_line(&self.task))
+    }
+}
+
+/// The first line of `s` with something on it, trimmed.
+pub fn first_line(s: &str) -> &str {
+    s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")
+}
+
+/// A topic as kept: one line, no quotes around it or full stop after it, cut to
+/// [`MAX_TITLE_CHARS`]. None when nothing is left.
+pub fn clean_title(s: &str) -> Option<String> {
+    let line = first_line(s).split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = line.trim_matches(['"', '\'', '“', '”', '`']).trim_end_matches('.').trim();
+    if line.is_empty() {
+        return None;
+    }
+    Some(match line.char_indices().nth(MAX_TITLE_CHARS) {
+        Some((i, _)) => format!("{}…", line[..i].trim_end()),
+        None => line.to_string(),
+    })
 }
 
 /// A GitHub pull request for a thread's branch. Everything after `state` is what the
@@ -865,6 +900,21 @@ pub fn repo_identity(url: &str) -> Option<String> {
         return None;
     }
     Some(format!("{}/{}", host.to_ascii_lowercase(), path.to_ascii_lowercase()))
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test]
+    fn topics_are_one_short_line() {
+        assert_eq!(clean_title("\n \"Fix  the login\tloop.\"\nand more").as_deref(), Some("Fix the login loop"));
+        assert_eq!(clean_title(" \n\"\" "), None);
+        let long = clean_title(&"é".repeat(200)).unwrap();
+        assert_eq!(long.chars().count(), MAX_TITLE_CHARS + 1);
+        assert!(long.ends_with('…'));
+        assert_eq!(first_line("\n\n  Fix it \nnow"), "Fix it");
+    }
 }
 
 #[cfg(test)]

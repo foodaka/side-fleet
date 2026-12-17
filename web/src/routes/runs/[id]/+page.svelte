@@ -16,6 +16,7 @@
 	import { api } from '#lib/sf/api';
 	import type { AgentId, MergeMethod, PrOptions, ReviewSetting, Run } from '#lib/sf/types';
 	import { AGENTS, agentName, defaultModel, duration, hasAgent, machineModels, modelValid, repoLabel, scheduled, startTime } from '#lib/sf/format';
+	import { topic } from '#lib/sf/topic';
 	import { MAX_REVIEWS, isReviewEnabled, likelyReviewer, parseReviewCommand, reviewOffReason, reviewerBlocked, reviewerChoices, reviewerFor, toApiReview } from '#lib/sf/review';
 	import { control } from '#lib/sf/control.svelte';
 	import { projects } from '#lib/sf/projects.svelte';
@@ -86,7 +87,7 @@
 	$effect(() => {
 		const from = root?.forked_from;
 		forkSource = null;
-		if (from) api<Run[]>(`/v1/runs/${from}/thread`).then((t) => (forkSource = t[0]?.task ?? null)).catch(() => {});
+		if (from) api<Run[]>(`/v1/runs/${from}/thread`).then((t) => (forkSource = t[0] ? topic(t[0]) : null)).catch(() => {});
 	});
 	const latest = $derived(thread?.current);
 	/** Someone else's task: it runs on their machine, so you watch it and can continue it on yours. */
@@ -432,7 +433,7 @@
 	);
 </script>
 
-<svelte:head><title>{root ? root.task.slice(0, 60) : 'Run'} · Sidefleet</title></svelte:head>
+<svelte:head><title>{root ? topic(root).slice(0, 60) : 'Run'} · Sidefleet</title></svelte:head>
 <svelte:window
 	ondragenter={(e) => canReply && attachments.dragenter(e)}
 	ondragleave={(e) => canReply && attachments.dragleave(e)}
@@ -448,7 +449,7 @@
 				<p class="text-[13px] text-muted-foreground">{thread.error}</p>
 			{:else if thread && root && latest}
 				<div class="flex items-start justify-between gap-4">
-					<h1 class="line-clamp-3 text-[19px] leading-snug font-medium tracking-tight max-md:line-clamp-2 max-md:text-[16px] short:line-clamp-1 short:text-[16px]">{root.task}</h1>
+					<h1 class="line-clamp-2 text-[19px] leading-snug font-medium tracking-tight max-md:text-[16px] short:line-clamp-1 short:text-[16px]">{topic(root)}</h1>
 					{#if live && theirs && fleet.isOwner}
 						<!-- Your own tasks stop from the composer; an owner watching a teammate's has none. -->
 						<Button variant="outline" size="sm" class="h-8 shrink-0 rounded-full border-err/40 text-err-ink hover:bg-err-soft" onclick={askStop} disabled={stopping || latest.stop_requested}>

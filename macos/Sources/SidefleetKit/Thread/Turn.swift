@@ -570,6 +570,8 @@ public struct Turn: Sendable, Hashable, Identifiable {
             items.append(.note(Note(key: key, tone: .ok, text: "\(how) pull request #\(number)\(leftText)", href: url, at: ev.at)))
             activity = nil
             if let url { effects.append(.pullRequest(PullRequest(url: url, number: number, state: p["state"]?.string ?? "merged"))) }
+        case "title":
+            if let title = p["title"]?.string { run.title = title }
         case "activity":
             if let text = p["text"]?.string { activity = text }
         case "diff":

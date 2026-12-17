@@ -1,0 +1,1 @@
+export{t as component}from"../chunks/Dipwe5m1.js";

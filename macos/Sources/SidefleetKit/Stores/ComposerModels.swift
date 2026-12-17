@@ -333,21 +333,20 @@ public final class ReplyModel {
     public var switching: Bool { threadAgent.map { $0 != agent } ?? false }
     /// Only Claude Code can ask you about tool calls; the others fall back to editing files.
     public var replyPerm: String { perm == "ask" && agent != .claude ? "acceptEdits" : perm }
-    /// A new agent starts a session of its own, so a thread without one can carry on that way.
-    public var canReply: Bool { thread.hasSession || thread.live || switching }
+    public var canReply: Bool { thread.latest != nil }
     public var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending && Format.modelValid(agent: agent, model: model)
     }
 
     public var placeholder: String {
-        if switching { return "Message \(Format.agentName(agent))…" }
+        if switching || thread.fresh { return "Message \(Format.agentName(agent))…" }
         return thread.live ? "Queue your next message…" : "Reply to continue on the same machine…"
     }
 
     public var hint: String {
         if switching { return "Switches to \(Format.agentName(agent)): a new session with the conversation so far, same files." }
         if thread.live { return "Your message waits until this one finishes; Send now interrupts it." }
-        if !thread.hasSession { return "There is no session to continue; start a new task instead." }
+        if thread.fresh { return "Starts a new session with the conversation so far." }
         return "Continues the same session on \(thread.machine ?? "that machine")\(thread.branch.map { ", on \($0)" } ?? "")."
     }
 

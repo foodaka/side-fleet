@@ -70,7 +70,7 @@ final class ProjectsTests: XCTestCase {
         XCTAssertEqual(store.waiting, 2)
         XCTAssertEqual(store.running, 0, "the one waiting on you isn't counted as running too")
         XCTAssertEqual(store.runs.filter(\.isLive).map(\.id), s.upcoming.filter { $0.run.repo == store.repo }.map(\.id), "running ones are in Running")
-        XCTAssertEqual(store.all.count, 9, "its counts cover those too")
+        XCTAssertEqual(store.all.count, 10, "its counts cover those too")
         XCTAssertFalse(store.runs.contains { $0.id == "demo-images" }, "pinned stays in Pinned")
         XCTAssertFalse(store.runs.contains { $0.id == "demo-review" }, "snoozed stays apart")
         XCTAssertEqual(store.runs.count, store.all.filter { !$0.isLive }.count + s.upcoming.filter { $0.run.repo == store.repo }.count)

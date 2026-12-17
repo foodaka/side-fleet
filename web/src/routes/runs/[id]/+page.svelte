@@ -241,8 +241,10 @@
 	/** The model this agent last used for work in the thread, else its default. */
 	const lastModel = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a && !r.review_of)?.model ?? defaultModel(a);
 	const lastEffort = (a: AgentId) => thread?.runs.findLast((r) => r.agent === a && !r.review_of)?.effort ?? '';
-	// A new agent starts a session of its own, so a thread without one can carry on that way.
-	const canReply = $derived(!!thread?.hasSession || live || switching);
+	const canReply = $derived(!!thread?.latest);
+	// No session to continue (the agent was signed out, or its machine restarted, before it got going):
+	// a reply starts a new one with the conversation so far, as switching agents does.
+	const fresh = $derived(canReply && !thread?.hasSession && !live);
 
 	async function send(e?: Event) {
 		e?.preventDefault();
@@ -425,7 +427,7 @@
 	const hint = $derived(
 		switching ? `Switches to ${agentName(agent)}: a new session with the conversation so far, same files.`
 		: live ? 'Your message waits until this one finishes; Send now interrupts it.'
-		: !thread?.hasSession ? 'There is no session to continue; start a new task instead.'
+		: fresh ? 'Starts a new session with the conversation so far.'
 		: `Continues the same session on ${thread?.machine ?? 'that machine'}${thread?.branch ? `, on ${thread.branch}` : ''}.`
 	);
 </script>
@@ -671,7 +673,7 @@
 						rows="1"
 						disabled={!canReply}
 						onpaste={attachments.paste}
-						placeholder={switching ? `Message ${agentName(agent)}…` : live ? 'Queue your next message…' : 'Reply to continue on the same machine…'}
+						placeholder={switching || fresh ? `Message ${agentName(agent)}…` : live ? 'Queue your next message…' : 'Reply to continue on the same machine…'}
 						onkeydown={(e) => { if (slash?.keydown(e)) return; if (prefs.sends(e, 'reply')) send(e); }}
 						aria-controls="reply-slash"
 						class="block max-h-[220px] min-h-11 w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[14px] leading-relaxed outline-none placeholder:text-faint"

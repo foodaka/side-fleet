@@ -722,7 +722,22 @@ final class StoreTests: XCTestCase {
         let noSession = ThreadStore(api: api)
         let soloFailed = Turn(run: try run("r3", status: "failed"))
         noSession.turns = [soloFailed]
-        XCTAssertFalse(noSession.canRetry(soloFailed), "needs a session to continue")
+        XCTAssertTrue(noSession.canRetry(soloFailed), "without a session it starts a new one")
+    }
+
+    /// The agent was signed out (or its machine restarted) before it got going: the thread still takes replies.
+    func testAThreadWithoutASessionCanStillBeAnswered() async throws {
+        let (api, _, _, _) = world()
+        let thread = ThreadStore(api: api, liveInterval: .milliseconds(1))
+        await thread.load("demo-restart")
+        XCTAssertTrue(thread.fresh)
+        let reply = ReplyModel(thread: thread, toasts: ToastCenter())
+        reply.syncFromThread()
+        XCTAssertTrue(reply.canReply)
+        XCTAssertEqual(reply.hint, "Starts a new session with the conversation so far.")
+        try await thread.reply("try again", permission: nil)
+        XCTAssertEqual(thread.turns.count, 2)
+        thread.dispose()
     }
 
     /// Replaying a multi-turn finished thread never flips status back to running or queued.

@@ -101,6 +101,17 @@ final class SignInTests: XCTestCase {
         XCTAssertNil(t.machine, "it no longer runs there")
     }
 
+    /// The server forgets the session a signed-out agent reported, so replaying the old events must not bring it back.
+    func testGoingBackInTheQueueDropsTheSession() throws {
+        for reason in ["signed out", "usage limit"] {
+            var t = Turn(run: try decode(["id": "r1", "task": "t", "agent": "claude", "status": "stopped", "created_at": "2026-11-07T07:00:00Z"], Run.self))
+            t.apply(RunEvent(runID: "r1", seq: 0, kind: "agent_init", payload: ["session_id": "dead"], at: Date()))
+            XCTAssertEqual(t.run.sessionID, "dead")
+            t.apply(RunEvent(runID: "r1", seq: 1, kind: "status", payload: ["status": "queued", "reason": .string(reason)], at: Date()))
+            XCTAssertNil(t.run.sessionID, reason)
+        }
+    }
+
     func testASessionKeepsItsFields() throws {
         let s: SignInSession = try decode(["id": "s1", "agent": "codex", "machine": "Studio", "worker_id": "studio", "state": "link", "link": "https://x.example/device", "user_code": "WXYZ-12345"])
         XCTAssertEqual(s.userCode, "WXYZ-12345")

@@ -568,7 +568,7 @@ pub struct StartReview {
 /// Result of queueing a review run.
 pub enum StartOutcome {
     /// The review run and the events to publish (its queued status, plus `review_started` if it fell back).
-    Started(Run, Vec<RunEvent>),
+    Started(Box<Run>, Vec<RunEvent>),
     /// Could not create the follow-up (e.g. bad model, missing agent, queue full).
     Rejected(FollowUpOutcome),
 }

@@ -65,7 +65,7 @@
 		onopendiff?: (runId: string, path: string | null) => void;
 		/** Put the files back to how they were before this turn; absent when that isn't possible now. */
 		onrestore?: () => Promise<void>;
-		/** Send this failed message again in the same session; absent when not retryable. */
+		/** Send this failed message again; absent when not retryable. */
 		onretry?: () => void;
 		/** Approve or deny a tool call the agent is waiting on. */
 		ondecide?: (item: Extract<Turn['items'][number], { kind: 'approval' }>, approve: boolean) => Promise<void>;

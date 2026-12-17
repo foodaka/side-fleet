@@ -1371,20 +1371,92 @@ async fn messages_queue_behind_a_running_one_and_resume_its_session() {
     assert_eq!(c.resume_session_id.as_deref(), Some("s2"), "resumes the latest session, settled at claim time");
     api.finish("w1", m2, "succeeded", json!({})).await;
 
-    // A queued message behind a run that never started a session fails instead of starting fresh.
+    // A queued message behind a run that never started a session (its machine restarted, say)
+    // starts a new session on the same machine, with the conversation so far.
     let (_, v) = api.create_run("other", "r").await;
     let root2: Uuid = v["id"].as_str().unwrap().parse().unwrap();
     let n1 = send_message(&api, root2, "follow").await;
     assert_eq!(api.claim("w1", &["r"]).await.unwrap().id, root2);
     api.finish("w1", root2, "failed", json!({"error": "boom"})).await;
-    assert!(api.claim("w1", &["r"]).await.is_none());
-    let n1run = api.get_run(n1).await;
-    assert_eq!(n1run.status, RunStatus::Failed);
-    assert!(n1run.result.unwrap()["error"].as_str().unwrap().contains("nothing to continue"));
+    assert!(claim_with_transcripts(&api, "w2").await.is_none(), "it stays on the machine with the files");
+    let c = claim_with_transcripts(&api, "w1").await.expect("claimed, not failed");
+    assert_eq!((c.id, c.resume_session_id), (n1, None));
+    let ctx = c.context.expect("a transcript to start from");
+    assert!(ctx.contains("other") && ctx.contains("failed before finishing"), "{ctx}");
+    api.post_events("w1", n1, json!([{"kind": "agent_init", "payload": {"session_id": "t1"}}])).await;
+    api.finish("w1", n1, "succeeded", json!({})).await;
+    // The message after that resumes the new session.
+    let n2 = send_message(&api, root2, "more").await;
+    let c = claim_with_transcripts(&api, "w1").await.unwrap();
+    assert_eq!((c.id, c.resume_session_id.as_deref()), (n2, Some("t1")));
+    api.finish("w1", n2, "succeeded", json!({})).await;
 
-    // A finished thread without any session still refuses replies.
-    let r = api.dev(reqwest::Method::POST, &format!("/v1/runs/{root2}/messages")).json(&json!({"task": "x"})).send().await.unwrap();
-    assert_eq!(r.status(), StatusCode::CONFLICT);
+    // A finished thread without any session takes a reply too, on the same machine.
+    let (_, v) = api.create_run("third thread", "r").await;
+    let root3: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(api.claim("w1", &["r"]).await.unwrap().id, root3);
+    api.finish("w1", root3, "failed", json!({"error": "boom"})).await;
+    let p1 = send_message(&api, root3, "try again").await;
+    assert_eq!(api.get_run(p1).await.pinned_worker_id.as_deref(), Some("w1"));
+    // A machine too old to hand its agent a transcript fails it, saying why.
+    assert!(api.claim("w1", &["r"]).await.is_none());
+    let p1run = api.get_run(p1).await;
+    assert_eq!(p1run.status, RunStatus::Failed);
+    assert!(p1run.result.unwrap()["error"].as_str().unwrap().contains("too old"));
+
+    env.teardown().await;
+}
+
+/// A claim from a machine that can hand its agent a transcript (every one since forks).
+async fn claim_with_transcripts(api: &Api, worker: &str) -> Option<Run> {
+    let r = api
+        .worker(reqwest::Method::POST, "/v1/worker/claim")
+        .json(&json!({"worker_id": worker, "repos": ["r"], "busy_repos": [], "agents": ["claude"], "kinds": ["agent", "fork"]}))
+        .send()
+        .await
+        .unwrap();
+    if r.status() == StatusCode::NO_CONTENT { None } else { Some(r.json().await.unwrap()) }
+}
+
+/// An expired sign-in puts the task back in the queue and forgets the session it reported.
+/// Stopping it there must not lock the thread: messages after it start a new session.
+#[tokio::test]
+async fn a_task_stopped_after_its_agent_was_signed_out_still_takes_messages() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    api.register("w1", &["r"]).await;
+
+    let (_, v) = api.create_run("look into payments", "r").await;
+    let root: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(api.claim("w1", &["r"]).await.unwrap().id, root);
+    // Claude Code reports a session even when all it does is fail to sign in.
+    api.post_events("w1", root, json!([{"kind": "agent_init", "payload": {"session_id": "dead"}}])).await;
+    let waiting = send_message(&api, root, "are you there?").await;
+    let r = api
+        .worker(reqwest::Method::POST, &format!("/v1/worker/runs/{root}/finish?worker_id=w1"))
+        .json(&json!({"status": "failed", "signed_out": "Failed to authenticate: OAuth session expired and could not be refreshed"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let run = api.get_run(root).await;
+    assert_eq!((run.status, run.session_id), (RunStatus::Queued, None));
+    api.stop(root).await;
+    assert_eq!(api.get_run(root).await.status, RunStatus::Stopped);
+
+    // Signed in again, the machine takes the message that was waiting.
+    api.register("w1", &["r"]).await;
+    let c = claim_with_transcripts(&api, "w1").await.expect("claimed, not failed");
+    assert_eq!((c.id, c.resume_session_id), (waiting, None));
+    assert!(c.context.unwrap().contains("look into payments"));
+    api.finish("w1", waiting, "failed", json!({"error": "boom"})).await;
+
+    // And one sent once everything has ended.
+    let again = send_message(&api, root, "try again").await;
+    let c = claim_with_transcripts(&api, "w1").await.unwrap();
+    assert_eq!((c.id, c.resume_session_id), (again, None));
+    let ctx = c.context.unwrap();
+    assert!(ctx.contains("look into payments") && ctx.contains("are you there?"), "{ctx}");
 
     env.teardown().await;
 }

@@ -46,6 +46,9 @@ public final class ThreadStore {
     public var branch: String? { turns.last { $0.branch != nil }?.branch }
     public var machine: String? { turns.last { $0.machine != nil }?.machine ?? runs.last { $0.workerID != nil }?.workerID }
     public var hasSession: Bool { runs.contains { $0.sessionID != nil } }
+    /// No session to continue (the agent was signed out, or its machine restarted, before it got going):
+    /// a reply starts a new one with the conversation so far, as switching agents does.
+    public var fresh: Bool { latest != nil && !hasSession && !live }
 
     /// Everything the thread has changed: the latest turn that changed anything knows the total.
     public var changes: DiffSet? {
@@ -69,7 +72,6 @@ public final class ThreadStore {
     public func canRetry(_ turn: Turn) -> Bool {
         let r = turn.run
         return !live
-            && hasSession
             && latest?.id == r.id
             && r.kind == .agent
             && r.status == .failed

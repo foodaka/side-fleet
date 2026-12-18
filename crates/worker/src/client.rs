@@ -555,4 +555,13 @@ mod tests {
         let long = "é".repeat(400);
         assert_eq!(brief_body(&long).chars().count(), 301, "300 characters and an ellipsis, cut on a char boundary");
     }
+
+    /// reqwest builds its TLS config from this provider when none is installed. The hybrid group
+    /// has to come first: rustls sends a key share only for its first group, and a server that
+    /// accepts the share it was sent would otherwise settle on X25519 alone.
+    #[test]
+    fn tls_offers_hybrid_post_quantum_key_exchange_first() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(provider.kx_groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
+    }
 }

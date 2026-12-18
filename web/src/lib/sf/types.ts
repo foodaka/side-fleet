@@ -7,6 +7,8 @@ export type AgentId = 'claude' | 'codex' | 'opencode' | 'antigravity';
 export interface Run {
 	id: string;
 	task: string;
+	/** On a thread's first run: its topic, once the agent has written one (see `topic.ts`). */
+	title?: string | null;
 	agent: AgentId;
 	/** Empty means the machine's default model (Codex, opencode, Antigravity). */
 	model: string;

@@ -200,7 +200,7 @@ private struct MainView: View {
         case .team: "Team"
         case .chatApps: "Chat apps"
         case .join: "Join a team"
-        case .thread(let id): stores.fleet.runs.first { $0.id == id }?.run.task ?? "Task"
+        case .thread(let id): stores.fleet.runs.first { $0.id == id }?.run.topic ?? "Task"
         case .control(let page): page.title
         }
     }
@@ -267,7 +267,7 @@ struct MenuBarContent: View {
                         if !running.isEmpty {
                             MenuHeading("Running")
                             ForEach(running) { r in
-                                MenuRow(title: r.run.task, detail: r.latestWorkerID ?? "", live: r.run.startedAt, dot: AnyView(StatusDot(status: r.pendingApprovals > 0 ? .waiting : .run(.running)))) {
+                                MenuRow(title: r.run.topic, detail: r.latestWorkerID ?? "", live: r.run.startedAt, dot: AnyView(StatusDot(status: r.pendingApprovals > 0 ? .waiting : .run(.running)))) {
                                     show { $0.open(r.id) }
                                 }
                             }

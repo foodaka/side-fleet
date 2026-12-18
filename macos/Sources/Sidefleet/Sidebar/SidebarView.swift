@@ -757,7 +757,7 @@ struct RunRow: View {
                 .foregroundStyle(SF.muted)
                 .padding(.top, 5)
                 .padding(.trailing, 6)
-                .accessibilityLabel("Actions for \(String(run.run.task.prefix(60)))")
+                .accessibilityLabel("Actions for \(String(run.run.topic.prefix(60)))")
             }
         }
         .onHover { hovering = $0 }
@@ -768,7 +768,7 @@ struct RunRow: View {
             if filtering, fleet.othersRun(run.run.createdBy) {
                 InitialAvatar(login: fleet.login(run.run.createdBy), size: 14)
             }
-            Text(run.run.task.replacingOccurrences(of: "\n", with: " "))
+            Text(run.run.topic)
                 .font(SF.font(13, unread ? .medium : .regular))
                 .foregroundStyle(unread || isOpen ? SF.ink : SF.ink.opacity(0.8))
                 .lineLimit(1)
@@ -957,7 +957,7 @@ struct RunRow: View {
         Divider()
         Button("Copy Title") {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(run.run.task, forType: .string)
+            NSPasteboard.general.setString(run.run.topic, forType: .string)
         }
     }
 }
@@ -1002,7 +1002,7 @@ private struct SnoozePickSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Snooze until…").font(SF.font(15, .semibold))
-            Text(run.run.task).font(SF.font(13)).foregroundStyle(SF.muted).lineLimit(1)
+            Text(run.run.topic).font(SF.font(13)).foregroundStyle(SF.muted).lineLimit(1)
             DatePicker("Snooze until", selection: $at, in: Date()..., displayedComponents: [.date, .hourAndMinute])
                 .datePickerStyle(.stepperField)
                 .labelsHidden()

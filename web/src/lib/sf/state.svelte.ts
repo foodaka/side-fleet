@@ -3,6 +3,7 @@ import type { AuthMethods, MyMachine, Enrollment, Me, Member, RunSummary, Setup,
 import { telemetry } from './telemetry.svelte';
 import { toast } from 'svelte-sonner';
 import { repoKey } from './format';
+import { topic } from './topic';
 import { wakeLabel } from './snooze';
 import { projects } from './projects.svelte';
 
@@ -212,7 +213,7 @@ class Fleet {
 		if (this[to]) this[to] = [moved, ...this[to]!].sort((a, b) => b.last_activity_at.localeCompare(a.last_activity_at));
 		try {
 			await api(`/v1/runs/${r.id}/archive`, { method: 'POST', body: JSON.stringify({ archived }) });
-			if (archived) toast('Archived', { description: r.task.slice(0, 80), action: { label: 'Undo', onClick: () => void this.setArchived(moved, false) } });
+			if (archived) toast('Archived', { description: topic(r).slice(0, 80), action: { label: 'Undo', onClick: () => void this.setArchived(moved, false) } });
 		} catch (e) {
 			Object.assign(this, before);
 			toast.error(archived ? 'Could not archive' : 'Could not unarchive', { description: (e as Error).message });
@@ -227,7 +228,7 @@ class Fleet {
 		this.runs = this.runs.map((x) => (x.id === r.id ? { ...x, snoozed_until: iso } : x));
 		try {
 			await api(`/v1/runs/${r.id}/snooze`, { method: 'POST', body: JSON.stringify({ until: iso }) });
-			if (until) toast('Snoozed until ' + wakeLabel(until, Date.now()), { description: r.task.slice(0, 80), action: { label: 'Undo', onClick: () => void this.setSnoozed(r, null) } });
+			if (until) toast('Snoozed until ' + wakeLabel(until, Date.now()), { description: topic(r).slice(0, 80), action: { label: 'Undo', onClick: () => void this.setSnoozed(r, null) } });
 		} catch (e) {
 			this.runs = before;
 			toast.error(until ? 'Could not snooze' : 'Could not unsnooze', { description: (e as Error).message });

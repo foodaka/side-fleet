@@ -42,7 +42,7 @@ struct OverviewScreen: View {
     private var rows: [Row] {
         fleet.runs.filter(filter.matches).map { r in
             let end = r.threadStatus == .running ? fleet.now : (r.run.finishedAt ?? r.lastActivityAt)
-            return Row(summary: r, took: r.run.startedAt.map { end.timeIntervalSince($0) } ?? 0, cost: r.run.result?["total_cost_usd"]?.double ?? 0, updated: r.lastActivityAt, title: r.run.task, machine: r.run.workerID ?? "")
+            return Row(summary: r, took: r.run.startedAt.map { end.timeIntervalSince($0) } ?? 0, cost: r.run.result?["total_cost_usd"]?.double ?? 0, updated: r.lastActivityAt, title: r.run.topic, machine: r.run.workerID ?? "")
         }.sorted(using: sortOrder)
     }
 

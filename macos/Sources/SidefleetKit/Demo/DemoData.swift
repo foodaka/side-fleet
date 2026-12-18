@@ -19,7 +19,7 @@ enum DemoData {
     ]
 
     static let runDefaults: [String: JSONValue] = [
-        "id": "demo", "task": "", "agent": "claude", "model": "sonnet", "effort": .null, "repo": "github.com/acme/storefront",
+        "id": "demo", "task": "", "title": .null, "agent": "claude", "model": "sonnet", "effort": .null, "repo": "github.com/acme/storefront",
         "status": "queued", "worker_id": .null, "stop_requested": false, "created_at": "2026-11-07T07:00:00Z", "started_at": .null,
         "finished_at": .null, "result": .null, "parent_id": .null, "session_id": .null, "resume_session_id": .null,
         "pinned_worker_id": .null, "permission_mode": "acceptEdits", "isolation": "worktree", "failover": false, "moved_from": .null,
@@ -112,9 +112,18 @@ enum DemoData {
         ]
     }
 
+    /// A first message of a few paragraphs, so its thread has a written topic.
+    static let checkoutTask = """
+    The checkout e2e test is flaky on CI. Find out why and fix it.
+
+    It fails maybe one run in five, always on the Pay button step, and I have never seen it fail on my laptop. \
+    The last three failures were all on the big runner. Please don't just add a longer timeout: if the page is \
+    really not ready, I want the test to wait for the right thing.
+    """
+
     static func inbox(now: Date) -> [JSONValue] {
         [
-            ["id": "demo-checkout", "run_id": "demo-checkout", "title": "The checkout e2e test is flaky on CI. Find out why and fix it", "repo": "github.com/acme/storefront", "agent": "claude", "reason": "finished", "label": "Finished, waiting for a reply", "since": iso(now.addingTimeInterval(-35 * 60))],
+            ["id": "demo-checkout", "run_id": "demo-checkout", "title": "Fix the flaky checkout test", "repo": "github.com/acme/storefront", "agent": "claude", "reason": "finished", "label": "Finished, waiting for a reply", "since": iso(now.addingTimeInterval(-35 * 60))],
             ["id": "demo-stripe", "run_id": "demo-stripe", "title": "Upgrade Stripe SDK to v18 and fix the breaking changes", "repo": "github.com/acme/storefront", "agent": "claude", "reason": "failed", "label": "Failed", "since": iso(now.addingTimeInterval(-3600))],
             ["id": "demo-signin", "run_id": "demo-signin", "title": "Rotate the webhook signing secret and update the docs", "repo": "github.com/acme/storefront", "agent": "claude",
              "reason": "signed_out", "label": "Waiting: its agent is signed out",
@@ -360,7 +369,7 @@ enum DemoData {
             "file_count": 3, "additions": 12, "deletions": 10,
         ]
         out.append([SeedRun(
-            json: run("demo-checkout", "The checkout e2e test is flaky on CI. Find out why and fix it", status: "succeeded", created: checkoutAt, started: checkoutAt, finished: ago(35), worker: "hetzner-vps", extra: ["effort": "high"]),
+            json: run("demo-checkout", checkoutTask, status: "succeeded", created: checkoutAt, started: checkoutAt, finished: ago(35), worker: "hetzner-vps", extra: ["effort": "high"]),
             events: [
                 ("status", ["status": "running", "worker_id": "hetzner-vps"], checkoutAt),
                 ("workspace", ["mode": "worktree", "branch": "sidefleet/4e61fe7e", "from": ["ref": "origin/main", "commit": "e03b19d4c1"]], checkoutAt),

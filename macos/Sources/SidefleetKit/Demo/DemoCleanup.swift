@@ -18,7 +18,7 @@ extension DemoData {
         return [
             item("demo-json", "Add a `--json` flag to the `export` command", repo: "cli", state: "merged", gb: 0.42),
             item("demo-sitemap", "Generate the sitemap from the route table", repo: "docs", state: "on_default", gb: 0.21),
-            item("demo-checkout", "The checkout e2e test is flaky on CI. Find out why and fix it", repo: "storefront", state: "unmerged", gb: 1.3),
+            item("demo-checkout", "Fix the flaky checkout test", repo: "storefront", state: "unmerged", gb: 1.3),
             item("demo-guide", "Write a migration guide for the v3 API", repo: "docs", state: "in_use", gb: 0.2),
         ]
     }

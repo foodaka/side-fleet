@@ -212,6 +212,8 @@ public struct PROptions: Sendable, Hashable {
 public struct Run: Sendable, Hashable, Decodable, Identifiable {
     public var id: String
     public var task: String
+    /// On a thread's first run: its topic, once the agent has written one.
+    public var title: String?
     public var agent: AgentID
     public var model: String
     public var effort: String?
@@ -248,6 +250,7 @@ public struct Run: Sendable, Hashable, Decodable, Identifiable {
         let f = try Fields(decoder)
         id = try f.req("id")
         task = f.str("task")
+        title = f.opt("title")
         agent = f.opt("agent") ?? .claude
         model = f.str("model")
         effort = f.opt("effort")
@@ -278,6 +281,18 @@ public struct Run: Sendable, Hashable, Decodable, Identifiable {
         roomID = f.opt("room_id")
         context = f.opt("context")
         startAt = f.date("start_at")
+    }
+
+    /// What to call the thread this run starts: its topic, else the first line of its message.
+    public var topic: String {
+        if let title, !title.isEmpty { return title }
+        return task.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+    }
+
+    /// Whether the message is long enough to fold at the top of its thread, so the conversation
+    /// under it stays in view.
+    public var foldable: Bool {
+        task.count > 700 || task.trimmingCharacters(in: .whitespacesAndNewlines).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count > 10
     }
 
     /// A queued run still waiting for its start time.

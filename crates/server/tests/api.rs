@@ -3936,3 +3936,40 @@ async fn thread_events_returns_all_runs_in_order() {
 
     env.teardown().await;
 }
+
+/// A thread's topic names it everywhere; the message it started with stays as it was.
+#[tokio::test]
+async fn a_thread_gets_a_topic() {
+    let env = TestEnv::start().await;
+    let api = Api::new(&env.base_url);
+    let task = "When I log in from my phone it sends me back to the sign-in page.\n\nCan you find out why?";
+    api.register("w1", &["r"]).await;
+    let (_, body) = api.create_run(task, "r").await;
+    let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    assert!(api.claim("w1", &["r"]).await.unwrap().title.is_none());
+
+    let (s, _) = api.post_events("w1", id, json!([{"kind": "title", "payload": {"title": " \"Fix the phone login loop.\"\nmore", "extra": 1}}])).await;
+    assert_eq!(s, StatusCode::OK);
+    let run = api.get_run(id).await;
+    assert_eq!((run.title.as_deref(), run.task.as_str()), (Some("Fix the phone login loop"), task));
+    let list: Value = api.dev(reqwest::Method::GET, "/v1/runs").send().await.unwrap().json().await.unwrap();
+    assert_eq!(list[0]["title"], "Fix the phone login loop");
+    assert_eq!(list[0]["task"], task);
+    let events: Value = api.dev(reqwest::Method::GET, &format!("/v1/runs/{id}/thread/events")).send().await.unwrap().json().await.unwrap();
+    let stored: Vec<&Value> = events.as_array().unwrap().iter().filter(|e| e["kind"] == "title").collect();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0]["payload"], json!({"title": "Fix the phone login loop"}));
+
+    // An empty one changes nothing, nor does one from a follow-up.
+    api.post_events("w1", id, json!([{"kind": "title", "payload": {"title": " "}}, {"kind": "agent_init", "payload": {"session_id": "s1"}}])).await;
+    api.finish("w1", id, "succeeded", json!({"session_id": "s1"})).await;
+    let inbox: Value = api.dev(reqwest::Method::GET, "/v1/inbox").send().await.unwrap().json().await.unwrap();
+    assert!(inbox.to_string().contains("Fix the phone login loop"), "{inbox}");
+    let r = api.dev(reqwest::Method::POST, &format!("/v1/runs/{id}/messages")).json(&json!({"task": "try again"})).send().await.unwrap();
+    assert!(r.status().is_success());
+    let next = api.claim("w1", &["r"]).await.expect("the follow-up");
+    api.post_events("w1", next.id, json!([{"kind": "title", "payload": {"title": "Something else"}}])).await;
+    assert!(api.get_run(next.id).await.title.is_none());
+    assert_eq!(api.get_run(id).await.title.as_deref(), Some("Fix the phone login loop"));
+    env.teardown().await;
+}

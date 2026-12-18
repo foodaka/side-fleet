@@ -932,6 +932,10 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         return;
     }
 
+    // Name the thread while its first message gets going.
+    let topic = crate::topic::wanted(&run).then(|| tokio::spawn(name_thread(client.clone(), run_id, run.agent, cfg.bins().of(run.agent).to_string(), run.task.clone())));
+    let _topic_guard = topic.as_ref().map(|t| AbortOnDrop(t.abort_handle()));
+
     if in_worktree {
         set_up_worktree(client, run_id, &repo_dir, &cwd).await;
     }
@@ -1171,6 +1175,15 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         }
     }
 
+    // A quick task can be done before its topic is: the control plane takes it only while the run is live.
+    if let Some(topic) = topic.filter(|_| outcome.status != RunStatus::Stopped && outcome.signed_out.is_none()) {
+        tokio::select! {
+            _ = topic => {}
+            _ = stop_requested(client, run_id) => {}
+            _ = tokio::time::sleep(TOPIC_GRACE) => tracing::debug!(run_id = %run_id, "finished without a topic"),
+        }
+    }
+
     // Its sign-in is gone: take no more tasks for it here, and give this one back.
     if let Some(msg) = &outcome.signed_out {
         signin::mark(&mut *caps.lock().await, run.agent, msg);
@@ -1263,6 +1276,22 @@ async fn set_up_worktree(client: &ControlClient, run_id: Uuid, repo: &Path, work
     tokio::select! {
         out = setup::run(repo, worktree, plan) => post(json!({"state": "done", "copied": out.copied, "ran": out.ran, "problems": out.problems})).await,
         () = stop_requested(client, run_id) => {}
+    }
+}
+
+/// How long a finished run waits for its thread's topic.
+const TOPIC_GRACE: Duration = Duration::from_secs(8);
+
+/// Have the thread's agent write its topic, and tell the control plane.
+async fn name_thread(client: ControlClient, run_id: Uuid, agent: Agent, bin: String, task: String) {
+    match crate::topic::write(agent, &bin, &task).await {
+        Ok(title) => {
+            let ev = NewEvent { kind: sidefleet_core::TITLE_EVENT.into(), payload: json!({"title": title}) };
+            if let Err(e) = client.post_events(run_id, vec![ev]).await {
+                tracing::warn!(error = %e, "posting the topic failed");
+            }
+        }
+        Err(e) => tracing::warn!(run_id = %run_id, error = %format!("{e:#}"), "no topic for this thread"),
     }
 }
 

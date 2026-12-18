@@ -67,6 +67,7 @@ pub async fn thread(pool: &PgPool, org: Uuid, id: Uuid, base: &str) -> sqlx::Res
     Ok(Some(json!({
         "id": root.id,
         "task": root.task,
+        "title": root.title,
         "repo": root.repo,
         "agent": latest.agent,
         "model": latest.model,

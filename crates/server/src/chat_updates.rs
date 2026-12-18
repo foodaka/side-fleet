@@ -270,7 +270,7 @@ pub fn hex(b: &[u8]) -> String {
 // user's words: what happened, then what it can do next with Sidefleet's tools.
 
 fn title(task: &Value) -> String {
-    let t = task["task"].as_str().unwrap_or("").lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let t = sidefleet_core::first_line(task["title"].as_str().or(task["task"].as_str()).unwrap_or(""));
     if t.chars().count() > 100 { format!("{}…", t.chars().take(100).collect::<String>()) } else { t.to_string() }
 }
 

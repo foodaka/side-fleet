@@ -15,6 +15,7 @@
 	import { fleet } from '#lib/sf/state.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
 	import { AGENTS, MODELS, permsFor, agentName, defaultModel, effortValid, hasAgent, machineModels, modelValid, rel, duration, pct, repoKey, repoLabel, startTime, plural } from '#lib/sf/format';
+	import { topic } from '#lib/sf/topic';
 	import { FALLBACK_ORDER, reviewForRequest, reviewerBlocked, reviewerFor, reviewState, settingChoice } from '#lib/sf/review';
 	import type { AgentId, ReviewSetting } from '#lib/sf/types';
 	import AddMachine from '#lib/sf/ui/AddMachine.svelte';
@@ -539,7 +540,7 @@
 								{:else}
 									<StatusDot status={r.thread_status} />
 								{/if}
-								<span class="min-w-0 flex-1 truncate">{r.task}</span>
+								<span class="min-w-0 flex-1 truncate">{topic(r)}</span>
 								{#if r.follow_ups}<span class="tnum hidden shrink-0 text-xs text-muted-foreground sm:inline">{r.follow_ups + 1} messages</span>{/if}
 								<span class="hidden shrink-0 font-mono text-[12px] text-muted-foreground sm:inline">{repoLabel(r.repo)}</span>
 								<span class="tnum min-w-16 shrink-0 text-right text-xs {asking ? 'font-medium text-queue-ink' : rev?.inReview ? 'font-medium text-run-ink' : 'text-muted-foreground'}">

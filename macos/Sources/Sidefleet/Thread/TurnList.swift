@@ -171,6 +171,7 @@ private struct TurnRows: View {
     @State private var confirmingRestore = false
     @State private var restoring = false
     @State private var retrying = false
+    @State private var unfolded = false
 
     private var run: Run { turn.run }
     private var finished: Bool { [.succeeded, .failed, .stopped].contains(run.status) }
@@ -183,9 +184,6 @@ private struct TurnRows: View {
     var body: some View {
         Group {
             if !first { Color.clear.frame(height: 28) }
-            if first, !run.images.isEmpty {
-                ImageStrip(images: run.images).padding(.bottom, 12)
-            }
             if run.roomID != nil, run.kind == .agent, run.forkedFrom == nil, let brief = run.context, !brief.isEmpty {
                 RoomBrief(text: brief).padding(.bottom, 8)
             }
@@ -241,9 +239,12 @@ private struct TurnRows: View {
             .foregroundStyle(SF.muted)
             .frame(maxWidth: .infinity)
             .padding(.bottom, 8)
-        } else if !first {
+        } else {
+            // The thread's first message too: the header has its topic. A long one starts folded.
+            let folds = first && run.foldable
             VStack(alignment: .trailing, spacing: 6) {
                 Text(run.task)
+                    .lineLimit(folds && !unfolded ? 8 : nil)
                     .font(SF.font(14))
                     .lineSpacing(5)
                     .foregroundStyle(SF.inkInverse)
@@ -252,6 +253,12 @@ private struct TurnRows: View {
                     .padding(.vertical, 10)
                     .background(SF.ink, in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18, bottomTrailingRadius: 6, topTrailingRadius: 18, style: .continuous))
                     .frame(maxWidth: SF.column * 0.85, alignment: .trailing)
+                if folds {
+                    Button(unfolded ? "Show less" : "Show the whole message") { unfolded.toggle() }
+                        .buttonStyle(.plain)
+                        .font(SF.font(12))
+                        .foregroundStyle(SF.muted)
+                }
                 if !run.images.isEmpty { ImageStrip(images: run.images) }
                 if waiting {
                     HStack(spacing: 8) {

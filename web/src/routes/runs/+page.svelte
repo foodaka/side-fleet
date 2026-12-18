@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { fleet } from '#lib/sf/state.svelte';
 	import { agentModel, agentName, duration, money, rel, repoLabel, scheduled, startTime } from '#lib/sf/format';
+	import { topic } from '#lib/sf/topic';
 	import { reviewState, verdictLabel, verdictTone } from '#lib/sf/review';
 	import CircleCheck from '@lucide/svelte/icons/circle-check';
 	import CircleX from '@lucide/svelte/icons/circle-x';
@@ -95,7 +96,7 @@
 			<a href="#/runs/{r.id}" class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 border-b px-5 py-3 last:border-b-0 hover:bg-accent/40 md:grid-cols-[minmax(0,1fr)_9rem_8.5rem_5rem_5rem_6rem]">
 				<span class="min-w-0">
 					<span class="flex min-w-0 items-center gap-1.5">
-						<span class="min-w-0 truncate text-[13.5px] font-medium">{r.task}</span>
+						<span class="min-w-0 truncate text-[13.5px] font-medium">{topic(r)}</span>
 						{#if !rev?.inReview && rev?.verdict}
 							{@const tone = verdictTone(rev.verdict)}
 							<span

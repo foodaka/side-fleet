@@ -12,6 +12,7 @@ fn row_to_run(r: &PgRow) -> Run {
     Run {
         id: r.get("id"),
         task: r.get("task"),
+        title: r.get("title"),
         agent: Agent::parse(r.get::<&str, _>("agent")).unwrap_or(Agent::Claude),
         model: r.get("model"),
         effort: r.get("effort"),
@@ -167,14 +168,14 @@ pub async fn finish_worktree_cleanup(pool: &PgPool, orgs: &[Uuid], id: &str, tok
     Ok(())
 }
 
-/// The first line of each of these runs' tasks, in this org.
+/// What each of these threads is called: its topic, else the first line of its task.
 pub async fn task_titles(pool: &PgPool, org: Uuid, ids: &[Uuid]) -> sqlx::Result<std::collections::HashMap<Uuid, String>> {
-    let rows = sqlx::query("SELECT id, task FROM runs WHERE org_id = $1 AND id = ANY($2)").bind(org).bind(ids).fetch_all(pool).await?;
+    let rows = sqlx::query("SELECT id, COALESCE(title, task) AS task FROM runs WHERE org_id = $1 AND id = ANY($2)").bind(org).bind(ids).fetch_all(pool).await?;
     Ok(rows
         .iter()
         .map(|r| {
             let task: String = r.get("task");
-            (r.get("id"), task.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(120).collect())
+            (r.get("id"), sidefleet_core::first_line(&task).chars().take(120).collect())
         })
         .collect())
 }
@@ -207,7 +208,7 @@ fn row_to_worker(r: &PgRow) -> Worker {
 }
 
 const RUN_COLS: &str =
-    "id, task, agent, model, effort, repo, status, worker_id, stop_requested, created_at, started_at, finished_at, result, parent_id, session_id, resume_session_id, pinned_worker_id, permission_mode, isolation, failover, moved_from, resume_from_branch, images, files, kind, restore_to, forked_from, fork_commit, context, archived_at, snoozed_until, pinned_at, pr, created_by, room_id, start_at, review_of, review, verdict";
+    "id, task, title, agent, model, effort, repo, status, worker_id, stop_requested, created_at, started_at, finished_at, result, parent_id, session_id, resume_session_id, pinned_worker_id, permission_mode, isolation, failover, moved_from, resume_from_branch, images, files, kind, restore_to, forked_from, fork_commit, context, archived_at, snoozed_until, pinned_at, pr, created_by, room_id, start_at, review_of, review, verdict";
 
 /// Append an event inside `tx`. The caller must already hold the run row lock
 /// (`SELECT ... FOR UPDATE`) so seq assignment is serialised per run.
@@ -742,7 +743,7 @@ pub struct PrOptions {
 pub async fn create_pr_run(pool: &PgPool, org: Uuid, run_id: Uuid, created_by: Option<Uuid>, opts: &PrOptions) -> sqlx::Result<PrOutcome> {
     thread_branch_run(pool, org, run_id, "pr", created_by, |root, thread, caps| {
         let task = if root.pr.as_ref().is_some_and(|p| p.state == "open") { "Update the pull request" } else { "Open a pull request" };
-        let first_line = root.task.lines().find(|l| !l.trim().is_empty()).unwrap_or("Changes from Sidefleet").trim();
+        let first_line = Some(root.topic()).filter(|t| !t.is_empty()).unwrap_or("Changes from Sidefleet");
         let title: String = first_line.chars().take(72).collect();
         let title = if first_line.chars().count() > 72 { format!("{}…", title.trim_end()) } else { title };
         let body: String = root.task.chars().take(4000).collect();
@@ -792,7 +793,7 @@ pub async fn create_merge_run(pool: &PgPool, org: Uuid, run_id: Uuid, created_by
 pub async fn create_integrate_run(pool: &PgPool, org: Uuid, run_id: Uuid, created_by: Option<Uuid>, room_branch: &str) -> sqlx::Result<PrOutcome> {
     // The task text names the merge commit on the room branch ("Room: <first line>").
     thread_branch_run(pool, org, run_id, "integrate", created_by, |root, _, _| {
-        let first: String = root.task.lines().find(|l| !l.trim().is_empty()).unwrap_or("a task").trim().chars().take(72).collect();
+        let first: String = Some(root.topic()).filter(|t| !t.is_empty()).unwrap_or("a task").chars().take(72).collect();
         Ok((format!("Add to the room: {first}"), room_branch.to_string()))
     })
     .await
@@ -981,7 +982,7 @@ pub async fn pull_requests(pool: &PgPool, org: Uuid, owner: Option<Uuid>) -> sql
         }
     }
     let urls: Vec<String> = by_url.keys().cloned().collect();
-    let threads = sqlx::query("SELECT id, task, pr->>'url' AS url FROM runs WHERE org_id = $1 AND parent_id IS NULL AND pr->>'url' = ANY($2)")
+    let threads = sqlx::query("SELECT id, COALESCE(title, task) AS task, pr->>'url' AS url FROM runs WHERE org_id = $1 AND parent_id IS NULL AND pr->>'url' = ANY($2)")
         .bind(org)
         .bind(&urls)
         .fetch_all(pool)
@@ -1372,7 +1373,7 @@ pub async fn queue_block(pool: &PgPool, root: Uuid) -> sqlx::Result<Option<Value
     let r = open[0];
     let worker: String = r.get("worker_id");
     let holders = sqlx::query(
-        "SELECT COALESCE(l.parent_id, l.id) AS task_id, COALESCE(root.task, l.task) AS title,
+        "SELECT COALESCE(l.parent_id, l.id) AS task_id, COALESCE(root.title, root.task, l.title, l.task) AS title,
                 EXISTS (SELECT 1 FROM approvals p WHERE p.run_id = l.id AND p.status = 'pending' AND p.expires_at > now()) AS waiting_on_you
            FROM runs l LEFT JOIN runs root ON root.id = l.parent_id
           WHERE l.worker_id = $1 AND l.status = 'running' AND l.org_id = (SELECT org_id FROM runs WHERE id = $2)
@@ -1391,7 +1392,7 @@ pub async fn queue_block(pool: &PgPool, root: Uuid) -> sqlx::Result<Option<Value
         "machines": open.len(),
         "holders": holders.iter().map(|h| json!({
             "task_id": h.get::<Uuid, _>("task_id"),
-            "title": h.get::<String, _>("title").lines().next().unwrap_or_default().chars().take(120).collect::<String>(),
+            "title": sidefleet_core::first_line(h.get("title")).chars().take(120).collect::<String>(),
             "waiting_on_you": h.get::<bool, _>("waiting_on_you"),
         })).collect::<Vec<_>>(),
     })))
@@ -1621,6 +1622,7 @@ pub async fn append_events(
     }
     let mut stored = Vec::with_capacity(events.len());
     let mut session: Option<String> = None;
+    let mut title: Option<String> = None;
     for e in events {
         // Images skip redaction (it would only mangle base64) and go to their own table, as do pages.
         let mut payload = e.payload.clone();
@@ -1649,7 +1651,17 @@ pub async fn append_events(
                 session = Some(sid.to_string());
             }
         }
+        // The thread's topic: kept on its root, and only what is kept goes to the page.
+        if e.kind == sidefleet_core::TITLE_EVENT {
+            let topic = payload["title"].as_str().and_then(sidefleet_core::clean_title);
+            let (Some(topic), None) = (topic, run.parent_id) else { continue };
+            payload = json!({"title": topic});
+            title = Some(topic);
+        }
         stored.push(append_event_locked(&mut tx, run_id, &e.kind, &payload).await?);
+    }
+    if let Some(title) = title {
+        sqlx::query("UPDATE runs SET title = $2 WHERE id = $1").bind(run_id).bind(title).execute(&mut *tx).await?;
     }
     if let Some(sid) = session {
         sqlx::query("UPDATE runs SET session_id = $2 WHERE id = $1")

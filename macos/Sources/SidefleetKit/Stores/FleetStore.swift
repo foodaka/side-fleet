@@ -377,7 +377,7 @@ public final class FleetStore {
         do {
             try await api.setArchived(run: r.id, archived: isArchived)
             if isArchived {
-                toasts.show("Archived", detail: String(r.run.task.prefix(80)), actionTitle: "Undo") { [weak self] in
+                toasts.show("Archived", detail: String(r.run.topic.prefix(80)), actionTitle: "Undo") { [weak self] in
                     Task { await self?.setArchived(moved, archived: false) }
                 }
             }
@@ -412,7 +412,7 @@ public final class FleetStore {
         do {
             try await api.snooze(run: r.id, until: until)
             if let until {
-                toasts.show("Snoozed until \(Format.wakeLabel(until, now: Date()))", detail: String(r.run.task.prefix(80)), actionTitle: "Undo") { [weak self] in
+                toasts.show("Snoozed until \(Format.wakeLabel(until, now: Date()))", detail: String(r.run.topic.prefix(80)), actionTitle: "Undo") { [weak self] in
                     Task { await self?.setSnoozed(r, until: nil) }
                 }
             }
@@ -625,7 +625,7 @@ public struct SidebarSections: Sendable {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return [] }
         return (runs + (archived ?? [])).filter { r in
-            [r.run.task, Format.repoLabel(r.run.repo), r.run.workerID ?? "", workerName(r.latestWorkerID)].contains { $0.lowercased().contains(q) }
+            [r.run.title ?? "", r.run.task, Format.repoLabel(r.run.repo), r.run.workerID ?? "", workerName(r.latestWorkerID)].contains { $0.lowercased().contains(q) }
         }
     }
 }

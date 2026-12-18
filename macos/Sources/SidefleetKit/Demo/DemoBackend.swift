@@ -397,7 +397,7 @@ private actor DemoWorld {
             let new = kindRun("pr", open ? "Update the pull request" : "Open a pull request", rootID: rootID, from: run.json, now: now)
             let number = runs[rootID]?.json["pr"]?["number"]?.int.flatMap { open ? $0 : nil } ?? 142 + threads.count
             let url = "https://github.com/acme/storefront/pull/\(number)"
-            let title = body?["title"]?.string ?? run.json["task"]?.string ?? "Changes from Sidefleet"
+            let title = body?["title"]?.string ?? run.json["title"]?.string ?? run.json["task"]?.string ?? "Changes from Sidefleet"
             let draft = body?["draft"]?.bool ?? false
             play(new.id, script: [
                 DemoStep(0.8, "status", ["status": "running", "worker_id": run.json["worker_id"] ?? "mac-mini"]),
@@ -460,6 +460,7 @@ private actor DemoWorld {
         var json = from
         json["id"] = .string("demo-\(nextID)")
         json["task"] = .string(task)
+        json["title"] = .null
         json["status"] = "queued"
         json["created_at"] = .string(Timestamp.format(now))
         json["started_at"] = .null
@@ -677,7 +678,7 @@ private actor DemoWorld {
         let held: [JSONValue] = threads.compactMap { t in
             guard let rootID = t.first, let root = runs[rootID], t.contains(where: { runs[$0]?.waitingOnApproval == true }) else { return nil }
             let at = t.compactMap { runs[$0]?.events.last { $0.kind == "approval_requested" }?.at }.max() ?? Date()
-            return ["id": .string(rootID), "run_id": .string(t.last ?? rootID), "title": root.json["task"] ?? "", "repo": root.json["repo"] ?? "",
+            return ["id": .string(rootID), "run_id": .string(t.last ?? rootID), "title": .string(root.json["title"]?.string ?? root.json["task"]?.string ?? ""), "repo": root.json["repo"] ?? "",
                     "agent": root.json["agent"] ?? "claude", "reason": "approval_needed", "label": "Needs your approval", "since": .string(Timestamp.format(at))]
         }
         let ids = Set(held.compactMap { $0["id"]?.string })
@@ -732,7 +733,7 @@ private actor DemoWorld {
         guard runs[id]?.json["kind"]?.string == "agent", status != "stopped", let root = thread.first, let rootRun = runs[root] else { return }
         inbox.removeAll { $0["id"]?.string == root }
         inbox.insert([
-            "id": .string(root), "run_id": .string(id), "title": rootRun.json["task"] ?? "", "repo": rootRun.json["repo"] ?? "",
+            "id": .string(root), "run_id": .string(id), "title": .string(rootRun.json["title"]?.string ?? rootRun.json["task"]?.string ?? ""), "repo": rootRun.json["repo"] ?? "",
             "agent": runs[id]?.json["agent"] ?? "claude", "reason": status == "succeeded" ? "finished" : "failed",
             "label": status == "succeeded" ? "Finished, waiting for a reply" : "Failed", "since": .string(Timestamp.format(now)),
         ], at: 0)

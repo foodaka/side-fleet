@@ -8,6 +8,7 @@
 	import { canSignIn, signInDialog } from '../signin.svelte';
 	import { busyText } from '../busy';
 	import { agentModel, agentName, ago, dayGroup, duration, modelName, repoKey, repoLabel, scheduled, startTime, plural } from '../format';
+	import { topic } from '../topic';
 	import type { InboxItem, RunSummary } from '../types';
 	import StatusDot from './StatusDot.svelte';
 	import PrIcon from './PrIcon.svelte';
@@ -133,7 +134,7 @@
 	const q = $derived(query.trim().toLowerCase());
 	// Archived tasks are searched too once their list has been opened.
 	const matches = $derived(
-		q ? [...fleet.runs, ...(fleet.archived ?? [])].filter((r) => [r.task, repoLabel(r.repo), r.worker_id ?? '', fleet.workerName(r.latest_worker_id)].some((s) => s.toLowerCase().includes(q))) : []
+		q ? [...fleet.runs, ...(fleet.archived ?? [])].filter((r) => [r.title ?? '', r.task, repoLabel(r.repo), r.worker_id ?? '', fleet.workerName(r.latest_worker_id)].some((s) => s.toLowerCase().includes(q))) : []
 	);
 
 	// Threads waiting on you first, then running, then queued, then those scheduled for later (soonest first).
@@ -225,7 +226,7 @@
 		<span class="flex min-w-0 flex-1 flex-col">
 			<span class="flex min-w-0 items-center gap-1.5">
 				{#if filtering && fleet.othersRun(r)}<Avatar login={fleet.login(r.created_by)} size={14} class="ring-0" />{/if}
-				<span class="min-w-0 flex-1 truncate {unread ? 'font-medium text-foreground' : ''}">{r.task}</span>
+				<span class="min-w-0 flex-1 truncate {unread ? 'font-medium text-foreground' : ''}">{topic(r)}</span>
 				{#if !inReview && rev?.verdict}
 					{@const tone = verdictTone(rev.verdict)}
 					<span
@@ -297,7 +298,7 @@
 	<DropdownMenu.Root>
 		<DropdownMenu.Trigger
 			class="absolute top-[5px] right-1.5 grid size-[22px] place-items-center rounded text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100 hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 data-[state=open]:bg-sidebar-accent data-[state=open]:opacity-100 pointer-coarse:opacity-100"
-			aria-label="Actions for {r.task.slice(0, 60)}"
+			aria-label="Actions for {topic(r).slice(0, 60)}"
 		>
 			<Ellipsis class="size-3.5" />
 		</DropdownMenu.Trigger>
@@ -614,7 +615,7 @@
 	<Dialog.Content class="sm:max-w-[24rem]">
 		<Dialog.Header>
 			<Dialog.Title>Snooze until…</Dialog.Title>
-			<Dialog.Description class="truncate">{picking?.task}</Dialog.Description>
+			<Dialog.Description class="truncate">{picking && topic(picking)}</Dialog.Description>
 		</Dialog.Header>
 		<form class="flex flex-col gap-3" onsubmit={snoozePicked}>
 			<input

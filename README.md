@@ -18,6 +18,15 @@ outbound calls to your control plane. One Rust binary, macOS and Linux.
 
 ![A task running on a VPS, streamed live to the page](docs/screenshots/run-live.png)
 
+**Try it in two minutes** (hosted, free for 2 machines):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/foodaka/side-fleet/main/install.sh | sh
+sidefleet connect --control https://app.sidefleet.xyz   # prints a code; approve it on the page
+```
+
+Then type a task at https://app.sidefleet.xyz. Prefer your own server? `sidefleet up`: see [Quick start](#quick-start).
+
 ```
  browser ──HTTP/SSE──▶ sidefleet serve   (control plane: web page + API + Postgres)
                               ▲

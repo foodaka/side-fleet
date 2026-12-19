@@ -519,6 +519,22 @@ new tasks and running ones.
 A suspended agent's key is revoked (`401` from then on) unless the suspension kept it; with a kept
 key every evaluation answers `deny` with the reason "agent suspended".
 
+## Billing
+
+Hosted control planes with Stripe set up (see [HOSTED.md](../HOSTED.md#billing)). Without it,
+`GET /v1/billing` answers `enabled: false` and the rest answer 404. API tokens can't call these.
+
+| Method | Path | |
+|---|---|---|
+| `GET` | `/v1/billing` | `{enabled, plan, managed}`. `enabled`: Stripe is set up and this isn't the default org. `managed`: the org has a Stripe customer. Any member |
+| `POST` | `/v1/billing/checkout` `{plan: "pro"}` | `{url}` of a Stripe Checkout page. Owners only (403); 400 for any other plan; 404 when not enabled; 409 when the org is already on a paid plan or has a subscription |
+| `POST` | `/v1/billing/portal` | `{url}` of Stripe's customer portal. Owners only; 404 when not enabled; 409 when the org has no Stripe customer |
+| `POST` | `/v1/billing/webhook` | Stripe calls it. No auth: the `Stripe-Signature` header is checked against the raw body. `200 {ok: true}` for any signed event (handled, a repeat, or one it ignores); 400 for a missing or wrong signature or a timestamp more than 300 seconds off; 404 when not enabled |
+
+Checkout returns to `<public url>/#/machines?billing=done` (the page says thanks and looks for the
+new plan for 20 seconds) and a cancelled checkout to `#/machines`; the portal returns to
+`#/machines`. The plan in `/v1/me` changes when the webhook arrives, usually within seconds.
+
 ## Agents whose sign-in expired
 
 Coding agents' sign-ins expire now and then. When an agent fails before doing anything with an

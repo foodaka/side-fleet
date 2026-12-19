@@ -9,6 +9,7 @@
 	import FleetMap from '#lib/sf/ui/FleetMap.svelte';
 	import PendingMachines from '#lib/sf/ui/PendingMachines.svelte';
 	import WorkerTokens from '#lib/sf/ui/WorkerTokens.svelte';
+	import PlanLine from '#lib/sf/ui/PlanLine.svelte';
 	import SignedOutNotice from '#lib/sf/ui/SignedOutNotice.svelte';
 	import { signedOutOf } from '#lib/sf/signin.svelte';
 
@@ -23,7 +24,6 @@
 	const busy = $derived(fleet.runs.filter((r) => r.thread_status === 'running').length);
 	const slotsTotal = $derived(fleet.online.reduce((a, w) => a + (w.capabilities.slots?.parallel ?? 0), 0));
 	const outdated = $derived(fleet.workers.filter((w) => w.online && w.outdated && !w.update_requested).length);
-	const limits = $derived(fleet.org?.limits);
 	/** Agents signed out on a machine: a banner each, until signed in again. */
 	const signedOut = $derived(fleet.workers.flatMap((w) => signedOutOf(w).map((s) => ({ w, s }))));
 </script>
@@ -40,11 +40,7 @@
 			{#if fleet.multi}
 				<p class="mt-0.5 text-xs text-muted-foreground">Each machine runs only its owner's tasks, in every org its owner belongs to. Teammates' machines show here so you can see what the team is running.</p>
 			{/if}
-			{#if limits && fleet.org}
-				<p class="mt-0.5 text-xs text-muted-foreground">
-					{fleet.org.name} is on the {fleet.org.plan} plan: {fleet.workers.filter((w) => !w.guest).length} of {plural(limits.machines, 'machine')}, up to {plural(limits.parallel_runs, 'task')} queued or running at once.
-				</p>
-			{/if}
+			<PlanLine />
 		</div>
 		<div class="flex gap-2">
 			<Button variant="outline" class="h-8 rounded-full text-[13px]" onclick={() => (fleet.newProjectOpen = true)}>New project</Button>

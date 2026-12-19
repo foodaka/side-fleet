@@ -64,6 +64,7 @@ impl TestEnv {
             vapid: None,
             private_webhooks: true,
             approval_timeout: None,
+            stripe: None,
         };
         tweak(&mut config);
         let state = AppState::new(pool.clone(), config);

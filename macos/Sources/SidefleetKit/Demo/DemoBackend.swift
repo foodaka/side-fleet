@@ -151,6 +151,9 @@ private actor DemoWorld {
         switch (method, seg.count > 1 ? seg[1] : "") {
         case ("GET", "me") where seg.count == 2:
             return try encode(DemoData.me)
+        case ("GET", "billing") where seg.count == 2:
+            // The demo org is the self-hosted default org: no plan limits, so no billing.
+            return try encode(["enabled": false, "plan": "pro", "managed": false])
         case ("GET", "me") where seg.last == "machines":
             return try encode(.array([]))
         case ("GET", "me") where seg.last == "prefs":

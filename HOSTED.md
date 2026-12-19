@@ -72,7 +72,7 @@ unchanged; their data moves to the default org when migration `0014` runs.
 | Table | Contents |
 |---|---|
 | `users` | GitHub numeric id, login, primary verified email |
-| `orgs`, `org_members` | org name, slug, plan; who belongs with which role |
+| `orgs`, `org_members`, `billing_events` | org name, slug, plan and who set it (an operator or Stripe), and for an org that pays its Stripe customer and subscription ids; who belongs with which role; the id, type and arrival time of each Stripe webhook event handled, so a repeat is skipped |
 | `sessions` | SHA-256 of the cookie, user, expiry |
 | `worker_tokens` | org, name, SHA-256 of the value, created / last used / revoked times |
 | `enrollments` | machine name and id, capability summary, code, SHA-256 of the poll secret, status; deleted a day after expiry |
@@ -89,6 +89,46 @@ access tokens (only digests, or nothing). Anything that looks like a credential 
 worker before it leaves the machine and again before it is stored; redaction is pattern-based, a
 safety net rather than a guarantee. Runs and events are kept until deleted; there is no automatic
 retention period yet.
+
+## Billing
+
+An org owner can pay for Pro with Stripe, and manage or cancel it in Stripe's customer portal.
+Stripe's webhook, not an operator, then changes the org's plan. It is off unless all three
+variables below are set, and it needs hosted mode and `SIDEFLEET_PUBLIC_URL`; the control plane
+refuses to start with only some of them. Without them nothing about billing shows anywhere.
+
+- `SIDEFLEET_STRIPE_SECRET_KEY`: the account's secret (or restricted) API key. It needs to create
+  Checkout sessions and customer portal sessions, nothing else.
+- `SIDEFLEET_STRIPE_PRICE_PRO`: the id of the monthly Pro price (`price_…`).
+- `SIDEFLEET_STRIPE_WEBHOOK_SECRET`: the signing secret (`whsec_…`) of a webhook endpoint at
+  `https://app.sidefleet.xyz/v1/billing/webhook`, subscribed to `checkout.session.completed`,
+  `customer.subscription.updated` and `customer.subscription.deleted`.
+
+On the Machines page an owner of a free org sees **Upgrade to Pro**, which opens Stripe Checkout,
+and an owner of an org that has paid sees **Manage billing**, which opens the portal. Members see
+the plan sentence only. The developer key's default org never pays.
+
+The webhook checks the `Stripe-Signature` header (HMAC-SHA256 of the timestamp and the raw body,
+compared in constant time, refused when the timestamp is more than five minutes off), records the
+event id so a repeat changes nothing, then:
+
+| Event | Effect |
+|---|---|
+| `checkout.session.completed` | for a subscription session this control plane made (`metadata.org_id` matches `client_reference_id`): the org keeps its Stripe customer and subscription ids and goes to `pro`. A payment that settles later waits for the subscription to turn `active`. It never replaces an org's other customer or live subscription; it logs a warning instead, so look in Stripe for a duplicate |
+| `customer.subscription.updated` | for the org's current subscription: `active`, `trialing` or `past_due` is `pro`; `canceled`, `unpaid`, `incomplete_expired` or `paused` is `free` |
+| `customer.subscription.deleted` | `free`, and the subscription id is cleared; the customer stays, so the portal still shows past invoices |
+
+Each org's `plan_source` says who set its plan. Stripe only ever lowers a plan that Stripe set, so
+an org an operator moved to `pro` or `team` by hand (`plan_source = 'operator'`, the default) is
+never downgraded by a webhook. To hand a paying org back to manual control, set `plan_source` to
+`operator` along with the plan.
+
+**Downgrades.** When an org goes back to free, machines beyond the free limit stay registered.
+The usual limit checks then refuse new machines and any run past the free number of parallel runs,
+until the org removes machines or pays again.
+
+Taxes, invoices, trials, coupons and failed-payment emails are whatever the Stripe account is set
+up to do. Only monthly Pro is sold here; Team is set by an operator.
 
 ## Deploying
 
@@ -144,6 +184,9 @@ Environment:
 | `SIDEFLEET_PRIVATE_WEBHOOKS` | leave unset when hosted: updates in chat (Hermes, OpenClaw, webhooks) then only go to public addresses, so nobody can point one at the control plane's own network. `1` allows private and local ones (the default when self-hosting) |
 | `RUST_LOG` | log filter; logs never contain tokens, cookies or task text beyond ids |
 | `SIDEFLEET_LOG_FORMAT` | `json` for one JSON object per line (set in the Dockerfile, render.yaml and fly.toml); plain text otherwise |
+| `SIDEFLEET_STRIPE_SECRET_KEY` | optional; Stripe billing for Pro (see [Billing](#billing)). Set all three Stripe variables or none |
+| `SIDEFLEET_STRIPE_WEBHOOK_SECRET` | the signing secret of the `/v1/billing/webhook` endpoint in Stripe |
+| `SIDEFLEET_STRIPE_PRICE_PRO` | the id of the monthly Pro price |
 
 **Logs.** Besides the lifecycle lines (run queued, claimed, finished; machine registered; sign-in;
 …), every request runs in a span with a request id, method, path (no query string) and, after

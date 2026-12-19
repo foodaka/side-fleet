@@ -5,6 +5,7 @@
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 	import CircleArrowUp from '@lucide/svelte/icons/circle-arrow-up';
 	import ChartLine from '@lucide/svelte/icons/chart-line';
+	import Scale from '@lucide/svelte/icons/scale';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import { LayoutGrid, PanelLeftClose, Plus, Search, ServerCog, X } from '#lib/components/movingicons';
 	import Logo from './Logo.svelte';
@@ -41,6 +42,7 @@
 	const nav = [
 		{ href: '#/runs', label: 'Overview', icon: LayoutGrid, on: (p: string) => p === '/runs' },
 		{ href: '#/usage', label: 'Usage', icon: ChartLine, on: (p: string) => p.startsWith('/usage') },
+		{ href: '#/benchmarks', label: 'Benchmarks', icon: Scale, on: (p: string) => p.startsWith('/benchmarks') },
 		{ href: '#/pulls', label: 'Pull requests', icon: GitPullRequest, on: (p: string) => p.startsWith('/pulls') },
 		{ href: '#/rooms', label: 'Rooms', icon: Boxes, on: (p: string) => p.startsWith('/rooms') },
 		{ href: '#/machines', label: 'Machines', icon: ServerCog, on: (p: string) => p.startsWith('/machines') }

@@ -1,0 +1,1011 @@
+//! Model benchmarks (Replay & Compare) and redacted JSONL trajectory export.
+//!
+//! A benchmark replays a finished work run against 1–6 `(agent, model, effort)`
+//! candidates, each starting in its own worktree from the source run's `before`
+//! git snapshot and reviewed automatically by a cross-model reviewer.
+
+use std::collections::HashMap;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sidefleet_core::{redact, Agent, RunStatus, AGENTS};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::auth::Caller;
+use crate::db;
+use crate::review::{self, ReviewSetting};
+use crate::usage::ModelRate;
+use crate::AppState;
+
+const MAX_TARGETS: usize = 6;
+const DEFAULT_BENCHMARKS_LIMIT: i64 = 50;
+const MAX_BENCHMARKS_LIMIT: i64 = 200;
+const DEFAULT_EXPORT_LIMIT: i64 = 100;
+const MAX_EXPORT_LIMIT: i64 = 500;
+
+struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(e: sqlx::Error) -> Self {
+        tracing::error!(error = %e, "benchmarks database error");
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "database error".into())
+    }
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/v1/runs/{id}/replay", post(replay_run))
+        .route("/v1/benchmarks", get(list_benchmarks))
+        .route("/v1/benchmarks/{id}", get(get_benchmark).delete(delete_benchmark))
+        .route("/v1/export/trajectories", get(export_trajectories))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReplayTarget {
+    pub agent: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReplayRequest {
+    pub targets: Vec<ReplayTarget>,
+    #[serde(default)]
+    pub reviewer: Option<Value>,
+    #[serde(default)]
+    pub worker_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchmarkEntry {
+    pub run_id: Uuid,
+    pub is_baseline: bool,
+    pub position: i32,
+    pub agent: Agent,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub status: RunStatus,
+    pub created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_run_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_status: Option<RunStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_agent: Option<Agent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Value>,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    pub diff_files: i64,
+    pub diff_added: i64,
+    pub diff_removed: i64,
+    pub used_snapshot: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchmarkDetail {
+    pub id: Uuid,
+    pub source_run_id: Uuid,
+    pub repo: String,
+    pub task: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<Value>,
+    pub created_at: DateTime<Utc>,
+    pub entries: Vec<BenchmarkEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ListBenchmarksQuery {
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExportQuery {
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    benchmark_id: Option<Uuid>,
+    #[serde(default)]
+    run_id: Option<Uuid>,
+    #[serde(default)]
+    verdict: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+struct ParsedTarget {
+    agent: Agent,
+    model: String,
+    effort: Option<String>,
+}
+
+fn parse_targets(raw: &[ReplayTarget]) -> Result<Vec<ParsedTarget>, ApiError> {
+    if raw.is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "pick at least one model to compare".into()));
+    }
+    if raw.len() > MAX_TARGETS {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("compare at most {MAX_TARGETS} models at a time"),
+        ));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for t in raw {
+        let agent = Agent::parse(t.agent.trim()).ok_or_else(|| {
+            let all: Vec<&str> = AGENTS.iter().map(Agent::as_str).collect();
+            ApiError(StatusCode::BAD_REQUEST, format!("agent must be one of {}", all.join(", ")))
+        })?;
+        let model = t.model.trim();
+        agent.check_model(model).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+        let effort = match t.effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(e) => {
+                agent.check_effort(e).map_err(|err| ApiError(StatusCode::BAD_REQUEST, err))?;
+                Some(e.to_string())
+            }
+            None => None,
+        };
+        out.push(ParsedTarget { agent, model: model.to_string(), effort });
+    }
+    Ok(out)
+}
+
+async fn replay_run(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<ReplayRequest>,
+) -> Result<(StatusCode, Json<BenchmarkDetail>), ApiError> {
+    let targets = parse_targets(&req.targets)?;
+    let reviewer = match &req.reviewer {
+        None => ReviewSetting::Auto,
+        Some(v) => review::parse_setting(v).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?,
+    };
+    let stored_reviewer = reviewer.to_stored();
+
+    let org = caller.org_id();
+    let Some(source) = db::get_run(&state.pool, org, id).await? else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "run not found".into()));
+    };
+    if source.kind != "agent" || source.review_of.is_some() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "only coding tasks can be replayed for comparison".into(),
+        ));
+    }
+    if !source.status.is_terminal() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "this task is still running; compare models once it finishes".into(),
+        ));
+    }
+    if source.permission_mode.as_deref() == Some("bypassPermissions") && !caller.is_full() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "this API token's scope does not allow full-access runs".into(),
+        ));
+    }
+
+    let explicit_worker = req.worker_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(w) = explicit_worker {
+        if db::worker_owner(&state.pool, org, w).await? != caller.user_id() {
+            return Err(ApiError(StatusCode::FORBIDDEN, "that machine belongs to another user".into()));
+        }
+        for t in &targets {
+            if !db::worker_has_agent(&state.pool, org, w, t.agent).await? {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("{w} doesn't have {}; pick an agent installed there, or leave the machine unpinned", t.agent.as_str()),
+                ));
+            }
+        }
+    }
+
+    let before_commit = db::snapshot_commit(&state.pool, source.id, "before").await?;
+    let files_on = match source.worker_id.as_deref().filter(|_| before_commit.is_some()) {
+        Some(w) if db::worker_owner(&state.pool, org, w).await? == caller.user_id() => Some(w.to_string()),
+        _ => None,
+    };
+
+    // Resolve each target's machine pin + snapshot commit before opening the transaction.
+    let mut plan: Vec<(&ParsedTarget, Option<String>, Option<String>)> = Vec::with_capacity(targets.len());
+    for t in &targets {
+        let pinned = if let Some(w) = explicit_worker {
+            Some(w.to_string())
+        } else if let Some(ref fw) = files_on {
+            if db::worker_has_agent(&state.pool, org, fw, t.agent).await? {
+                Some(fw.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let commit = before_commit
+            .as_ref()
+            .filter(|_| pinned.is_some() && pinned.as_deref() == files_on.as_deref())
+            .cloned();
+        plan.push((t, pinned, commit));
+    }
+
+    let benchmark_id = Uuid::new_v4();
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO benchmarks (id, org_id, source_run_id, repo, task, title, reviewer, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(benchmark_id)
+    .bind(org)
+    .bind(source.id)
+    .bind(&source.repo)
+    .bind(&source.task)
+    .bind(&source.title)
+    .bind(&stored_reviewer)
+    .bind(caller.user_id())
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO benchmark_runs (benchmark_id, run_id, is_baseline, position)
+         VALUES ($1, $2, true, 0)",
+    )
+    .bind(benchmark_id)
+    .bind(source.id)
+    .execute(&mut *tx)
+    .await?;
+
+    let mut queued_events = Vec::with_capacity(plan.len());
+    for (idx, (t, pinned, commit)) in plan.into_iter().enumerate() {
+        let run_id = Uuid::new_v4();
+        let mode = source.permission_mode.as_deref().map(|m| {
+            if m == sidefleet_core::ASK_MODE && t.agent != Agent::Claude {
+                "plan"
+            } else {
+                m
+            }
+        });
+        sqlx::query(
+            "INSERT INTO runs (id, task, title, model, repo, status, permission_mode, isolation, pinned_worker_id, agent, forked_from, fork_commit, org_id, effort, created_by, review)
+             VALUES ($1, $2, $3, $4, $5, 'queued', $6, 'worktree', $7, $8, $9, $10, $11, $12, $13, $14)",
+        )
+        .bind(run_id)
+        .bind(&source.task)
+        .bind(&source.title)
+        .bind(&t.model)
+        .bind(&source.repo)
+        .bind(mode)
+        .bind(&pinned)
+        .bind(t.agent.as_str())
+        .bind(source.id)
+        .bind(&commit)
+        .bind(org)
+        .bind(&t.effort)
+        .bind(caller.user_id())
+        .bind(&stored_reviewer)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO benchmark_runs (benchmark_id, run_id, is_baseline, position)
+             VALUES ($1, $2, false, $3)",
+        )
+        .bind(benchmark_id)
+        .bind(run_id)
+        .bind((idx + 1) as i32)
+        .execute(&mut *tx)
+        .await?;
+
+        let ev = db::append_event_locked(
+            &mut tx,
+            run_id,
+            "status",
+            &json!({
+                "status": "queued",
+                "task": source.task,
+                "benchmark_id": benchmark_id,
+                "forked_from": source.id,
+            }),
+        )
+        .await?;
+        queued_events.push(ev);
+    }
+
+    tx.commit().await?;
+
+    for ev in queued_events {
+        state.events.publish(ev);
+    }
+
+    let detail = load_benchmark(&state, org, benchmark_id)
+        .await?
+        .ok_or_else(|| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "benchmark not found after create".into()))?;
+    Ok((StatusCode::CREATED, Json(detail)))
+}
+
+async fn list_benchmarks(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Query(q): Query<ListBenchmarksQuery>,
+) -> Result<Json<Vec<BenchmarkDetail>>, ApiError> {
+    let org = caller.org_id();
+    let limit = q.limit.unwrap_or(DEFAULT_BENCHMARKS_LIMIT).clamp(1, MAX_BENCHMARKS_LIMIT);
+    let repo = q.repo.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    let ids: Vec<Uuid> = match repo {
+        Some(r) => {
+            sqlx::query_scalar(
+                "SELECT id FROM benchmarks WHERE org_id = $1 AND repo = $2 ORDER BY created_at DESC LIMIT $3",
+            )
+            .bind(org)
+            .bind(r)
+            .bind(limit)
+            .fetch_all(&state.pool)
+            .await?
+        }
+        None => {
+            sqlx::query_scalar(
+                "SELECT id FROM benchmarks WHERE org_id = $1 ORDER BY created_at DESC LIMIT $2",
+            )
+            .bind(org)
+            .bind(limit)
+            .fetch_all(&state.pool)
+            .await?
+        }
+    };
+
+    let overrides = load_price_overrides(&state.pool, org).await?;
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(b) = load_benchmark_with_overrides(&state, org, id, &overrides).await? {
+            out.push(b);
+        }
+    }
+    Ok(Json(out))
+}
+
+async fn get_benchmark(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<BenchmarkDetail>, ApiError> {
+    let Some(detail) = load_benchmark(&state, caller.org_id(), id).await? else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "benchmark not found".into()));
+    };
+    Ok(Json(detail))
+}
+
+async fn delete_benchmark(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let res = sqlx::query("DELETE FROM benchmarks WHERE id = $1 AND org_id = $2")
+        .bind(id)
+        .bind(caller.org_id())
+        .execute(&state.pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "benchmark not found".into()));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn load_price_overrides(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap<String, ModelRate>> {
+    let rows = sqlx::query(
+        "SELECT model, input_per_m, output_per_m, cache_read_m, cache_write_m
+         FROM usage_price_overrides WHERE org_id = $1",
+    )
+    .bind(org)
+    .fetch_all(pool)
+    .await?;
+    let mut map = HashMap::with_capacity(rows.len());
+    for r in rows {
+        let model: String = r.get("model");
+        let input_per_m: f64 = r.get("input_per_m");
+        let output_per_m: f64 = r.get("output_per_m");
+        let cache_read_m: Option<f64> = r.get("cache_read_m");
+        let cache_write_m: Option<f64> = r.get("cache_write_m");
+        map.insert(
+            model,
+            ModelRate {
+                input_per_m,
+                output_per_m,
+                cache_read_m: cache_read_m.unwrap_or(input_per_m * 0.1),
+                cache_write_m: cache_write_m.unwrap_or(input_per_m * 1.25),
+            },
+        );
+    }
+    Ok(map)
+}
+
+async fn load_benchmark(state: &AppState, org: Uuid, id: Uuid) -> sqlx::Result<Option<BenchmarkDetail>> {
+    let overrides = load_price_overrides(&state.pool, org).await?;
+    load_benchmark_with_overrides(state, org, id, &overrides).await
+}
+
+async fn load_benchmark_with_overrides(
+    state: &AppState,
+    org: Uuid,
+    id: Uuid,
+    overrides: &HashMap<String, ModelRate>,
+) -> sqlx::Result<Option<BenchmarkDetail>> {
+    let Some(b) = sqlx::query(
+        "SELECT id, source_run_id, repo, task, title, reviewer, created_at
+         FROM benchmarks WHERE id = $1 AND org_id = $2",
+    )
+    .bind(id)
+    .bind(org)
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(None);
+    };
+
+    let run_rows = sqlx::query(
+        "SELECT br.run_id, br.is_baseline, br.position,
+                r.agent, r.model, r.effort, r.status, r.created_at, r.started_at, r.finished_at, r.fork_commit
+         FROM benchmark_runs br
+         JOIN runs r ON r.id = br.run_id
+         WHERE br.benchmark_id = $1 AND r.org_id = $2
+         ORDER BY br.position ASC, r.created_at ASC",
+    )
+    .bind(id)
+    .bind(org)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut entries = Vec::with_capacity(run_rows.len());
+    for rr in run_rows {
+        let run_id: Uuid = rr.get("run_id");
+        let is_baseline: bool = rr.get("is_baseline");
+        let position: i32 = rr.get("position");
+        let agent_s: String = rr.get("agent");
+        let agent = Agent::parse(&agent_s).unwrap_or(Agent::Claude);
+        let model: String = rr.get("model");
+        let effort: Option<String> = rr.get("effort");
+        let status_s: String = rr.get("status");
+        let status = RunStatus::parse(&status_s).unwrap_or(RunStatus::Queued);
+        let created_at: DateTime<Utc> = rr.get("created_at");
+        let started_at: Option<DateTime<Utc>> = rr.get("started_at");
+        let finished_at: Option<DateTime<Utc>> = rr.get("finished_at");
+        let fork_commit: Option<String> = rr.get("fork_commit");
+        let duration_ms = match (started_at, finished_at) {
+            (Some(s), Some(f)) => Some((f - s).num_milliseconds().max(0)),
+            _ => None,
+        };
+
+        // Latest cross-model review for this work run.
+        let review_row = sqlx::query(
+            "SELECT id, status, agent, model, verdict
+             FROM runs
+             WHERE org_id = $1 AND review_of = $2
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(org)
+        .bind(run_id)
+        .fetch_optional(&state.pool)
+        .await?;
+
+        let (review_run_id, review_status, review_agent, review_model, verdict) = match review_row {
+            Some(rv) => {
+                let rv_status: String = rv.get("status");
+                let rv_agent: String = rv.get("agent");
+                (
+                    Some(rv.get("id")),
+                    RunStatus::parse(&rv_status),
+                    Agent::parse(&rv_agent),
+                    Some(rv.get::<String, _>("model")),
+                    rv.get::<Option<Value>, _>("verdict"),
+                )
+            }
+            None => (None, None, None, None, None),
+        };
+
+        let (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd) =
+            load_run_usage_totals(state, org, run_id, overrides).await?;
+
+        let (diff_files, diff_added, diff_removed) = load_diff_stats(&state.pool, run_id).await?;
+
+        entries.push(BenchmarkEntry {
+            run_id,
+            is_baseline,
+            position,
+            agent,
+            model,
+            effort,
+            status,
+            created_at,
+            started_at,
+            finished_at,
+            duration_ms,
+            review_run_id,
+            review_status,
+            review_agent,
+            review_model,
+            verdict,
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+            reasoning_tokens,
+            cost_usd,
+            diff_files,
+            diff_added,
+            diff_removed,
+            used_snapshot: is_baseline || fork_commit.is_some(),
+        });
+    }
+
+    Ok(Some(BenchmarkDetail {
+        id: b.get("id"),
+        source_run_id: b.get("source_run_id"),
+        repo: b.get("repo"),
+        task: b.get("task"),
+        title: b.get("title"),
+        reviewer: b.get("reviewer"),
+        created_at: b.get("created_at"),
+        entries,
+    }))
+}
+
+async fn load_run_usage_totals(
+    state: &AppState,
+    org: Uuid,
+    run_id: Uuid,
+    overrides: &HashMap<String, ModelRate>,
+) -> sqlx::Result<(i64, i64, i64, i64, i64, Option<f64>)> {
+    let rows = sqlx::query(
+        "SELECT model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, cost_usd
+         FROM run_usage
+         WHERE org_id = $1 AND run_id = $2",
+    )
+    .bind(org)
+    .bind(run_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut inp = 0i64;
+    let mut out = 0i64;
+    let mut cr = 0i64;
+    let mut cw = 0i64;
+    let mut reas = 0i64;
+    let mut total_cost = 0.0f64;
+    let mut has_cost = false;
+
+    for r in rows {
+        let model: String = r.get("model");
+        let i: i64 = r.get("input_tokens");
+        let o: i64 = r.get("output_tokens");
+        let c_r: i64 = r.get("cache_read_tokens");
+        let c_w: i64 = r.get("cache_write_tokens");
+        let rs: i64 = r.get("reasoning_tokens");
+        let direct: Option<f64> = r.get("cost_usd");
+        inp += i;
+        out += o;
+        cr += c_r;
+        cw += c_w;
+        reas += rs;
+
+        if let Some(c) = direct {
+            total_cost += c;
+            has_cost = true;
+        } else if let Some(rate) = state.usage_rates.lookup(&model, overrides) {
+            let est = (i as f64 * rate.input_per_m
+                + (o + rs) as f64 * rate.output_per_m
+                + c_r as f64 * rate.cache_read_m
+                + c_w as f64 * rate.cache_write_m)
+                / 1_000_000.0;
+            total_cost += est;
+            has_cost = true;
+        }
+    }
+
+    Ok((inp, out, cr, cw, reas, has_cost.then_some(total_cost)))
+}
+
+async fn load_diff_stats(pool: &PgPool, run_id: Uuid) -> sqlx::Result<(i64, i64, i64)> {
+    let row = sqlx::query(
+        "SELECT payload FROM run_events
+         WHERE run_id = $1 AND kind = 'diff'
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(r) = row else {
+        return Ok((0, 0, 0));
+    };
+    let payload: Value = r.get("payload");
+    let d = payload
+        .get("total")
+        .filter(|t| !t.is_null())
+        .or_else(|| payload.get("turn"))
+        .unwrap_or(&payload);
+    let files = d.get("file_count").and_then(Value::as_i64).unwrap_or(0);
+    let added = d.get("additions").and_then(Value::as_i64).unwrap_or(0);
+    let removed = d.get("deletions").and_then(Value::as_i64).unwrap_or(0);
+    Ok((files, added, removed))
+}
+
+async fn load_diff_patch(pool: &PgPool, run_id: Uuid) -> sqlx::Result<Option<String>> {
+    let row = sqlx::query(
+        "SELECT payload FROM run_events
+         WHERE run_id = $1 AND kind = 'diff'
+         ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(r) = row else {
+        return Ok(None);
+    };
+    let payload: Value = r.get("payload");
+    let d = payload
+        .get("total")
+        .filter(|t| !t.is_null())
+        .or_else(|| payload.get("turn"))
+        .unwrap_or(&payload);
+    if let Some(p) = d.get("patch").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        return Ok(Some(redact(p)));
+    }
+    if let Some(files) = d.get("files").and_then(Value::as_array) {
+        let mut combined = String::new();
+        for f in files {
+            if let Some(p) = f.get("patch").and_then(Value::as_str) {
+                if !combined.is_empty() {
+                    combined.push('\n');
+                }
+                combined.push_str(p);
+            }
+        }
+        if !combined.is_empty() {
+            return Ok(Some(redact(&combined)));
+        }
+    }
+    Ok(None)
+}
+
+async fn export_trajectories(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Query(q): Query<ExportQuery>,
+) -> Result<Response, ApiError> {
+    let org = caller.org_id();
+    let format = q.format.as_deref().unwrap_or("trajectories").trim();
+    if format != "trajectories" && format != "preferences" {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "format must be \"trajectories\" or \"preferences\"".into(),
+        ));
+    }
+    let limit = q.limit.unwrap_or(DEFAULT_EXPORT_LIMIT).clamp(1, MAX_EXPORT_LIMIT);
+    let overrides = load_price_overrides(&state.pool, org).await?;
+
+    if format == "preferences" {
+        let body = build_preferences_jsonl(&state, org, &q, limit, &overrides).await?;
+        return Ok((
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8"),
+                (header::CONTENT_DISPOSITION, "attachment; filename=\"sidefleet-preferences.jsonl\""),
+            ],
+            body,
+        )
+            .into_response());
+    }
+
+    let root_ids = select_export_roots(&state.pool, org, &q, limit).await?;
+    let mut lines = Vec::new();
+    for root_id in root_ids {
+        if let Some(rec) = build_trajectory_record(&state, org, root_id, q.verdict.as_deref(), &overrides).await? {
+            lines.push(serde_json::to_string(&rec).unwrap_or_default());
+        }
+    }
+    let mut body = lines.join("\n");
+    if !body.is_empty() {
+        body.push('\n');
+    }
+
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"sidefleet-trajectories.jsonl\""),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+async fn select_export_roots(pool: &PgPool, org: Uuid, q: &ExportQuery, limit: i64) -> sqlx::Result<Vec<Uuid>> {
+    if let Some(run_id) = q.run_id {
+        let Some(r) = db::get_run(pool, org, run_id).await? else {
+            return Ok(vec![]);
+        };
+        return Ok(vec![r.parent_id.unwrap_or(r.id)]);
+    }
+    if let Some(bid) = q.benchmark_id {
+        return sqlx::query_scalar(
+            "SELECT br.run_id
+             FROM benchmark_runs br
+             JOIN benchmarks b ON b.id = br.benchmark_id
+             JOIN runs r ON r.id = br.run_id
+             WHERE b.id = $1 AND b.org_id = $2
+               AND r.status IN ('succeeded', 'failed', 'stopped')
+             ORDER BY br.position ASC
+             LIMIT $3",
+        )
+        .bind(bid)
+        .bind(org)
+        .bind(limit)
+        .fetch_all(pool)
+        .await;
+    }
+    if let Some(repo) = q.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return sqlx::query_scalar(
+            "SELECT id FROM runs
+             WHERE org_id = $1 AND parent_id IS NULL AND kind = 'agent' AND review_of IS NULL
+               AND repo = $2 AND status IN ('succeeded', 'failed', 'stopped')
+             ORDER BY created_at DESC LIMIT $3",
+        )
+        .bind(org)
+        .bind(repo)
+        .bind(limit)
+        .fetch_all(pool)
+        .await;
+    }
+    sqlx::query_scalar(
+        "SELECT id FROM runs
+         WHERE org_id = $1 AND parent_id IS NULL AND kind = 'agent' AND review_of IS NULL
+           AND status IN ('succeeded', 'failed', 'stopped')
+         ORDER BY created_at DESC LIMIT $2",
+    )
+    .bind(org)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+async fn build_trajectory_record(
+    state: &AppState,
+    org: Uuid,
+    root_id: Uuid,
+    verdict_filter: Option<&str>,
+    overrides: &HashMap<String, ModelRate>,
+) -> sqlx::Result<Option<Value>> {
+    let runs = db::thread_runs(&state.pool, org, root_id).await?;
+    let Some(root) = runs.first() else {
+        return Ok(None);
+    };
+    let latest_review = runs.iter().rev().find(|r| r.review_of.is_some() && r.verdict.is_some());
+    let verdict = latest_review.and_then(|r| r.verdict.clone());
+    if let Some(vf) = verdict_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        let actual = verdict.as_ref().and_then(|v| v.get("verdict")).and_then(Value::as_str);
+        if actual != Some(vf) {
+            return Ok(None);
+        }
+    }
+
+    let mut turns = Vec::new();
+    let mut latest_diff: Option<String> = None;
+    let mut total_in = 0i64;
+    let mut total_out = 0i64;
+    let mut total_cost = 0.0f64;
+    let mut has_cost = false;
+
+    for r in &runs {
+        if r.kind != "agent" || r.review_of.is_some() {
+            continue;
+        }
+        let (i, o, _, _, _, c) = load_run_usage_totals(state, org, r.id, overrides).await?;
+        total_in += i;
+        total_out += o;
+        if let Some(cost) = c {
+            total_cost += cost;
+            has_cost = true;
+        }
+        if let Some(p) = load_diff_patch(&state.pool, r.id).await? {
+            latest_diff = Some(p);
+        }
+
+        turns.push(json!({
+            "role": "user",
+            "text": redact(r.task.trim()),
+        }));
+
+        let events = db::events_since(&state.pool, r.id, 0).await?;
+        let mut assistant_parts: Vec<String> = Vec::new();
+        let mut tool_calls: Vec<Value> = Vec::new();
+        for ev in &events {
+            match ev.kind.as_str() {
+                "assistant_text" => {
+                    if let Some(t) = ev.payload.get("text").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        assistant_parts.push(redact(t));
+                    }
+                }
+                "tool_use" => {
+                    let name = ev.payload.get("name").and_then(Value::as_str).unwrap_or("");
+                    let summary = ev.payload.get("summary").and_then(Value::as_str).unwrap_or("");
+                    tool_calls.push(json!({
+                        "name": name,
+                        "summary": redact(summary),
+                    }));
+                }
+                "result" => {
+                    if let Some(t) = ev.payload.get("result").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        let red = redact(t);
+                        if assistant_parts.last().map(String::as_str) != Some(red.as_str()) {
+                            assistant_parts.push(red);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        turns.push(json!({
+            "role": "assistant",
+            "agent": r.agent,
+            "model": r.model,
+            "text": assistant_parts.join("\n\n"),
+            "tool_calls": tool_calls,
+        }));
+    }
+
+    let duration_ms = match (root.started_at, root.finished_at) {
+        (Some(s), Some(f)) => Some((f - s).num_milliseconds().max(0)),
+        _ => None,
+    };
+
+    Ok(Some(json!({
+        "schema": "sidefleet.trajectory.v1",
+        "run_id": root.id,
+        "thread_id": root.id,
+        "repo": root.repo,
+        "agent": root.agent,
+        "model": root.model,
+        "effort": root.effort,
+        "status": root.status,
+        "task": redact(&root.task),
+        "title": root.title.as_deref().map(redact),
+        "turns": turns,
+        "diff": latest_diff,
+        "verdict": verdict,
+        "usage": {
+            "input_tokens": total_in,
+            "output_tokens": total_out,
+            "cost_usd": has_cost.then_some(total_cost),
+        },
+        "duration_ms": duration_ms,
+        "created_at": root.created_at,
+    })))
+}
+
+fn entry_score(e: &BenchmarkEntry) -> i32 {
+    if let Some(v) = e.verdict.as_ref().and_then(|v| v.get("verdict")).and_then(Value::as_str) {
+        return match v {
+            "ship" => 3,
+            "fix" => 1,
+            "start_over" => 0,
+            _ => 1,
+        };
+    }
+    match e.status {
+        RunStatus::Succeeded => 2,
+        RunStatus::Failed | RunStatus::Stopped => 0,
+        _ => -1,
+    }
+}
+
+async fn build_preferences_jsonl(
+    state: &AppState,
+    org: Uuid,
+    q: &ExportQuery,
+    limit: i64,
+    overrides: &HashMap<String, ModelRate>,
+) -> sqlx::Result<String> {
+    let benchmark_ids: Vec<Uuid> = if let Some(bid) = q.benchmark_id {
+        vec![bid]
+    } else if let Some(repo) = q.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        sqlx::query_scalar(
+            "SELECT id FROM benchmarks WHERE org_id = $1 AND repo = $2 ORDER BY created_at DESC LIMIT $3",
+        )
+        .bind(org)
+        .bind(repo)
+        .bind(limit)
+        .fetch_all(&state.pool)
+        .await?
+    } else {
+        sqlx::query_scalar("SELECT id FROM benchmarks WHERE org_id = $1 ORDER BY created_at DESC LIMIT $2")
+            .bind(org)
+            .bind(limit)
+            .fetch_all(&state.pool)
+            .await?
+    };
+
+    let mut lines = Vec::new();
+    for bid in benchmark_ids {
+        let Some(b) = load_benchmark_with_overrides(state, org, bid, overrides).await? else {
+            continue;
+        };
+        let finished: Vec<&BenchmarkEntry> = b.entries.iter().filter(|e| e.status.is_terminal()).collect();
+        for chosen in &finished {
+            let c_score = entry_score(chosen);
+            if c_score < 2 {
+                continue;
+            }
+            for rejected in &finished {
+                if chosen.run_id == rejected.run_id {
+                    continue;
+                }
+                if entry_score(rejected) >= c_score {
+                    continue;
+                }
+                let Some(c_rec) = build_trajectory_record(state, org, chosen.run_id, None, overrides).await? else {
+                    continue;
+                };
+                let Some(r_rec) = build_trajectory_record(state, org, rejected.run_id, None, overrides).await? else {
+                    continue;
+                };
+                let pair = json!({
+                    "schema": "sidefleet.preference.v1",
+                    "benchmark_id": b.id,
+                    "repo": b.repo,
+                    "task": redact(&b.task),
+                    "chosen": c_rec,
+                    "rejected": r_rec,
+                });
+                lines.push(serde_json::to_string(&pair).unwrap_or_default());
+                if lines.len() >= limit as usize {
+                    break;
+                }
+            }
+            if lines.len() >= limit as usize {
+                break;
+            }
+        }
+        if lines.len() >= limit as usize {
+            break;
+        }
+    }
+
+    let mut body = lines.join("\n");
+    if !body.is_empty() {
+        body.push('\n');
+    }
+    Ok(body)
+}

@@ -8,6 +8,8 @@ enum Route: Hashable {
     case newTask
     case overview
     case usage
+    case benchmarks
+    case benchmark(String)
     case machines
     case pullRequests
     case rooms
@@ -92,6 +94,7 @@ final class Stores {
         rooms = RoomsStore(fleet: fleet)
         pullRequests = PullRequestsStore(api: api)
         usage = UsageStore(api: api)
+        benchmarks = BenchmarksStore(api: api)
         team = TeamStore(fleet: fleet)
         chatApps = ChatAppsStore(fleet: fleet)
         control = ControlStore(fleet: fleet)
@@ -212,6 +215,7 @@ final class Stores {
     let rooms: RoomsStore
     let pullRequests: PullRequestsStore
     let usage: UsageStore
+    let benchmarks: BenchmarksStore
     let team: TeamStore
     let chatApps: ChatAppsStore
     /// The control plane's pages.

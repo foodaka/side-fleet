@@ -66,6 +66,7 @@ private actor DemoWorld {
     /// Agents, activity, approvals, policies and the audit log.
     private var control = DemoControl(now: Date())
     private var usage = DemoUsage()
+    private var benchmarks = DemoBenchmarks(now: Date())
     private var worktrees: [String: [JSONValue]] = [:]
     private var previews: [String: JSONValue] = [:]
     private var cleanups: [String: JSONValue] = [:]
@@ -147,6 +148,7 @@ private actor DemoWorld {
             return data
         }
         if let data = try usage.handle(method, seg, query: query, body: body, now: now) { return data }
+        if let data = try benchmarks.handle(method, seg, query: query, body: body, now: now) { return data }
 
         switch (method, seg.count > 1 ? seg[1] : "") {
         case ("GET", "me") where seg.count == 2:

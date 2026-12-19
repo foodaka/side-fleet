@@ -32,6 +32,7 @@
 	import { goto } from '$app/navigation';
 	import UsersRound from '@lucide/svelte/icons/users-round';
 	import Boxes from '@lucide/svelte/icons/boxes';
+	import Scale from '@lucide/svelte/icons/scale';
 	import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 	import ChartLine from '@lucide/svelte/icons/chart-line';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
@@ -134,6 +135,7 @@
 	const rail = $derived([
 		{ href: '#/runs', label: 'Overview', icon: LayoutGrid, on: (p: string) => p === '/runs' },
 		{ href: '#/usage', label: 'Usage', icon: ChartLine, on: (p: string) => p.startsWith('/usage') },
+		{ href: '#/benchmarks', label: 'Benchmarks', icon: Scale, on: (p: string) => p.startsWith('/benchmarks') },
 		{ href: '#/pulls', label: 'Pull requests', icon: GitPullRequest, on: (p: string) => p.startsWith('/pulls') },
 		{ href: '#/rooms', label: 'Rooms', icon: Boxes, on: (p: string) => p.startsWith('/rooms') },
 		{ href: '#/machines', label: 'Machines', icon: ServerCog, on: (p: string) => p.startsWith('/machines') },

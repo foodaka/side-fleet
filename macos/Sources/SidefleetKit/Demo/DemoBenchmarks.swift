@@ -1,0 +1,175 @@
+import Foundation
+
+/// Demo backend support for `/v1/runs/:id/replay`, `/v1/benchmarks`, `/v1/benchmarks/:id`,
+/// and `/v1/export/trajectories`.
+struct DemoBenchmarks: Sendable {
+    private var items: [JSONValue]
+
+    init(now: Date = Date()) {
+        let iso: (Date) -> String = { ISO8601DateFormatter().string(from: $0) }
+        let baseline: JSONValue = [
+            "run_id": "demo-bench-base",
+            "is_baseline": true,
+            "position": 0,
+            "agent": "claude",
+            "model": "claude-sonnet-4-6",
+            "status": "succeeded",
+            "created_at": .string(iso(now.addingTimeInterval(-3600))),
+            "started_at": .string(iso(now.addingTimeInterval(-3590))),
+            "finished_at": .string(iso(now.addingTimeInterval(-3470))),
+            "duration_ms": 120_000,
+            "review_run_id": "demo-bench-base-rv",
+            "review_status": "succeeded",
+            "review_agent": "codex",
+            "review_model": "gpt-5.3-codex",
+            "verdict": [
+                "verdict": "ship",
+                "summary": "Retry backoff and unit tests pass cleanly.",
+                "reasons": [],
+                "checks": [["name": "cargo test", "status": "pass"]],
+            ],
+            "input_tokens": 42_000,
+            "output_tokens": 3_200,
+            "cache_read_tokens": 18_000,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 0,
+            "cost_usd": 0.42,
+            "diff_files": 2,
+            "diff_added": 38,
+            "diff_removed": 9,
+            "used_snapshot": true,
+        ]
+        let candidate: JSONValue = [
+            "run_id": "demo-bench-qwen",
+            "is_baseline": false,
+            "position": 1,
+            "agent": "opencode",
+            "model": "openrouter/deepseek/deepseek-v3",
+            "status": "succeeded",
+            "created_at": .string(iso(now.addingTimeInterval(-3400))),
+            "started_at": .string(iso(now.addingTimeInterval(-3390))),
+            "finished_at": .string(iso(now.addingTimeInterval(-3300))),
+            "duration_ms": 90_000,
+            "review_run_id": "demo-bench-qwen-rv",
+            "review_status": "succeeded",
+            "review_agent": "claude",
+            "review_model": "sonnet",
+            "verdict": [
+                "verdict": "ship",
+                "summary": "Equivalent backoff implementation, all tests pass.",
+                "reasons": [],
+                "checks": [["name": "cargo test", "status": "pass"]],
+            ],
+            "input_tokens": 40_000,
+            "output_tokens": 2_800,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "reasoning_tokens": 0,
+            "cost_usd": 0.04,
+            "diff_files": 2,
+            "diff_added": 34,
+            "diff_removed": 9,
+            "used_snapshot": true,
+        ]
+        items = [
+            [
+                "id": "demo-benchmark-1",
+                "source_run_id": "demo-bench-base",
+                "repo": "github.com/acme/payments",
+                "task": "Add exponential backoff with jitter to webhook retries",
+                "title": "Webhook retry backoff",
+                "reviewer": ["agent": .null],
+                "created_at": .string(iso(now.addingTimeInterval(-3400))),
+                "entries": [baseline, candidate],
+            ]
+        ]
+    }
+
+    mutating func handle(_ method: String, _ seg: [String], query: String, body: JSONValue?, now: Date) throws -> Data? {
+        let encode: (JSONValue) throws -> Data = { try JSONEncoder().encode($0) }
+        let iso: (Date) -> String = { ISO8601DateFormatter().string(from: $0) }
+
+        if method == "GET", seg == ["v1", "benchmarks"] {
+            return try encode(.array(items))
+        }
+        if method == "GET", seg.count == 3, seg[0] == "v1", seg[1] == "benchmarks" {
+            guard let found = items.first(where: { $0["id"]?.string == seg[2] }) else {
+                throw APIError.status(404, "benchmark not found")
+            }
+            return try encode(found)
+        }
+        if method == "DELETE", seg.count == 3, seg[0] == "v1", seg[1] == "benchmarks" {
+            guard let idx = items.firstIndex(where: { $0["id"]?.string == seg[2] }) else {
+                throw APIError.status(404, "benchmark not found")
+            }
+            items.remove(at: idx)
+            return Data()
+        }
+        if method == "POST", seg.count == 4, seg[0] == "v1", seg[1] == "runs", seg[3] == "replay" {
+            let sourceID = seg[2]
+            let targets = body?["targets"]?.array ?? []
+            guard !targets.isEmpty else {
+                throw APIError.status(400, "pick at least one model to compare")
+            }
+            var entries: [JSONValue] = [
+                [
+                    "run_id": .string(sourceID),
+                    "is_baseline": true,
+                    "position": 0,
+                    "agent": "claude",
+                    "model": "sonnet",
+                    "status": "succeeded",
+                    "created_at": .string(iso(now.addingTimeInterval(-600))),
+                    "duration_ms": 90_000,
+                    "input_tokens": 12_000,
+                    "output_tokens": 1_200,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "reasoning_tokens": 0,
+                    "cost_usd": 0.12,
+                    "diff_files": 1,
+                    "diff_added": 15,
+                    "diff_removed": 4,
+                    "used_snapshot": true,
+                ]
+            ]
+            for (idx, t) in targets.enumerated() {
+                entries.append([
+                    "run_id": .string(UUID().uuidString.lowercased()),
+                    "is_baseline": false,
+                    "position": .number(Double(idx + 1)),
+                    "agent": .string(t["agent"]?.string ?? "opencode"),
+                    "model": .string(t["model"]?.string ?? ""),
+                    "status": "queued",
+                    "created_at": .string(iso(now)),
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "reasoning_tokens": 0,
+                    "diff_files": 0,
+                    "diff_added": 0,
+                    "diff_removed": 0,
+                    "used_snapshot": true,
+                ])
+            }
+            let created: JSONValue = [
+                "id": .string(UUID().uuidString.lowercased()),
+                "source_run_id": .string(sourceID),
+                "repo": "github.com/acme/payments",
+                "task": "Replayed task",
+                "title": "Model comparison",
+                "reviewer": body?["reviewer"] ?? .string("auto"),
+                "created_at": .string(iso(now)),
+                "entries": .array(entries),
+            ]
+            items.insert(created, at: 0)
+            return try encode(created)
+        }
+        if method == "GET", seg == ["v1", "export", "trajectories"] {
+            let line = "{\"schema\":\"sidefleet.trajectory.v1\",\"run_id\":\"demo-bench-base\",\"repo\":\"github.com/acme/payments\"}\n"
+            return Data(line.utf8)
+        }
+        return nil
+    }
+}

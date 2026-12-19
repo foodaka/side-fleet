@@ -122,6 +122,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::control::router())
         .merge(crate::signins::router())
         .merge(crate::usage::router())
+        .merge(crate::benchmarks::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_dev));
 
     let worker = Router::new()

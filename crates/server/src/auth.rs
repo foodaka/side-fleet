@@ -144,11 +144,12 @@ pub fn scope_allows(scope: Scope, method: &Method, path: &str) -> bool {
     let seg: Vec<&str> = path.trim_matches('/').split('/').collect();
     let need = match (method, seg.as_slice()) {
         (&Method::GET, ["v1", "runs"] | ["v1", "runs", _] | ["v1", "runs", _, "thread" | "events" | "approvals" | "summary"]) => Scope::Read,
-        (&Method::GET, ["v1", "images" | "files" | "pages", _] | ["v1", "workers"] | ["v1", "repos"] | ["v1", "project-icons" | "project-settings"] | ["v1", "pull-requests"] | ["v1", "usage"]) => Scope::Read,
+        (&Method::GET, ["v1", "images" | "files" | "pages", _] | ["v1", "workers"] | ["v1", "repos"] | ["v1", "project-icons" | "project-settings"] | ["v1", "pull-requests"] | ["v1", "usage"] | ["v1", "benchmarks"] | ["v1", "benchmarks", _] | ["v1", "export", "trajectories"]) => Scope::Read,
         (&Method::POST, ["v1", "pull-requests", "refresh"]) => Scope::Read,
         (&Method::PUT, ["v1", "project-icons" | "project-settings"]) => Scope::Tasks,
         (&Method::PUT, ["v1", "runs", _, "review"]) => Scope::Tasks,
-        (&Method::POST, ["v1", "runs"] | ["v1", "runs", _, "messages" | "stop" | "start-now" | "restore" | "fork" | "pr" | "archive" | "snooze" | "pin" | "review" | "fix"]) => Scope::Tasks,
+        (&Method::DELETE, ["v1", "benchmarks", _]) => Scope::Tasks,
+        (&Method::POST, ["v1", "runs"] | ["v1", "runs", _, "messages" | "stop" | "start-now" | "restore" | "fork" | "replay" | "pr" | "archive" | "snooze" | "pin" | "review" | "fix"]) => Scope::Tasks,
         (&Method::POST, ["v1", "runs", _, "pr", "check"]) => Scope::Tasks,
         (&Method::POST, ["v1", "runs", _, "pr", "merge"]) => Scope::Full,
         (&Method::POST, ["v1", "runs", _, "approvals", _, "approve" | "deny"]) => Scope::Full,

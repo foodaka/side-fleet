@@ -213,6 +213,14 @@ public final class FleetStore {
 
     public var onlineRepos: Set<String> { Set(online.flatMap { $0.capabilities.repos.map(\.key) }) }
 
+    /// Repos you started tasks in, newest first: the repo menu's Recent section.
+    public var taskRepos: [String] {
+        RepoSearch.recent(runs.filter { !othersRun($0.run.createdBy) && $0.run.kind == .agent }.map { (repo: $0.run.repo, at: $0.run.createdAt) }, limit: 10)
+    }
+
+    /// Every repo on your machines, online or not.
+    public var myRepos: [String] { Array(Set(mine.flatMap { $0.capabilities.repos.map(\.key) })) }
+
     /// What the composer's repo menu offers: the chosen repos, or all of them when there are only a few.
     public var composerRepos: [String] {
         let picked: [String]
@@ -473,6 +481,20 @@ public final class FleetStore {
             titled(id, title)
         } catch {
             toasts.error("Could not write a new title", error)
+        }
+    }
+
+    /// Pin a repo to the top of the repo menu, or unpin it: shown at once, undone if saving fails.
+    public func togglePinned(_ repo: String) async {
+        let before = added ?? []
+        var next = before
+        if next.remove(repo) == nil { next.insert(repo) }
+        added = next
+        do {
+            try await saveAdded(Array(next))
+        } catch {
+            added = before
+            toasts.error(before.contains(repo) ? "Could not unpin" : "Could not pin", error)
         }
     }
 

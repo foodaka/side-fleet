@@ -86,7 +86,7 @@ struct MachinesScreen: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button("New project") { stores.newProjectOpen = true }.buttonStyle(SecondaryButtonStyle())
-            Button("Choose repos") { stores.repoPickerOpen = true }.buttonStyle(SecondaryButtonStyle())
+            Button("Pin repos") { stores.repoPickerOpen = true }.buttonStyle(SecondaryButtonStyle())
             Button {
                 stores.addMachineOpen = true
             } label: {
@@ -297,7 +297,7 @@ private struct MachineCard: View {
             }
             Button { stores.repoPickerOpen = true } label: {
                 let chosen = fleet.added.map { keys.intersection($0).count } ?? 0
-                Text("\(Format.plural(keys.count, "repo"))\((fleet.added?.isEmpty ?? true) ? "" : ", \(chosen) chosen")")
+                Text("\(Format.plural(keys.count, "repo"))\((fleet.added?.isEmpty ?? true) ? "" : ", \(chosen) pinned")")
                     .font(SF.font(12))
                     .monospacedDigit()
                     .padding(.horizontal, 8)
@@ -839,8 +839,8 @@ struct RepoPickerSheet: View {
         // Headings only while nothing is typed and something was chosen before.
         let sections = terms.isEmpty && order.contains(where: wasAdded)
         return VStack(alignment: .leading, spacing: 12) {
-            Text("Choose your repos").font(SF.font(15, .semibold))
-            Text("Only these appear in the repo menu when you start a task. Machines still report every checkout.").font(SF.font(13)).foregroundStyle(SF.muted)
+            Text("Pin your repos").font(SF.font(15, .semibold))
+            Text("Pinned repos sit at the top of the repo menu when you start a task. Search the menu to find the rest.").font(SF.font(13)).foregroundStyle(SF.muted)
             TextField("Search \(Format.plural(stores.fleet.allRepos.count, "repo"))", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .focused($searching)
@@ -876,7 +876,7 @@ struct RepoPickerSheet: View {
                     LazyVStack(alignment: .leading, spacing: 1) {
                         ForEach(Array(shown.enumerated()), id: \.element) { i, repo in
                             if sections, i == 0 {
-                                Text("Chosen").font(SF.font(12, .medium)).foregroundStyle(SF.muted).padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
+                                Text("Pinned").font(SF.font(12, .medium)).foregroundStyle(SF.muted).padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 4)
                             }
                             if sections, !wasAdded(repo), i == 0 || wasAdded(shown[i - 1]) {
                                 Text("Everything else").font(SF.font(12, .medium)).foregroundStyle(SF.muted).padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 4)

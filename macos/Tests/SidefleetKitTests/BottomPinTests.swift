@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import XCTest
 @testable import SidefleetKit
 

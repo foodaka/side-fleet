@@ -395,6 +395,20 @@ class Fleet {
 		if (next.length !== added.length || next.some((n, i) => n !== added[i])) await this.saveAdded(next);
 	}
 
+	/** Pin a repo to the top of the repo menu, or unpin it: shown at once, undone if saving fails. */
+	async togglePinned(repo: string) {
+		const before = this.added ?? new Set<string>();
+		const next = new Set(before);
+		if (!next.delete(repo)) next.add(repo);
+		this.added = next;
+		try {
+			await this.saveAdded([...next]);
+		} catch (e) {
+			this.added = before;
+			throw e;
+		}
+	}
+
 	async saveAdded(names: string[]) {
 		const r = await api<{ added: string[] }>('/v1/repos', { method: 'PUT', body: JSON.stringify({ added: names }) });
 		this.added = new Set(r.added);

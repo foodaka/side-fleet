@@ -11,7 +11,6 @@
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Scale from '@lucide/svelte/icons/scale';
 	import Search from '@lucide/svelte/icons/search';
-	import FolderGit2 from '@lucide/svelte/icons/folder-git-2';
 	import { fleet } from '../state.svelte';
 	import { prefs } from '../prefs.svelte';
 	import {
@@ -29,6 +28,8 @@
 	import type { AgentId, RunSummary } from '../types';
 	import AgentIcon from '../ui/AgentIcon.svelte';
 	import AgentModelPicker from '../ui/AgentModelPicker.svelte';
+	import RepoMenu from '../ui/RepoMenu.svelte';
+	import { recentRepos } from '../repoMenu';
 
 	let { open = $bindable(false) }: { open: boolean } = $props();
 
@@ -173,9 +174,7 @@
 			permissionMode = PERMISSIONS.some((p) => p.id === prefs.permission && p.id !== 'ask')
 				? prefs.permission
 				: 'acceptEdits';
-			if (!repo || !availableRepos.includes(repo)) {
-				repo = availableRepos[0] ?? '';
-			}
+			if (!repo || !availableRepos.includes(repo)) repo = startingRepo();
 			const machines = repo
 				? fleet.myOnline.filter((w) => (w.capabilities.repos ?? []).some((r) => repoKey(r) === repo || r.name === repo))
 				: fleet.myOnline;
@@ -185,6 +184,15 @@
 			replayTargets = [];
 		});
 	});
+
+	/** The repo you're working in: the composer's, else your latest task's, else a pinned one. */
+	function startingRepo(): string {
+		let last = '';
+		try { last = localStorage.getItem('sidefleet_repo') ?? ''; } catch { /* storage blocked */ }
+		const mine = fleet.runs.filter((r) => !fleet.othersRun(r) && r.kind === 'agent');
+		const pinned = [...(fleet.added ?? [])].sort((a, b) => repoLabel(a).localeCompare(repoLabel(b)));
+		return [last, ...recentRepos(mine, 10), ...pinned].find((r) => availableRepos.includes(r)) ?? availableRepos[0] ?? '';
+	}
 
 	function selectPastTask(r: RunSummary) {
 		selectedRun = r;
@@ -327,20 +335,7 @@
 			{#if tab === 'new'}
 				<div class="flex flex-col gap-2.5">
 					<div class="flex flex-wrap items-center gap-2">
-						<Select.Root type="single" value={repo} onValueChange={(v) => (repo = v)}>
-							<Select.Trigger size="sm" class="h-8 max-w-[18rem] rounded-full border bg-card px-3 text-xs shadow-none">
-								<FolderGit2 class="size-3.5 shrink-0 text-muted-foreground" />
-								<span class="truncate">{repo ? repoLabel(repo) : 'Select a repo'}</span>
-							</Select.Trigger>
-							<Select.Content>
-								{#if !availableRepos.length}
-									<div class="px-2 py-1.5 text-xs text-muted-foreground">No online machines with repos</div>
-								{/if}
-								{#each availableRepos as r (r)}
-									<Select.Item value={r} label={repoLabel(r)}>{repoLabel(r)}</Select.Item>
-								{/each}
-							</Select.Content>
-						</Select.Root>
+						<RepoMenu value={repo} repos={availableRepos} onpick={(r) => (repo = r)} triggerClass="max-w-[18rem] border bg-card" />
 
 						<Select.Root type="single" value={permissionMode} onValueChange={(v) => (permissionMode = v)}>
 							<Select.Trigger size="sm" class="h-8 rounded-full border-transparent bg-muted px-3 text-xs shadow-none">

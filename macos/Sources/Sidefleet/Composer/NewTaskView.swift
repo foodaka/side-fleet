@@ -196,30 +196,15 @@ private struct NewTaskForm: View {
 
     private var repoPicker: some View {
         let online = model.onlineRepos
-        var options = model.repos.map { r in
-            PickerOption(id: r, title: Format.repoLabel(r), disabledReason: online.contains(r) ? nil : "offline", mono: true,
-                         icon: AnyView(ProjectIconView(repo: r, icon: stores.fleet.projects.icon(r), size: 14)))
-        }
-        options.append(PickerOption(id: "__new__", title: "New project…"))
-        options.append(PickerOption(id: "__pick__", title: model.repos.isEmpty ? "Choose from \(Format.plural(online.count, "repo"))…" : "Add or remove repos…"))
-        return PickerPill(
-            options: options, selected: model.repo, width: 300, accessibility: "Repo: \(Format.repoLabel(model.repo))",
-            onPick: { id in
-                if id == "__pick__" {
-                    stores.repoPickerOpen = true
-                } else if id == "__new__" {
-                    stores.newProjectOpen = true
-                } else {
-                    model.pick(repo: id)
-                }
-            }
-        ) {
-            HStack(spacing: 6) {
-                if !model.repo.isEmpty { ProjectIconView(repo: model.repo, icon: stores.fleet.projects.icon(model.repo), size: 14) }
-                Text(model.repo.isEmpty ? "Choose a repo" : Format.repoLabel(model.repo)).font(SF.mono(12.5)).lineLimit(1).truncationMode(.middle)
-            }
-            .frame(maxWidth: 220, alignment: .leading)
-        }
+        // The menu searches every repo on your machines; pinned ones (and offline ones you pinned) come first.
+        return RepoMenuPill(
+            value: model.repo,
+            repos: Array(Set(model.repos + stores.fleet.myRepos)),
+            unavailable: { online.contains($0) ? nil : "offline" },
+            onPick: { model.compose(in: $0) },
+            onNewProject: { stores.newProjectOpen = true },
+            onManage: { stores.repoPickerOpen = true }
+        )
     }
 
     @ViewBuilder private var explanation: some View {

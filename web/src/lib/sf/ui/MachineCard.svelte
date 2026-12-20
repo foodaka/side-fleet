@@ -217,7 +217,7 @@
 			</Tooltip.Root>
 		{/each}
 		<button type="button" onclick={() => (fleet.pickerOpen = true)} class="inline-flex h-6 items-center rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
-			<span class="tnum">{plural(repos, 'repo')}{fleet.added?.size ? `, ${chosen} chosen` : ''}</span>
+			<span class="tnum">{plural(repos, 'repo')}{fleet.added?.size ? `, ${chosen} pinned` : ''}</span>
 		</button>
 	</div>
 

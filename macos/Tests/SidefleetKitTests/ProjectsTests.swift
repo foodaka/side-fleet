@@ -147,4 +147,16 @@ final class ProjectsTests: XCTestCase {
         model.syncSelection()
         XCTAssertEqual(model.repo, "github.com/acme/docs", "and it stays chosen")
     }
+
+    func testPinningFromTheRepoMenu() async {
+        let (fleet, _) = world()
+        await fleet.refresh()
+        try? await fleet.saveAdded(["github.com/acme/storefront"])
+        await fleet.togglePinned("github.com/acme/docs")
+        XCTAssertEqual(fleet.added, ["github.com/acme/storefront", "github.com/acme/docs"])
+        await fleet.togglePinned("github.com/acme/storefront")
+        XCTAssertEqual(fleet.added, ["github.com/acme/docs"], "pressing it again unpins")
+        XCTAssertFalse(fleet.myRepos.isEmpty)
+        XCTAssertEqual(Set(fleet.taskRepos).count, fleet.taskRepos.count, "each repo once")
+    }
 }

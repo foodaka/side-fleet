@@ -72,6 +72,8 @@ private actor DemoWorld {
     private var cleanups: [String: JSONValue] = [:]
     /// Sign-ins asked for, by id: the machine, the agent, when, and whether a code came.
     private var signIns: [String: (worker: String, machine: String, agent: String, started: Date, coded: Date?)] = [:]
+    /// Titles being written again, by thread: the job, how often it was checked on, and the title it ends with.
+    private var titleJobs: [String: (id: String, polls: Int, title: String, done: Bool)] = [:]
     /// The org's enforcement mode, and when the safety step picked it.
     private var mode = "balanced"
     private var modeChosenAt = Date().addingTimeInterval(-3 * 86_400)
@@ -430,6 +432,31 @@ private actor DemoWorld {
             let was = runs[rootID]?.json["pinned_at"] ?? .null
             runs[rootID]?.json["pinned_at"] = pinned ? (was.isNull ? .string(Timestamp.format(now)) : was) : .null
             return try encode(.object(runs[rootID]?.json ?? run.json))
+        case ("PUT", "title") where rest.count == 1:
+            let typed = (body?["title"]?.string ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            guard !typed.isEmpty, typed.count <= 80 else { throw APIError.status(400, "a title is one line of 1 to 80 characters") }
+            runs[rootID]?.json["title"] = .string(typed)
+            return try encode(.object(runs[rootID]?.json ?? run.json))
+        case ("POST", "title") where rest.count == 2 && rest[1] == "regenerate":
+            if let job = titleJobs[rootID], !job.done { return try encode(titleJobJSON(rootID)) }
+            let agents = thread.map { runs[$0]?.json["agent"]?.string ?? "claude" }
+            guard agents.contains(where: { $0 == "claude" || $0 == "codex" }) else {
+                throw APIError.status(400, "only Claude Code and Codex write titles; rename the thread instead")
+            }
+            nextID += 1
+            let current = runs[rootID]?.json["title"]?.string ?? ""
+            titleJobs[rootID] = ("title-\(nextID)", 0, DemoData.newTitle(thread: rootID, task: runs[rootID]?.json["task"]?.string ?? "", current: current), false)
+            return try encode(titleJobJSON(rootID))
+        case ("GET", "title") where rest.count == 2 && rest[1] == "regenerate":
+            guard var job = titleJobs[rootID] else { throw APIError.status(404, "no title is being written for this thread") }
+            job.polls += 1
+            // Its machine answers by the second look.
+            if job.polls >= 2, !job.done {
+                job.done = true
+                runs[rootID]?.json["title"] = .string(job.title)
+            }
+            titleJobs[rootID] = job
+            return try encode(titleJobJSON(rootID))
         case ("POST", "snooze"):
             runs[rootID]?.json["snoozed_until"] = body?["until"] ?? .null
             if body?["until"]?.string != nil { inbox.removeAll { $0["id"]?.string == rootID } }
@@ -449,6 +476,13 @@ private actor DemoWorld {
     }
 
     private var pendingAfter: [String: [String]] = [:]
+
+    /// A title job as `/v1/runs/:id/title/regenerate` answers.
+    private func titleJobJSON(_ root: String) -> JSONValue {
+        guard let job = titleJobs[root] else { return .null }
+        return ["id": .string(job.id), "state": job.done ? "done" : job.polls > 0 ? "working" : "waiting",
+                "title": job.done ? .string(job.title) : .null, "message": .null]
+    }
 
     private func controlMode(skipped: [JSONValue]) -> JSONValue {
         ["mode": .string(mode), "chosen": true, "chosen_at": .string(Timestamp.format(modeChosenAt)), "edited": .array([]),

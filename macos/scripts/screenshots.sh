@@ -15,10 +15,10 @@ for mode in --light --dark; do
   kill "$watchdog" 2>/dev/null || true
 done
 ls "$out"
-# Forty-seven pictures in each appearance. Without this, a tour that saves nothing still passes.
+# Forty-eight pictures in each appearance. Without this, a tour that saves nothing still passes.
 count="$(find "$out" -name '*.png' | wc -l | tr -d ' ')"
-if [ "$count" -ne 94 ]; then
-  echo "expected 94 screenshots, got $count" >&2
+if [ "$count" -ne 96 ]; then
+  echo "expected 96 screenshots, got $count" >&2
   exit 1
 fi
 # A locked or sleeping screen captures as the same blank image every time.

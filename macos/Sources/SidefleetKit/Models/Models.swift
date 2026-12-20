@@ -302,6 +302,28 @@ public struct Run: Sendable, Hashable, Decodable, Identifiable {
     }
 }
 
+/// A thread's title being written again by its agent, on the machine it ran on
+/// (`/v1/runs/:id/title/regenerate`).
+public struct TitleJob: Sendable, Hashable, Decodable {
+    public enum State: String, Sendable, Hashable { case waiting, working, done, failed }
+    public var id: String
+    public var state: State
+    /// The new title, once it's done.
+    public var title: String?
+    /// Why there is none, when it failed.
+    public var message: String?
+
+    public var finished: Bool { state == .done || state == .failed }
+
+    public init(from decoder: Decoder) throws {
+        let f = try Fields(decoder)
+        id = f.str("id")
+        state = f.opt("state", String.self).flatMap(State.init(rawValue:)) ?? .waiting
+        title = f.opt("title")
+        message = f.opt("message")
+    }
+}
+
 /// A thread in the list: its first run plus what the whole thread is doing.
 @dynamicMemberLookup
 public struct RunSummary: Sendable, Hashable, Decodable, Identifiable {

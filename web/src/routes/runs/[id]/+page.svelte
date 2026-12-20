@@ -16,7 +16,11 @@
 	import { api } from '#lib/sf/api';
 	import type { AgentId, MergeMethod, PrOptions, ReviewSetting, Run } from '#lib/sf/types';
 	import { AGENTS, agentName, defaultModel, duration, hasAgent, machineModels, modelValid, repoLabel, scheduled, startTime } from '#lib/sf/format';
-	import { topic } from '#lib/sf/topic';
+	import { topic, writesTitles } from '#lib/sf/topic';
+	import * as DropdownMenu from '#lib/components/ui/dropdown-menu';
+	import Ellipsis from '@lucide/svelte/icons/ellipsis';
+	import Pencil from '@lucide/svelte/icons/pencil';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import { MAX_REVIEWS, isReviewEnabled, likelyReviewer, parseReviewCommand, reviewOffReason, reviewerBlocked, reviewerChoices, reviewerFor, toApiReview } from '#lib/sf/review';
 	import { control } from '#lib/sf/control.svelte';
 	import { projects } from '#lib/sf/projects.svelte';
@@ -85,6 +89,8 @@
 	});
 
 	const root = $derived(thread?.root);
+	/** What the thread is called, with a title given on this page since it loaded. */
+	const title = $derived(root ? topic({ ...root, title: fleet.titles[root.id] ?? root.title }) : '');
 	// The title of the thread this one was forked from.
 	let forkSource = $state<string | null>(null);
 	$effect(() => {
@@ -436,7 +442,7 @@
 	);
 </script>
 
-<svelte:head><title>{root ? topic(root).slice(0, 60) : 'Run'} · Sidefleet</title></svelte:head>
+<svelte:head><title>{root ? title.slice(0, 60) : 'Run'} · Sidefleet</title></svelte:head>
 <svelte:window
 	ondragenter={(e) => canReply && attachments.dragenter(e)}
 	ondragleave={(e) => canReply && attachments.dragleave(e)}
@@ -452,7 +458,28 @@
 				<p class="text-[13px] text-muted-foreground">{thread.error}</p>
 			{:else if thread && root && latest}
 				<div class="flex items-start justify-between gap-4">
-					<h1 class="line-clamp-2 text-[19px] leading-snug font-medium tracking-tight max-md:text-[16px] short:line-clamp-1 short:text-[16px]">{topic(root)}</h1>
+					<div class="flex min-w-0 items-start gap-1">
+						<h1 class="line-clamp-2 text-[19px] leading-snug font-medium tracking-tight max-md:text-[16px] short:line-clamp-1 short:text-[16px] {fleet.retitling[root.id] ? 'animate-pulse' : ''}">{title}</h1>
+						{#if !theirs || fleet.isOwner}
+							<DropdownMenu.Root>
+								<DropdownMenu.Trigger
+									class="mt-0.5 grid size-7 shrink-0 place-items-center rounded-md text-faint hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground max-md:mt-0 max-md:size-6"
+									aria-label="Rename or regenerate the title"
+									title="Rename or regenerate the title"
+								>
+									<Ellipsis class="size-4" />
+								</DropdownMenu.Trigger>
+								<DropdownMenu.Content align="start" class="w-48">
+									<DropdownMenu.Item onclick={() => (fleet.renamingThread = { id: root.id, title })}><Pencil class="size-3.5" />Rename…</DropdownMenu.Item>
+									{#if !theirs && writesTitles({ agent: root.agent, latest_agent: latest.agent })}
+										<DropdownMenu.Item class={fleet.retitling[root.id] ? 'text-muted-foreground' : ''} onclick={() => void fleet.regenerateTitle(root.id)}>
+											<RefreshCw class="size-3.5 {fleet.retitling[root.id] ? 'animate-spin' : ''}" />{fleet.retitling[root.id] ? 'Regenerating…' : 'Regenerate title'}
+										</DropdownMenu.Item>
+									{/if}
+								</DropdownMenu.Content>
+							</DropdownMenu.Root>
+						{/if}
+					</div>
 					{#if live && theirs && fleet.isOwner}
 						<!-- Your own tasks stop from the composer; an owner watching a teammate's has none. -->
 						<Button variant="outline" size="sm" class="h-8 shrink-0 rounded-full border-err/40 text-err-ink hover:bg-err-soft" onclick={askStop} disabled={stopping || latest.stop_requested}>

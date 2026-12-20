@@ -121,6 +121,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::new_repos::router())
         .merge(crate::control::router())
         .merge(crate::signins::router())
+        .merge(crate::titles::router())
         .merge(crate::usage::router())
         .merge(crate::benchmarks::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_dev));
@@ -133,6 +134,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/worker/claim", post(claim_run))
         .merge(crate::new_repos::worker_router())
         .merge(crate::signins::worker_router())
+        .merge(crate::titles::worker_router())
         // Events can carry screenshots (base64), well past axum's 2 MB default.
         .route("/v1/worker/runs/{id}/events", post(post_events).layer(DefaultBodyLimit::max(MAX_EVENTS_BODY_BYTES)))
         .route("/v1/worker/runs/{id}/live", post(post_live_text))
@@ -1801,6 +1803,7 @@ async fn heartbeat(
                 vec![]
             },
             sign_ins: if req.capabilities.can_sign_in { state.sign_ins.take_jobs(&auth.orgs, &req.id) } else { vec![] },
+            titles: if req.capabilities.can_write_titles { state.retitles.take_jobs(&auth.orgs, &req.id) } else { vec![] },
         }))
     } else {
         // Unknown worker (e.g. control plane restarted with a fresh DB): tell it to re-register.
@@ -1811,6 +1814,9 @@ async fn heartbeat(
 /// A claim `kinds` entry: the worker also takes new projects to make, answered with 202 and
 /// `{"new_repos": [...]}` in place of a run.
 pub const NEW_REPO_KIND: &str = "new_repo";
+/// A claim `kinds` entry: the worker also takes thread titles to write again, answered with
+/// 202 and `{"titles": [...]}`.
+pub const TITLE_KIND: &str = "title";
 
 async fn claim_run(
     State(state): State<AppState>,
@@ -1822,7 +1828,9 @@ async fn claim_run(
     let takes_new_repos = req.kinds.iter().any(|k| k == NEW_REPO_KIND);
     // And sign-ins the page asked for.
     let takes_sign_ins = req.kinds.iter().any(|k| k == "sign_in");
-    if req.repos.is_empty() && !takes_new_repos && !takes_sign_ins {
+    // And titles to write again.
+    let takes_titles = req.kinds.iter().any(|k| k == TITLE_KIND);
+    if req.repos.is_empty() && !takes_new_repos && !takes_sign_ins && !takes_titles {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     // Workers from before multi-agent support only run Claude Code.
@@ -1839,6 +1847,12 @@ async fn claim_run(
             let jobs = state.sign_ins.take_jobs(&auth.orgs, &req.worker_id);
             if !jobs.is_empty() {
                 return Ok((StatusCode::ACCEPTED, Json(json!({ "sign_ins": jobs }))).into_response());
+            }
+        }
+        if takes_titles && state.retitles.has_jobs(&auth.orgs, &req.worker_id) {
+            let jobs = state.retitles.take_jobs(&auth.orgs, &req.worker_id);
+            if !jobs.is_empty() {
+                return Ok((StatusCode::ACCEPTED, Json(json!({ "titles": jobs }))).into_response());
             }
         }
         if takes_new_repos {

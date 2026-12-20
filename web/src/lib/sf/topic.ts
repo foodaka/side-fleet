@@ -3,6 +3,11 @@ export function topic(r: { title?: string | null; task: string }): string {
 	return r.title || (r.task.split('\n').find((l) => l.trim()) ?? '').trim();
 }
 
+/** Whether a thread's agent can write its title again: Claude Code and Codex do; another agent may be a local model. */
+export function writesTitles(r: { agent: string; latest_agent?: string }): boolean {
+	return [r.latest_agent, r.agent].some((a) => a === 'claude' || a === 'codex');
+}
+
 const LONG_CHARS = 700;
 const LONG_LINES = 10;
 

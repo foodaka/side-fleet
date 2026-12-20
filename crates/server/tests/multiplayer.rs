@@ -542,3 +542,77 @@ async fn a_task_whose_machine_was_forgotten_still_opens_its_pr_on_your_machine()
 
     env.teardown().await;
 }
+
+/// A thread is renamed by hand, or named again by its agent on the machine it ran on. Only its
+/// owner asks for that, and only their machine gets the job.
+#[tokio::test]
+async fn threads_are_renamed_and_named_again_on_their_own_machine() {
+    let env = TestEnv::start_hosted().await;
+    let (alice, bob, alice_m, bob_m) = team(&env).await;
+    let (_, v) = alice.task("/v1/runs", "When I log in from my phone it sends me back to the sign-in page", json!({})).await;
+    let run = v["id"].as_str().unwrap().to_string();
+    assert_eq!(alice_m.claim().await.unwrap()["id"], run.as_str());
+
+    // The topic the agent writes while it works doesn't replace one Alice gave it first.
+    let title = |t: &str| json!({"title": t});
+    let (s, root) = alice.call(Method::PUT, &format!("/v1/runs/{run}/title"), Some(title("  Phone \n login   loop "))).await;
+    assert_eq!(s, StatusCode::OK, "{root}");
+    assert_eq!(root["title"], "Phone login loop");
+    let topic = json!({"events": [{"kind": "title", "payload": {"title": "Sign-in redirect"}}]});
+    assert_eq!(alice_m.call(&format!("/v1/worker/runs/{run}/events?worker_id=alice-mac"), topic).await.0, StatusCode::OK);
+    assert_eq!(alice.call(Method::GET, &format!("/v1/runs/{run}"), None).await.1["title"], "Phone login loop");
+    alice_m.finish(&run, json!({})).await;
+
+    assert_eq!(alice.call(Method::PUT, &format!("/v1/runs/{run}/title"), Some(title(" "))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(alice.call(Method::PUT, &format!("/v1/runs/{run}/title"), Some(title(&"x".repeat(81)))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(bob.call(Method::PUT, &format!("/v1/runs/{run}/title"), Some(title("Mine now"))).await.0, StatusCode::FORBIDDEN);
+
+    // Alice's machine runs a build that doesn't write titles yet.
+    let regen = format!("/v1/runs/{run}/title/regenerate");
+    let (s, v) = alice.call(Method::POST, &regen, None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(v["error"].as_str().unwrap_or_default().contains("too old"), "{v}");
+    let caps = json!({"repos": [{"name": "proj", "path": "/tmp/proj", "id": "github.com/acme/proj"}], "agents": {"claude": {"version": "1", "signed_in": true}}, "can_write_titles": true});
+    let (s, v) = alice_m.call("/v1/worker/heartbeat", json!({"id": "alice-mac", "capabilities": caps, "active_runs": []})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    assert_eq!(bob.call(Method::POST, &regen, None).await.0, StatusCode::FORBIDDEN, "it runs on Alice's machine");
+    let (s, job) = alice.call(Method::POST, &regen, None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{job}");
+    assert_eq!(job["state"], "waiting");
+    let id = job["id"].as_str().unwrap().to_string();
+    assert_eq!(alice.call(Method::POST, &regen, None).await.1["id"], id.as_str(), "one at a time");
+
+    // Bob's machine neither gets it nor answers it.
+    let (s, v) = bob_m.call("/v1/worker/claim", json!({"worker_id": "bob-linux", "repos": [], "kinds": ["title"]})).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let done = |id: &str| format!("/v1/worker/titles/{id}?worker_id=alice-mac");
+    assert_ne!(bob_m.call(&done(&id), title("Bob's title")).await.0, StatusCode::NO_CONTENT);
+    assert_ne!(bob_m.call(&format!("/v1/worker/titles/{id}?worker_id=bob-linux"), title("Bob's title")).await.0, StatusCode::NO_CONTENT);
+
+    // Alice's does, with her messages and the title to avoid.
+    let (s, v) = alice_m.call("/v1/worker/claim", json!({"worker_id": "alice-mac", "repos": [], "kinds": ["title"]})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let got = &v["titles"][0];
+    assert_eq!(got["id"], id.as_str());
+    assert_eq!(got["agent"], "claude");
+    assert_eq!(got["messages"], json!(["When I log in from my phone it sends me back to the sign-in page"]));
+    assert_eq!(got["previous"], "Phone login loop");
+    assert_eq!(alice.call(Method::GET, &regen, None).await.1["state"], "working");
+    assert_eq!(alice_m.call(&done(&id), title("\"Fix the phone login loop.\"")).await.0, StatusCode::NO_CONTENT);
+    let (_, v) = alice.call(Method::GET, &regen, None).await;
+    assert_eq!((v["state"].as_str(), v["title"].as_str()), (Some("done"), Some("Fix the phone login loop")), "{v}");
+    assert_eq!(alice.call(Method::GET, &format!("/v1/runs/{run}"), None).await.1["title"], "Fix the phone login loop");
+    assert_eq!(bob.call(Method::GET, &regen, None).await.1["state"], "done", "teammates see it too");
+
+    // When the agent can't, the title stays and the page hears why.
+    let (_, job) = alice.call(Method::POST, &regen, None).await;
+    let id = job["id"].as_str().unwrap().to_string();
+    let (s, _) = alice_m.call("/v1/worker/heartbeat", json!({"id": "alice-mac", "capabilities": caps, "active_runs": []})).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(alice_m.call(&done(&id), json!({"error": "Claude Code couldn't name it: not signed in"})).await.0, StatusCode::NO_CONTENT);
+    let (_, v) = alice.call(Method::GET, &regen, None).await;
+    assert_eq!((v["state"].as_str(), v["message"].as_str()), (Some("failed"), Some("Claude Code couldn't name it: not signed in")), "{v}");
+    assert_eq!(alice.call(Method::GET, &format!("/v1/runs/{run}"), None).await.1["title"], "Fix the phone login loop");
+    env.teardown().await;
+}

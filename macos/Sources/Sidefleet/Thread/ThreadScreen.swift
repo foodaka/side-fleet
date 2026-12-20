@@ -71,6 +71,8 @@ private struct ThreadContent: View {
     @State private var composerFocus = 1
     @State private var slash = SlashMenuModel()
     @State private var forkSource: String?
+    /// The thread being renamed from the menu beside its title.
+    @State private var renaming: ThreadRename?
     /// The room this thread belongs to, by name.
     @State private var roomName: String?
     /// What's marked Viewed or folded in the review: kept while the thread is open, so closing
@@ -115,6 +117,7 @@ private struct ThreadContent: View {
         .animation(.easeOut(duration: 0.15), value: reviewing == nil)
         .focusedSceneValue(\.threadActions, actions)
         .sheet(item: $forking) { ForkSheet(request: $0) }
+        .sheet(item: $renaming) { RenameThreadSheet(target: $0) }
         .onChange(of: thread.latest?.agent) { _, _ in reply.syncFromThread() }
         .onChange(of: stores.forkThread) { _, id in askForkFromSidebar(id) }
         .onChange(of: stores.prSheetThread) { _, id in askPRSheet(id) }
@@ -187,12 +190,29 @@ private struct ThreadContent: View {
                 Text(error).font(SF.font(13)).foregroundStyle(SF.muted)
             } else if let root, let latest = thread.current {
                 HStack(alignment: .top, spacing: 16) {
-                    Text(root.topic)
-                        .font(SF.font(19, .medium))
-                        .tracking(-0.25)
-                        .lineLimit(2)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .top, spacing: 4) {
+                        Text(fleet.topic(root))
+                            .font(SF.font(19, .medium))
+                            .tracking(-0.25)
+                            .lineLimit(2)
+                            .textSelection(.enabled)
+                            .retitling(fleet.retitling.contains(root.id))
+                        if !theirs || fleet.isOwner {
+                            Menu {
+                                ThreadTitleMenuItems(root: root, latestAgent: latest.agent, shown: fleet.topic(root), fleet: fleet) { renaming = $0 }
+                            } label: {
+                                Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).frame(width: 24, height: 24)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .foregroundStyle(SF.muted)
+                            .padding(.top, 1)
+                            .help("Rename or regenerate the title")
+                            .accessibilityLabel("Rename or regenerate the title")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     if thread.live, theirs, fleet.isOwner {
                         // Your own tasks stop from the composer; an owner watching a teammate's has none.
                         Button { askStop() } label: {

@@ -8,7 +8,7 @@
 	import { canSignIn, signInDialog } from '../signin.svelte';
 	import { busyText } from '../busy';
 	import { agentModel, agentName, ago, dayGroup, duration, modelName, repoKey, repoLabel, scheduled, startTime, plural } from '../format';
-	import { topic } from '../topic';
+	import { topic, writesTitles } from '../topic';
 	import type { InboxItem, RunSummary } from '../types';
 	import StatusDot from './StatusDot.svelte';
 	import PrIcon from './PrIcon.svelte';
@@ -26,6 +26,8 @@
 	import FolderGit2 from '@lucide/svelte/icons/folder-git-2';
 	import Pin from '@lucide/svelte/icons/pin';
 	import PinOff from '@lucide/svelte/icons/pin-off';
+	import Pencil from '@lucide/svelte/icons/pencil';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import * as Dialog from '#lib/components/ui/dialog';
 	import { Button } from '#lib/components/ui/button';
 	import { prefs } from '../prefs.svelte';
@@ -226,7 +228,7 @@
 		<span class="flex min-w-0 flex-1 flex-col">
 			<span class="flex min-w-0 items-center gap-1.5">
 				{#if filtering && fleet.othersRun(r)}<Avatar login={fleet.login(r.created_by)} size={14} class="ring-0" />{/if}
-				<span class="min-w-0 flex-1 truncate {unread ? 'font-medium text-foreground' : ''}">{topic(r)}</span>
+				<span class="min-w-0 flex-1 truncate {unread ? 'font-medium text-foreground' : ''} {fleet.retitling[r.id] ? 'animate-pulse' : ''}">{topic(r)}</span>
 				{#if !inReview && rev?.verdict}
 					{@const tone = verdictTone(rev.verdict)}
 					<span
@@ -310,6 +312,14 @@
 			<DropdownMenu.Item onclick={() => { fleet.forkThread = r.id; void goto('#/runs/' + r.id); }}>
 				<GitFork class="size-3.5" /><span class="flex flex-col"><span>{fleet.othersRun(r) ? 'Continue on my machine…' : 'Fork…'}</span><span class="text-xs text-muted-foreground">New thread from its latest message, any agent, model or machine{fleet.othersRun(r) ? ' of yours' : ''}</span></span>
 			</DropdownMenu.Item>
+			{#if !fleet.othersRun(r) || fleet.isOwner}
+				<DropdownMenu.Item onclick={() => (fleet.renamingThread = { id: r.id, title: topic(r) })}><Pencil class="size-3.5" />Rename…</DropdownMenu.Item>
+			{/if}
+			{#if !fleet.othersRun(r) && writesTitles(r)}
+				<DropdownMenu.Item class={fleet.retitling[r.id] ? 'text-muted-foreground' : ''} onclick={() => void fleet.regenerateTitle(r.id)}>
+					<RefreshCw class="size-3.5 {fleet.retitling[r.id] ? 'animate-spin' : ''}" />{fleet.retitling[r.id] ? 'Regenerating…' : 'Regenerate title'}
+				</DropdownMenu.Item>
+			{/if}
 			{#if r.pinned_at}
 				<DropdownMenu.Item onclick={() => fleet.setPinned(r, false)}><PinOff class="size-3.5" />Unpin</DropdownMenu.Item>
 			{:else}

@@ -42,6 +42,12 @@ class Fleet {
 	forkThread = $state<string | null>(null);
 	newOrgOpen = $state(false);
 	renameOrgOpen = $state(false);
+	/** The thread being renamed in the Rename dialog; null when closed. */
+	renamingThread = $state<{ id: string; title: string } | null>(null);
+	/** Titles given to threads on this page since they were loaded, by thread id, so an open thread shows it at once. */
+	titles = $state<Record<string, string>>({});
+	/** Threads whose agent is writing their title again. */
+	retitling = $state<Record<string, true>>({});
 	feedbackOpen = $state(false);
 	/** How this control plane lets people in; null until loaded. */
 	methods = $state<AuthMethods | null>(null);
@@ -250,6 +256,46 @@ class Fleet {
 			toast.error(pinned ? 'Could not pin' : 'Could not unpin', { description: (e as Error).message });
 		}
 		void this.refresh();
+	}
+
+	/** Show `title` on the thread `id` everywhere on the page. */
+	#titled(id: string, title: string) {
+		this.titles = { ...this.titles, [id]: title };
+		const mark = (list: RunSummary[]) => list.map((x) => (x.id === id ? { ...x, title } : x));
+		this.runs = mark(this.runs);
+		if (this.archived) this.archived = mark(this.archived);
+	}
+
+	/** Rename a thread. Throws when the control plane refuses, for the dialog to say why. */
+	async renameThread(id: string, title: string) {
+		const root = await api<{ id: string; title: string | null }>(`/v1/runs/${id}/title`, { method: 'PUT', body: JSON.stringify({ title }) });
+		this.#titled(root.id, root.title ?? title);
+	}
+
+	/** Have a thread's agent write its title again, on the thread's machine, and show it when it's done. */
+	async regenerateTitle(id: string) {
+		if (this.retitling[id]) return;
+		this.retitling = { ...this.retitling, [id]: true };
+		type Job = { state: 'waiting' | 'working' | 'done' | 'failed'; title: string | null; message: string | null };
+		const path = `/v1/runs/${id}/title/regenerate`;
+		try {
+			let job = await api<Job>(path, { method: 'POST' });
+			const until = Date.now() + 4 * 60_000;
+			while (job.state !== 'done' && job.state !== 'failed') {
+				if (Date.now() > until) throw new Error("The thread's machine didn't answer in time.");
+				await new Promise((ok) => setTimeout(ok, 1500));
+				// A 404 now means the control plane restarted and forgot the job.
+				job = await api<Job>(path).catch((e) => {
+					throw e instanceof ApiError && e.status === 404 ? new Error('The control plane restarted; try again.') : e;
+				});
+			}
+			if (job.state === 'failed' || !job.title) throw new Error(job.message || 'The agent wrote no title.');
+			this.#titled(id, job.title);
+		} catch (e) {
+			toast.error('Could not write a new title', { description: (e as Error).message });
+		} finally {
+			this.retitling = Object.fromEntries(Object.entries(this.retitling).filter(([k]) => k !== id));
+		}
 	}
 
 	/** Rename the org the page acts in (owners). */

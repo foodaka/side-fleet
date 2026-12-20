@@ -351,6 +351,17 @@ final class LiveServerTests: XCTestCase {
         await fleet.setPinned(summary, pinned: false)
         XCTAssertNil(fleet.runs.first { $0.id == id }?.run.pinnedAt)
 
+        // Renamed from a follow-up: the thread takes the name, and the server keeps it.
+        try await fleet.renameThread(thread.turns[1].run.id, title: " Live   rename ")
+        XCTAssertEqual(fleet.runs.first { $0.id == id }?.run.topic, "Live rename")
+        await fleet.refresh()
+        XCTAssertEqual(fleet.runs.first { $0.id == id }?.run.title, "Live rename", "the server kept the title")
+        // This test's machine doesn't write titles: the server says so, and the title stays.
+        await fleet.regenerateTitle(id)
+        XCTAssertEqual(fleet.toasts.toasts.last?.title, "Could not write a new title")
+        XCTAssertFalse(fleet.toasts.toasts.last?.detail?.isEmpty ?? true)
+        XCTAssertEqual(fleet.runs.first { $0.id == id }?.run.title, "Live rename")
+
         await fleet.setArchived(summary, archived: true)
         XCTAssertFalse(fleet.runs.contains { $0.id == id })
         await fleet.loadArchived()

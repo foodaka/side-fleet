@@ -87,6 +87,16 @@ public struct API: Sendable {
         try await call("POST", "/v1/runs/\(run)/pin", ["pinned": .bool(pinned)])
     }
 
+    /// Name the thread `run` belongs to; answers with its first run.
+    public func renameThread(run: String, title: String) async throws -> Run {
+        try Self.decode(try await backend.send("PUT", "/v1/runs/\(run)/title", body: ["title": .string(title)]))
+    }
+
+    /// Have the thread's agent write its title again, on its machine.
+    public func regenerateTitle(run: String) async throws -> TitleJob { try await post("/v1/runs/\(run)/title/regenerate") }
+    /// How that is going: 404 when there is none (the control plane restarted).
+    public func titleJob(run: String) async throws -> TitleJob { try await get("/v1/runs/\(run)/title/regenerate") }
+
     public func snooze(run: String, until: Date?) async throws {
         try await call("POST", "/v1/runs/\(run)/snooze", ["until": until.map { .string(Timestamp.format($0)) } ?? .null])
     }

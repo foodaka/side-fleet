@@ -230,6 +230,21 @@ enum DemoData {
     /// Pages agents showed (`show_html`), by id, as `GET /v1/pages/:id` serves them.
     static let pages: [String: String] = ["page-contrast": contrastPage]
 
+    /// What a thread's agent calls it when asked again: written for a few threads, else the first
+    /// words of its message.
+    static func newTitle(thread: String, task: String, current: String) -> String {
+        let written = [
+            "demo-checkout": "Stop the checkout test racing the cart",
+            "demo-stripe": "Move payments to Stripe SDK v18",
+            "demo-json": "JSON output for the export command",
+            "demo-tax": "Find where shipping tax is computed",
+        ]
+        if let t = written[thread], t != current { return t }
+        let first = task.split(whereSeparator: \.isNewline).first.map(String.init) ?? task
+        let words = first.split(separator: " ").prefix(6).joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: ".?!"))
+        return words == current || words.isEmpty ? "Follow-up on \(words.isEmpty ? "this thread" : words.lowercased())" : words
+    }
+
     private static let contrastPage = #"""
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Product cards: contrast</title>

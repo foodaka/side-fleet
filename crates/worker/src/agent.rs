@@ -298,6 +298,32 @@ impl AgentSpec {
         a
     }
 
+    /// Inline `OPENCODE_CONFIG_CONTENT` registering the local Ollama OpenAI-compatible
+    /// provider when running an `ollama/<model>` task, so Ollama works zero-config without
+    /// requiring a manual `opencode.json` entry on every worker.
+    pub fn ollama_opencode_config(model: &str, ollama_host: Option<&str>) -> Option<String> {
+        let tag = model.trim().strip_prefix("ollama/")?.trim();
+        if tag.is_empty() {
+            return None;
+        }
+        let base = crate::detect::ollama_api_base(ollama_host);
+        let cfg = json!({
+            "provider": {
+                "ollama": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "name": "Ollama (local)",
+                    "options": {
+                        "baseURL": format!("{base}/v1"),
+                    },
+                    "models": {
+                        tag: { "name": tag },
+                    },
+                }
+            }
+        });
+        Some(cfg.to_string())
+    }
+
     /// Environment for the agent process, on top of the worker's own.
     pub fn env(&self) -> Vec<(&'static str, String)> {
         match self.agent {
@@ -314,6 +340,12 @@ impl AgentSpec {
                 let mut env = vec![("OPENCODE_DISABLE_AUTOUPDATE", "1".to_string())];
                 if let Some(p) = perms {
                     env.push(("OPENCODE_PERMISSION", p.to_string()));
+                }
+                if std::env::var_os("OPENCODE_CONFIG_CONTENT").is_none() {
+                    let host = std::env::var("OLLAMA_HOST").ok();
+                    if let Some(cfg) = Self::ollama_opencode_config(&self.model, host.as_deref()) {
+                        env.push(("OPENCODE_CONFIG_CONTENT", cfg));
+                    }
                 }
                 env
             }

@@ -222,8 +222,9 @@ How it's designed, and what comes next, is in [docs/multiplayer/](docs/multiplay
 | Antigravity | Google's [Antigravity CLI](https://antigravity.google/docs/cli): run `agy` once and sign in with Google (`agy acp --login` over SSH) | what `agy models` lists for the account, e.g. `gemini-4-neon-high` (the effort is part of the id) |
 
 `sidefleet connect` reports which agents it found and whether they are signed in, and the Machines
-page shows the same. Local models (Ollama, LM Studio) run through opencode once you add them as an
-opencode provider.
+page shows the same. Local Ollama models (or a remote `OLLAMA_HOST`) are detected automatically
+and exposed under `opencode` as `ollama/<model>` with zero manual `opencode.json` setup; LM Studio
+and other custom providers also run through `opencode` once configured there.
 
 The page's permission modes map onto each agent:
 

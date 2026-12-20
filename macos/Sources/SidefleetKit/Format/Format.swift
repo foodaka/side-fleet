@@ -177,7 +177,13 @@ public enum Format {
         for w in workers {
             let capability = w.capabilities.agents?[agent]
             // The control plane sends the map sorted by alias; a dictionary here has no order of its own.
-            let list = agent == .claude ? (capability?.aliases ?? [:]).sorted { $0.key < $1.key }.map(\.value) : capability?.models ?? []
+            var list = agent == .claude ? (capability?.aliases ?? [:]).sorted { $0.key < $1.key }.map(\.value) : capability?.models ?? []
+            if agent == .opencode, capability != nil, let ollamaModels = w.capabilities.agents?.ollama?.models {
+                for raw in ollamaModels {
+                    let id = raw.hasPrefix("ollama/") ? raw : "ollama/\(raw)"
+                    if !list.contains(id) { list.append(id) }
+                }
+            }
             for m in list {
                 if count[m] == nil { order.append(m) }
                 count[m, default: 0] += 1

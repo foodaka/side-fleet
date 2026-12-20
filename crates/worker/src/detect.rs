@@ -318,25 +318,91 @@ pub fn antigravity_models(out: &str) -> Vec<String> {
         .collect()
 }
 
-pub async fn detect_ollama() -> Option<OllamaAgent> {
-    let mut cmd = Command::new("ollama");
-    cmd.arg("--version");
-    let (ok, out, _) = run_with_timeout(cmd, Duration::from_secs(10)).await?;
-    if !ok {
+/// Normalize `OLLAMA_HOST` (or default `http://127.0.0.1:11434`) to a base URL without trailing slash or `/v1`.
+pub fn ollama_api_base(raw_host: Option<&str>) -> String {
+    let raw = raw_host.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("http://127.0.0.1:11434");
+    let with_scheme = if raw.starts_with("http://") || raw.starts_with("https://") {
+        raw.to_string()
+    } else {
+        format!("http://{raw}")
+    };
+    let trimmed = with_scheme.trim_end_matches('/');
+    trimmed.strip_suffix("/v1").unwrap_or(trimmed).trim_end_matches('/').to_string()
+}
+
+/// Probe Ollama's HTTP API (`/api/tags`) as a fallback when `ollama` CLI isn't installed
+/// locally (e.g. Ollama running in Docker or on another host via `OLLAMA_HOST`).
+async fn detect_ollama_http(base: &str) -> Option<Vec<String>> {
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(2)).build().ok()?;
+    let resp = client.get(format!("{base}/api/tags")).send().await.ok()?;
+    if !resp.status().is_success() {
         return None;
     }
-    let version = version_from(&out);
+    let body: serde_json::Value = resp.json().await.ok()?;
+    let models: Vec<String> = body
+        .get("models")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(models)
+}
+
+pub async fn detect_ollama() -> Option<OllamaAgent> {
+    let mut cli_version: Option<String> = None;
+    let mut models: Vec<String> = Vec::new();
     let mut cmd = Command::new("ollama");
-    cmd.arg("list");
-    let models = match run_with_timeout(cmd, Duration::from_secs(10)).await {
-        Some((true, out, _)) => out
-            .lines()
-            .skip(1)
-            .filter_map(|l| l.split_whitespace().next().map(str::to_string))
-            .collect(),
-        _ => vec![],
+    cmd.arg("--version");
+    if let Some((true, out, _)) = run_with_timeout(cmd, Duration::from_secs(10)).await {
+        cli_version = Some(version_from(&out));
+        let mut cmd = Command::new("ollama");
+        cmd.arg("list");
+        if let Some((true, out, _)) = run_with_timeout(cmd, Duration::from_secs(10)).await {
+            models = out
+                .lines()
+                .skip(1)
+                .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+                .collect();
+        }
+    }
+    if models.is_empty() {
+        let base = ollama_api_base(std::env::var("OLLAMA_HOST").ok().as_deref());
+        if let Some(http_models) = detect_ollama_http(&base).await {
+            models = http_models;
+            if cli_version.is_none() {
+                cli_version = Some("http".into());
+            }
+        }
+    }
+    cli_version.map(|version| OllamaAgent { version, models })
+}
+
+/// Expose locally detected Ollama models as `ollama/<name>` in opencode's model list so
+/// zero-config local models appear in the picker without editing `opencode.json`.
+pub fn merge_ollama_into_opencode(opencode: &mut Option<OpencodeAgent>, ollama: &Option<OllamaAgent>) {
+    let (Some(oc), Some(ol)) = (opencode.as_mut(), ollama.as_ref()) else {
+        return;
     };
-    Some(OllamaAgent { version, models })
+    if ol.models.is_empty() {
+        return;
+    }
+    let mut added = Vec::new();
+    for m in &ol.models {
+        let id = if m.starts_with("ollama/") { m.clone() } else { format!("ollama/{m}") };
+        if !oc.models.iter().any(|existing| existing == &id) && !added.contains(&id) {
+            added.push(id);
+        }
+    }
+    if added.is_empty() {
+        return;
+    }
+    oc.models_total += added.len();
+    added.append(&mut oc.models);
+    added.truncate(OPENCODE_MODELS_MAX);
+    oc.models = added;
 }
 
 /// Identity for a remote URL. SSH remotes often use a host alias from
@@ -527,13 +593,14 @@ pub struct DetectOptions {
 }
 
 pub async fn detect_all(opts: &DetectOptions) -> Capabilities {
-    let (claude, codex, opencode, antigravity, ollama) = tokio::join!(
+    let (claude, codex, mut opencode, antigravity, ollama) = tokio::join!(
         detect_claude(&opts.claude_bin, opts.check_sign_in),
         detect_codex(&opts.codex_bin, opts.check_sign_in),
         detect_opencode(&opts.opencode_bin),
         detect_antigravity(&opts.antigravity_bin),
         detect_ollama()
     );
+    merge_ollama_into_opencode(&mut opencode, &ollama);
     Capabilities {
         can_clean_worktrees: true,
         can_hand_off_files: true,
@@ -569,6 +636,7 @@ pub async fn detect_missing(current: &Agents, opts: &DetectOptions) -> Option<Ag
     agents.opencode = agents.opencode.or(opencode);
     agents.antigravity = agents.antigravity.or(antigravity);
     agents.ollama = agents.ollama.or(ollama);
+    merge_ollama_into_opencode(&mut agents.opencode, &agents.ollama);
     Some(agents)
 }
 
@@ -656,6 +724,34 @@ mod tests {
         assert_eq!(version_from("ollama version is 0.5.7"), "0.5.7");
         assert_eq!(version_from("1.19.3"), "1.19.3");
         assert_eq!(version_from("agy 1.5.20"), "1.5.20");
+    }
+
+    #[test]
+    fn ollama_base_url_normalizes_host_variants() {
+        assert_eq!(ollama_api_base(None), "http://127.0.0.1:11434");
+        assert_eq!(ollama_api_base(Some("gpu.local:11434")), "http://gpu.local:11434");
+        assert_eq!(ollama_api_base(Some("http://localhost:11434/")), "http://localhost:11434");
+        assert_eq!(ollama_api_base(Some("https://ollama.internal/v1/")), "https://ollama.internal");
+    }
+
+    #[test]
+    fn merge_ollama_prepends_deduped_models_to_opencode() {
+        let mut oc = Some(OpencodeAgent {
+            version: "1.19.0".into(),
+            models: vec!["openrouter/deepseek/deepseek-v3".into(), "ollama/qwen3-coder:32b".into()],
+            models_total: 2,
+        });
+        let ol = Some(OllamaAgent {
+            version: "0.5.7".into(),
+            models: vec!["qwen3-coder:32b".into(), "deepseek-r1:14b".into()],
+        });
+        merge_ollama_into_opencode(&mut oc, &ol);
+        let oc = oc.unwrap();
+        assert_eq!(
+            oc.models,
+            vec!["ollama/deepseek-r1:14b", "openrouter/deepseek/deepseek-v3", "ollama/qwen3-coder:32b"]
+        );
+        assert_eq!(oc.models_total, 3);
     }
 
     #[test]

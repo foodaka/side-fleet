@@ -96,8 +96,13 @@ export function machineModels(workers: Worker[], agent: AgentId): string[] {
 	const count = new Map<string, number>();
 	workers.forEach((w) => {
 		const a = w.capabilities.agents;
+		const seen = new Set<string>();
 		const list = agent === 'claude' ? Object.values(a.claude?.models ?? {}) : a[agent]?.models;
-		(list ?? []).forEach((m) => count.set(m, (count.get(m) ?? 0) + 1));
+		(list ?? []).forEach((m) => seen.add(m));
+		if (agent === 'opencode' && a.opencode && a.ollama?.models?.length) {
+			a.ollama.models.forEach((m) => seen.add(m.startsWith('ollama/') ? m : `ollama/${m}`));
+		}
+		seen.forEach((m) => count.set(m, (count.get(m) ?? 0) + 1));
 	});
 	return [...count.keys()].sort((x, y) => count.get(y)! - count.get(x)! || 0);
 }

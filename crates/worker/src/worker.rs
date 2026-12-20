@@ -291,6 +291,9 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                         if !resp.sign_ins.is_empty() {
                             start_sign_ins(&client, &cfg2, &caps, resp.sign_ins, &signed_in_again);
                         }
+                        if !resp.titles.is_empty() {
+                            write_titles(&client, &cfg2, resp.titles);
+                        }
                         if let Some(request) = resp.worktree_cleanup.filter(|_| !cleaning.swap(true, Ordering::SeqCst)) {
                             let (dir, active, cleaned) = (cfg2.worktrees_dir.clone(), active.clone(), cleaned.clone());
                             tokio::spawn(async move {
@@ -380,6 +383,7 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 };
                 match claimed {
                     Ok(Claimed::SignIns(jobs)) => start_sign_ins(&client, &cfg, &caps, jobs, &signed_in_again),
+                    Ok(Claimed::Titles(jobs)) => write_titles(&client, &cfg, jobs),
                     Ok(Claimed::NewRepos(jobs)) => make_new_repos(client.clone(), cfg.repos_root.clone(), caps.clone(), jobs),
                     Ok(_) => {}
                     Err(_) => tokio::time::sleep(cfg.poll_interval.max(Duration::from_secs(10))).await,
@@ -413,6 +417,11 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 drop(permit);
                 backoff.reset();
                 start_sign_ins(&client, &cfg, &caps, jobs, &signed_in_again);
+            }
+            Ok(Claimed::Titles(jobs)) => {
+                drop(permit);
+                backoff.reset();
+                write_titles(&client, &cfg, jobs);
             }
             Ok(Claimed::Run(run)) => {
                 let run = *run;
@@ -1201,6 +1210,27 @@ fn start_sign_ins(client: &ControlClient, cfg: &WorkerConfig, caps: &Arc<Mutex<C
         tokio::spawn(async move {
             if signin::run(client, job, bin, caps).await {
                 signed_in.notify_waiters();
+            }
+        });
+    }
+}
+
+/// Have threads' agents name them again, as the page asked, and report each title.
+fn write_titles(client: &ControlClient, cfg: &WorkerConfig, jobs: Vec<sidefleet_core::TitleJob>) {
+    for job in jobs {
+        let bin = cfg.bins().of(job.agent).to_string();
+        tracing::info!(agent = %job.agent, "writing a thread's title again, as asked on the page");
+        let client = client.clone();
+        tokio::spawn(async move {
+            let done = match crate::topic::write_again(job.agent, &bin, &job.messages, job.previous.as_deref()).await {
+                Ok(title) => sidefleet_core::TitleDone { title: Some(title), error: None },
+                Err(e) => {
+                    tracing::warn!(error = %format!("{e:#}"), "no new title");
+                    sidefleet_core::TitleDone { title: None, error: Some(format!("{} couldn't name it: {e:#}", job.agent.display_name())) }
+                }
+            };
+            if let Err(e) = client.title_done(job.id, &done).await {
+                tracing::warn!(error = %e, "reporting the title failed");
             }
         });
     }

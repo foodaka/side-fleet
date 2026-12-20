@@ -24,6 +24,8 @@ pub enum Claimed {
     NewRepos(Vec<NewRepoJob>),
     /// Agents to sign in (the page asked), in place of a run.
     SignIns(Vec<sidefleet_core::SignInJob>),
+    /// Thread titles to write again (the page asked), in place of a run.
+    Titles(Vec<sidefleet_core::TitleJob>),
 }
 
 #[derive(Clone)]
@@ -264,7 +266,7 @@ impl ControlClient {
                 busy_repos: busy_repos.to_vec(),
                 agents: agents.to_vec(),
                 slots: Some(slots.clone()),
-                kinds: vec!["agent".into(), "restore".into(), "fork".into(), "pr".into(), "integrate".into(), "handoff".into(), "merge".into(), "new_repo".into(), "sign_in".into()],
+                kinds: vec!["agent".into(), "restore".into(), "fork".into(), "pr".into(), "integrate".into(), "handoff".into(), "merge".into(), "new_repo".into(), "sign_in".into(), "title".into()],
                 wait_secs: (!wait.is_zero()).then_some(wait.as_secs()),
             })
             .send()
@@ -281,10 +283,15 @@ impl ControlClient {
                 new_repos: Vec<NewRepoJob>,
                 #[serde(default)]
                 sign_ins: Vec<sidefleet_core::SignInJob>,
+                #[serde(default)]
+                titles: Vec<sidefleet_core::TitleJob>,
             }
             let jobs = r.json::<Jobs>().await.context("claim response")?;
             if !jobs.sign_ins.is_empty() {
                 return Ok(Claimed::SignIns(jobs.sign_ins));
+            }
+            if !jobs.titles.is_empty() {
+                return Ok(Claimed::Titles(jobs.titles));
             }
             return Ok(Claimed::NewRepos(jobs.new_repos));
         }
@@ -379,6 +386,14 @@ impl ControlClient {
         }
         let r = Self::check(r).await.map_err(|e| anyhow!("{e}"))?;
         Ok(Some(r.json().await?))
+    }
+
+    /// The title a thread's agent wrote again, or why it didn't.
+    pub async fn title_done(&self, id: Uuid, done: &sidefleet_core::TitleDone) -> Result<()> {
+        let req = self.http.post(self.url(&format!("/v1/worker/titles/{id}?worker_id={}", self.worker_id))).bearer_auth(&self.token);
+        let r = self.body(req, done)?.send().await.context("title report failed")?;
+        Self::check(r).await.map_err(|e| anyhow!("{e}"))?;
+        Ok(())
     }
 
     /// How a sign-in the page asked for is going.

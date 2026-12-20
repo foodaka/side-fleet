@@ -214,6 +214,8 @@ is the normal case here.
 | Pages an agent showed | `GET /v1/pages/:id` → the page's HTML as `text/plain` (never served as HTML). A `show_html` tool result carries `page {id, title, bytes}`; the thread shows it under the tool call (and under a folded group), as tall as the page up to 560 pt, with Open for a sheet at Desktop, Tablet (820) or Phone (390) width |
 | Archive, snooze | `POST /archive {archived}`, `POST /snooze {until}`, optimistic with rollback and Undo |
 | Pin | `POST /pin {pinned}`, optimistic with rollback; the list puts pinned threads first |
+| Rename a thread | `PUT /:id/title {title}` → the thread's first run. One line of 1 to 80 characters once spaces are collapsed (400 otherwise); the thread's owner or an org owner. The new title shows at once in the list and the open thread |
+| Regenerate a title | `POST /:id/title/regenerate` → `202 {id, state: waiting \| working \| done \| failed, title, message}`: the thread's agent (its latest, else its first, if Claude Code or Codex) names it again on the machine it ran on, from its messages. Only the thread's owner; 400 for other agents, 409 when that machine is gone, offline or too old (`capabilities.can_write_titles`). Asking again while one is going returns that one. `GET /:id/title/regenerate` every 1.5 s until `done` or `failed`, giving up after 4 minutes; a 404 there means the control plane restarted and forgot it. The title pulses meanwhile; a failure says why in a toast |
 | Inbox | `POST /v1/inbox/:id/dismiss`, `POST /v1/inbox/dismiss-all` |
 | Machines | `POST /v1/workers/:id/update`, `DELETE /v1/workers/:id`, `POST /v1/enrollments/lookup`, `/approve`, `/deny` |
 | Repos | `PUT /v1/repos {added}` |
@@ -298,8 +300,10 @@ Settings, machines, New project, repos, appearance, feedback and sign out.
   it isn't the most common one), machine (only if there are several), model and agent icon.
 - Markers: a coloured dot when waiting on you, an ink dot when unread and finished, PR number and
   icon when there is one. Finished and read runs dim their dot.
-- Context menu in place of the hover ⋯: Fork, Pin to Top or Unpin, Snooze with presets and wake times, Pick a date and
-  time, Archive or Unarchive, Open in New Window.
+- Context menu in place of the hover ⋯: Fork, Rename… (your thread, or any as an org owner) and Regenerate Title
+  (your thread, with Claude Code or Codex; "Regenerating…" while it goes), Pin to Top or Unpin, Snooze with presets and
+  wake times, Pick a date and time, Archive or Unarchive, Open in New Window. The thread's header has the same two
+  title items in a ⋯ beside its title.
 - Mine and Team switch when the org has several members. The choice sticks.
 - By time or By project (`projects.svelte.ts`), remembered on this Mac. By project keeps Pinned and Running on top
   (their rows show the project's icon and name), then a group per repo: chevron, 18 pt icon, bold name, an

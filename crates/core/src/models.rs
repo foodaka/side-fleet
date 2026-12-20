@@ -548,6 +548,9 @@ pub struct Capabilities {
     /// This worker's build signs agents in when the page asks (see [`SignInJob`]).
     #[serde(default)]
     pub can_sign_in: bool,
+    /// This worker's build writes a thread's title again when the page asks (see [`TitleJob`]).
+    #[serde(default)]
+    pub can_write_titles: bool,
 }
 
 impl Capabilities {
@@ -576,6 +579,28 @@ pub struct SignedOut {
 pub struct SignInJob {
     pub id: Uuid,
     pub agent: Agent,
+}
+
+/// The page asks a thread's machine to have its agent write the thread's title again,
+/// from the messages people sent in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TitleJob {
+    pub id: Uuid,
+    pub agent: Agent,
+    /// The thread's messages, first to latest (long ones cut).
+    pub messages: Vec<String>,
+    /// The title it has now, which the new one shouldn't repeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+}
+
+/// What came of a [`TitleJob`]: the new title, or why there is none.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TitleDone {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// How a sign-in on a machine is going, as the worker reports it. `link` and `user_code`
@@ -1308,6 +1333,9 @@ pub struct HeartbeatResponse {
     /// Agents to sign in on this machine, asked for on the page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sign_ins: Vec<SignInJob>,
+    /// Thread titles to write again here, asked for on the page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub titles: Vec<TitleJob>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

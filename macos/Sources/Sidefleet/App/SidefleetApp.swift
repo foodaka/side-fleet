@@ -188,6 +188,7 @@ private struct MainView: View {
         .sheet(isPresented: $stores.addMachineOpen) { AddMachineSheet() }
         .sheet(isPresented: $stores.machinesOpen) { MyMachinesSheet() }
         .sheet(isPresented: $stores.renameOrgOpen) { RenameOrgSheet() }
+        .sheet(item: $stores.renamingThread) { RenameThreadSheet(target: $0) }
         .sheet(isPresented: $stores.newOrgOpen) { NewOrgSheet() }
         .sheet(isPresented: $stores.feedbackOpen) { FeedbackSheet() }
         .sheet(item: $stores.signInTarget) { SignInSheet(target: $0) }

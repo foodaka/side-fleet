@@ -71,6 +71,8 @@ final class Stores {
     @ObservationIgnored var onSignOut: (@MainActor () -> Void)?
     /// A thread whose screen should open its fork sheet (asked from the sidebar).
     var forkThread: String?
+    /// The thread being renamed in the Rename sheet (asked from the sidebar, or by the screenshot tour).
+    var renamingThread: ThreadRename?
     /// A thread whose screen should open its pull request sheet (the screenshot tour asks).
     var prSheetThread: String?
     /// A thread whose screen should open its review at `reviewFocus` (the screenshot tour asks).

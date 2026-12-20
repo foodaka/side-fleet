@@ -780,6 +780,7 @@ struct RunRow: View {
                 .foregroundStyle(unread || isOpen ? SF.ink : SF.ink.opacity(0.8))
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .retitling(fleet.retitling.contains(run.id))
                 .frame(maxWidth: .infinity, alignment: .leading)
             trailingMarks
                 // They keep their room while hidden, so the title doesn't shift under the pointer.
@@ -936,6 +937,7 @@ struct RunRow: View {
             Text(theirs ? "Continue on My Machine…" : "Fork…")
             Text("New thread from its latest message, any agent, model or machine\(theirs ? " of yours" : "")")
         }
+        ThreadTitleMenuItems(root: run.run, latestAgent: run.latestAgent, shown: run.run.topic, fleet: fleet) { stores.renamingThread = $0 }
         if run.run.pinnedAt != nil {
             Button("Unpin") { Task { await fleet.setPinned(run, pinned: false) } }
         } else {

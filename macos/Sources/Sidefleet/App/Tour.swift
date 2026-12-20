@@ -31,6 +31,8 @@ enum Tour {
                 // Antigravity on the VPS, with a Gemini model from its Google sign-in; the VPS is short of memory.
                 ("new-task-antigravity", .newTask),
                 ("thread-finished", .thread("demo-checkout")),
+                // Renaming it, from the menu beside its title (or its row's).
+                ("rename-thread", .thread("demo-checkout")),
                 ("thread-approval", .thread("demo-rate")),
                 // A push to main blocked by a policy, then a query on production held for an OK.
                 ("thread-policy", .thread("demo-ledger")),
@@ -101,6 +103,10 @@ enum Tour {
                 }
                 if name == "page-sheet" { stores.openPage = "page-contrast" }
                 if name == "control-suspend" { stores.suspendAgent = "ag-mac-claude" }
+                if name == "rename-thread" {
+                    let shown = stores.fleet.runs.first { $0.id == "demo-checkout" }?.run.topic ?? "Fix the flaky checkout test"
+                    stores.renamingThread = ThreadRename(id: "demo-checkout", title: shown)
+                }
                 if name == "sign-in" { stores.signInTarget = SignInTarget(workerID: "hetzner-vps", machine: "Hetzner VPS", agent: .claude) }
                 if name == "new-task-suspended" {
                     _ = try? await stores.api.suspendAgent("ag-mac-codex", reason: "Pushed to main twice without review.", revokeCredentials: false, cancelRunning: false)
@@ -143,6 +149,12 @@ enum Tour {
                     stores.modelSearchPreview = nil
                     // Back as it was: the composer on Claude Code.
                     stores.newTask.pick(agent: .claude)
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
+                if name == "rename-thread" {
+                    captureSheet(folder.appendingPathComponent("\(name)-\(suffix).png"))
+                    stores.renamingThread = nil
                     try? await Task.sleep(for: .seconds(1))
                     continue
                 }

@@ -18,6 +18,7 @@
 	import NewOrgDialog from '#lib/sf/ui/NewOrgDialog.svelte';
 	import MyMachinesDialog from '#lib/sf/ui/MyMachinesDialog.svelte';
 	import RenameOrgDialog from '#lib/sf/ui/RenameOrgDialog.svelte';
+	import RenameThreadDialog from '#lib/sf/ui/RenameThreadDialog.svelte';
 	import RepoPicker from '#lib/sf/ui/RepoPicker.svelte';
 	import NewProject from '#lib/sf/ui/NewProject.svelte';
 	import AddAgentFiles from '#lib/sf/ui/AddAgentFiles.svelte';
@@ -266,5 +267,6 @@
 <NewOrgDialog />
 <MyMachinesDialog />
 <RenameOrgDialog />
+<RenameThreadDialog />
 <FeedbackDialog />
 <AgentSignIn />

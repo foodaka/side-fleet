@@ -77,6 +77,13 @@ public final class FleetStore {
     public private(set) var insight: ControlInsight?
     /// Bumped when "Keep watching" hides the insight card, so views re-read it.
     public private(set) var insightTick = 0
+    /// Titles given to threads since they were loaded, by thread id, so an open thread shows one at once.
+    public private(set) var titles: [String: String] = [:]
+    /// Threads whose agent is writing their title again.
+    public private(set) var retitling: Set<String> = []
+    /// How often a title being written again is checked on, and for how long.
+    @ObservationIgnored public var titlePoll: Duration = .milliseconds(1500)
+    @ObservationIgnored public var titleTimeout: TimeInterval = 4 * 60
 
     public let api: API
     public let toasts: ToastCenter
@@ -421,6 +428,52 @@ public final class FleetStore {
             toasts.error(until != nil ? "Could not snooze" : "Could not unsnooze", error)
         }
         await refresh()
+    }
+
+    // MARK: Titles
+
+    /// What a thread is called, with a title given here since it loaded.
+    public func topic(_ root: Run) -> String { titles[root.id] ?? root.topic }
+
+    /// Show `title` on the thread `id` everywhere.
+    private func titled(_ id: String, _ title: String) {
+        titles[id] = title
+        if let i = runs.firstIndex(where: { $0.id == id }) { runs[i].run.title = title }
+        if let i = archived?.firstIndex(where: { $0.id == id }) { archived?[i].run.title = title }
+    }
+
+    /// Rename a thread. Throws when the control plane refuses, for the sheet to say why.
+    public func renameThread(_ id: String, title: String) async throws {
+        guard let typed = ThreadTitle.typed(title) else {
+            throw APIError.status(400, "a title is one line of 1 to \(ThreadTitle.maxChars) characters")
+        }
+        let root = try await api.renameThread(run: id, title: typed)
+        titled(root.id, root.title ?? typed)
+    }
+
+    /// Have a thread's agent write its title again, on the thread's machine, and show it when it's done.
+    public func regenerateTitle(_ id: String) async {
+        guard !retitling.contains(id) else { return }
+        retitling.insert(id)
+        defer { retitling.remove(id) }
+        do {
+            var job = try await api.regenerateTitle(run: id)
+            let until = Date().addingTimeInterval(titleTimeout)
+            while !job.finished {
+                guard Date() < until else { throw APIError.transport("The thread's machine didn't answer in time.") }
+                try await Task.sleep(for: titlePoll)
+                do {
+                    job = try await api.titleJob(run: id)
+                } catch let e as APIError where e.httpStatus == 404 {
+                    // The control plane forgot the job: it restarted.
+                    throw APIError.transport("The control plane restarted; try again.")
+                }
+            }
+            guard job.state == .done, let title = job.title else { throw APIError.transport(job.message ?? "The agent wrote no title.") }
+            titled(id, title)
+        } catch {
+            toasts.error("Could not write a new title", error)
+        }
     }
 
     public func saveAdded(_ names: [String]) async throws {

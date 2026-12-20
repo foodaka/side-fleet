@@ -358,6 +358,19 @@ pub async fn set_pinned(pool: &PgPool, org: Uuid, run_id: Uuid, pinned: bool) ->
     Ok(row.as_ref().map(row_to_run))
 }
 
+/// Name the thread `run_id` belongs to `title`. Returns its root, or None if there is no such run.
+pub async fn set_title(pool: &PgPool, org: Uuid, run_id: Uuid, title: &str) -> sqlx::Result<Option<Run>> {
+    let row = sqlx::query(&format!(
+        "UPDATE runs SET title = $2 WHERE id = (SELECT COALESCE(parent_id, id) FROM runs WHERE id = $1 AND org_id = $3) RETURNING {RUN_COLS}"
+    ))
+    .bind(run_id)
+    .bind(title)
+    .bind(org)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.as_ref().map(row_to_run))
+}
+
 /// Snooze the thread `run_id` belongs to until `until`, or wake it (None). Returns its root,
 /// or None if there is no such run.
 pub async fn set_snoozed(pool: &PgPool, org: Uuid, run_id: Uuid, until: Option<DateTime<Utc>>) -> sqlx::Result<Option<Run>> {
@@ -1652,9 +1665,10 @@ pub async fn append_events(
             }
         }
         // The thread's topic: kept on its root, and only what is kept goes to the page.
+        // One someone gave it while the agent was writing this stays.
         if e.kind == sidefleet_core::TITLE_EVENT {
             let topic = payload["title"].as_str().and_then(sidefleet_core::clean_title);
-            let (Some(topic), None) = (topic, run.parent_id) else { continue };
+            let (Some(topic), None, None) = (topic, run.parent_id, &run.title) else { continue };
             payload = json!({"title": topic});
             title = Some(topic);
         }

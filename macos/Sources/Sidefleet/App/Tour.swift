@@ -28,6 +28,8 @@ enum Tour {
                 ("new-task-verb", .newTask),
                 // opencode's models, searched.
                 ("model-search", .newTask),
+                // The repo menu: recent repos, then pinned ones, and a search for the rest.
+                ("repo-menu", .newTask),
                 // Antigravity on the VPS, with a Gemini model from its Google sign-in; the VPS is short of memory.
                 ("new-task-antigravity", .newTask),
                 ("thread-finished", .thread("demo-checkout")),
@@ -155,6 +157,14 @@ enum Tour {
                 if name == "rename-thread" {
                     captureSheet(folder.appendingPathComponent("\(name)-\(suffix).png"))
                     stores.renamingThread = nil
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
+                if name == "repo-menu" {
+                    stores.repoMenuPreview = true
+                    try? await Task.sleep(for: .seconds(2))
+                    captureWithPopovers(folder.appendingPathComponent("\(name)-\(suffix).png"))
+                    stores.repoMenuPreview = false
                     try? await Task.sleep(for: .seconds(1))
                     continue
                 }

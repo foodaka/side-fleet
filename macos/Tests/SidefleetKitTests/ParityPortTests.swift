@@ -287,6 +287,45 @@ final class RepoSearchTests: XCTestCase {
         XCTAssertTrue(RepoSearch.parts("", terms: ["a"]).isEmpty)
     }
 
+    private let menuRepos = ["acme/api", "acme/billing", "acme/checkout-web", "acme/web-checkout", "jdoe/dotfiles"].map { "github.com/\($0)" } + ["scratch"]
+    private func gh(_ n: String) -> String { "github.com/\(n)" }
+    private func menu(pinned: Set<String> = [], recent: [String] = [], query: String = "", current: String = "", folders: [String: [String]] = [:]) -> [String] {
+        RepoSearch.rows(repos: menuRepos, pinned: pinned, recent: recent, query: query, current: current, folders: folders)
+            .map { "\($0.section.rawValue):\(Format.repoLabel($0.repo))" }
+    }
+
+    func testRecentReposAreNewestFirstAndOnce() {
+        let d = { (s: Double) in Date(timeIntervalSince1970: s) }
+        let runs = [("a", d(1)), ("b", d(3)), ("a", d(4)), ("c", d(2)), ("d", d(0))].map { (repo: $0.0, at: $0.1) }
+        XCTAssertEqual(RepoSearch.recent(runs), ["a", "b", "c"])
+        XCTAssertEqual(RepoSearch.recent(runs, limit: 10), ["a", "b", "c", "d"])
+    }
+
+    func testMenuListsEverythingWhenNothingIsPinned() {
+        XCTAssertEqual(menu(), ["all:acme/api", "all:acme/billing", "all:acme/checkout-web", "all:acme/web-checkout", "all:jdoe/dotfiles", "all:scratch"])
+        XCTAssertEqual(Array(menu(recent: [gh("jdoe/dotfiles")]).prefix(3)), ["recent:jdoe/dotfiles", "other:acme/api", "other:acme/billing"])
+    }
+
+    func testMenuShowsRecentThenPinnedAndLeavesTheRestToSearch() {
+        let pinned: Set = [gh("acme/billing"), gh("acme/api")]
+        let recent = [gh("acme/checkout-web"), gh("acme/api")]
+        XCTAssertEqual(menu(pinned: pinned, recent: recent), ["recent:acme/checkout-web", "recent:acme/api", "pinned:acme/billing"])
+        let rows = RepoSearch.rows(repos: menuRepos, pinned: pinned, recent: recent, query: "")
+        XCTAssertEqual(RepoSearch.hiddenCount(repos: menuRepos, shown: rows, query: ""), 3)
+        XCTAssertEqual(menu(pinned: [gh("acme/billing")], current: "scratch"), ["recent:scratch", "pinned:acme/billing"])
+        XCTAssertEqual(menu(pinned: [gh("gone/pinned"), "scratch"], recent: [gh("gone/repo"), gh("acme/api"), gh("acme/billing"), gh("jdoe/dotfiles")]),
+                       ["recent:acme/api", "recent:acme/billing", "pinned:scratch"], "repos no machine has are skipped")
+    }
+
+    func testMenuSearchPutsNamePrefixesFirstThenReposYouUse() {
+        let pinned: Set = [gh("acme/checkout-web")]
+        XCTAssertEqual(menu(pinned: pinned, query: "web"), ["matches:acme/web-checkout", "matches:acme/checkout-web"])
+        XCTAssertEqual(menu(pinned: pinned, query: "check"), ["matches:acme/checkout-web", "matches:acme/web-checkout"])
+        XCTAssertEqual(menu(query: "acme web"), ["matches:acme/web-checkout", "matches:acme/checkout-web"])
+        XCTAssertEqual(menu(query: "old-name", folders: ["scratch": ["old-name"]]), ["matches:scratch"])
+        XCTAssertEqual(menu(query: "nothing"), [])
+    }
+
     func testChosenFirstThenByName() {
         XCTAssertEqual(RepoSearch.order(["github.com/z/b", "github.com/a/c", "github.com/m/a"], chosen: ["github.com/z/b"]), ["github.com/z/b", "github.com/a/c", "github.com/m/a"])
     }

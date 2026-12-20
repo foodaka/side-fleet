@@ -100,8 +100,8 @@
 	>
 		<div class="flex flex-col gap-3 px-5 pt-5 pb-3">
 			<Dialog.Header class="gap-1">
-				<Dialog.Title>Choose your repos</Dialog.Title>
-				<Dialog.Description>Only these appear in the repo menu when you start a task. Machines still report every checkout.</Dialog.Description>
+				<Dialog.Title>Pin your repos</Dialog.Title>
+				<Dialog.Description>Pinned repos sit at the top of the repo menu when you start a task. Search the menu to find the rest.</Dialog.Description>
 			</Dialog.Header>
 			<div class="relative">
 				<Search class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -127,7 +127,7 @@
 		</div>
 		<div bind:this={list} class="min-h-0 flex-1 overflow-y-auto border-t p-1.5" role="listbox" aria-multiselectable="true">
 			{#each shown as n, i (n)}
-				{#if sections && i === 0}<div class="px-2.5 pt-2 pb-1 text-xs font-medium text-muted-foreground">Chosen</div>{/if}
+				{#if sections && i === 0}<div class="px-2.5 pt-2 pb-1 text-xs font-medium text-muted-foreground">Pinned</div>{/if}
 				{#if sections && !wasAdded(n) && (i === 0 || wasAdded(shown[i - 1]))}<div class="px-2.5 pt-3 pb-1 text-xs font-medium text-muted-foreground">Everything else</div>{/if}
 				{@const where = (fleet.allRepos.get(n) ?? []).filter((w) => w.online).map((w) => w.display_name)}
 				<div

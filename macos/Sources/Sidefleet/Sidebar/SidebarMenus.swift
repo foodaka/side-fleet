@@ -118,7 +118,7 @@ struct AccountMenu: View {
             MenuItem(title: "Settings", symbol: "gearshape") { pick { openSettings() } }
             if user != nil { MenuItem(title: "Your machines…") { pick { stores.machinesOpen = true } } }
             MenuItem(title: "New project…") { pick { stores.newProjectOpen = true } }
-            MenuItem(title: "Choose repos…") { pick { stores.repoPickerOpen = true } }
+            MenuItem(title: "Pin repos…") { pick { stores.repoPickerOpen = true } }
             Divider().padding(.vertical, 4)
             MenuNote("Appearance")
             MenuItem(title: "Match system", checked: stores.prefs.appearance == .system) { stores.prefs.set(\.appearance, .system) }

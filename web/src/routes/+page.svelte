@@ -2,11 +2,9 @@
 	import { goto } from '$app/navigation';
 	import { tick, untrack } from 'svelte';
 	import { projects } from '#lib/sf/projects.svelte';
-	import ProjectIcon from '#lib/sf/ui/ProjectIcon.svelte';
-	import * as Select from '#lib/components/ui/select';
+	import RepoMenu from '#lib/sf/ui/RepoMenu.svelte';
 	import { Kbd } from '#lib/components/ui/kbd';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
-	import FolderPlus from '@lucide/svelte/icons/folder-plus';
 	import Paperclip from '@lucide/svelte/icons/paperclip';
 	import MemoryStick from '@lucide/svelte/icons/memory-stick';
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
@@ -14,7 +12,7 @@
 	import { api } from '#lib/sf/api';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
-	import { AGENTS, MODELS, permsFor, agentName, defaultModel, effortValid, hasAgent, machineModels, modelValid, rel, duration, pct, repoKey, repoLabel, startTime, plural } from '#lib/sf/format';
+	import { AGENTS, MODELS, permsFor, agentName, defaultModel, effortValid, hasAgent, machineModels, modelValid, rel, duration, pct, repoKey, repoLabel, startTime } from '#lib/sf/format';
 	import { topic } from '#lib/sf/topic';
 	import { FALLBACK_ORDER, reviewForRequest, reviewerBlocked, reviewerFor, reviewState, settingChoice } from '#lib/sf/review';
 	import type { AgentId, ReviewSetting } from '#lib/sf/types';
@@ -38,8 +36,6 @@
 	import { MODES } from '#lib/sf/control';
 	import { TextMorph } from 'torph/svelte';
 
-	const PICK = '__pick__';
-	const NEW = '__new__';
 	let task = $state('');
 	const savedAgent: AgentId = AGENTS.some((a) => a.id === load('sidefleet_agent')) ? (load('sidefleet_agent') as AgentId) : 'claude';
 	let agent = $state<AgentId>(savedAgent);
@@ -125,6 +121,8 @@
 		const first = repos.find((r) => online.has(r));
 		if (first) repo = first;
 	});
+	/** The repo menu searches every repo on your machines; the pinned ones (and offline ones you pinned) come first. */
+	const menuRepos = $derived([...new Set([...repos, ...fleet.mine.flatMap((w) => (w.capabilities.repos ?? []).map(repoKey))])]);
 	/** Online machines that have the repo. */
 	const withRepo = $derived(repo ? fleet.myOnline.filter((w) => (w.capabilities.repos ?? []).some((r) => repoKey(r) === repo)) : []);
 	/** ...and the agent, signed in; the machine menu only shows when there is a choice. */
@@ -195,13 +193,6 @@
 	});
 	/** Spell out what a task does until you've run one, and when it isn't the usual: otherwise the box says enough. */
 	const spellOut = $derived(fleet.newHere || !!warning || iso !== 'worktree');
-
-	function pickRepo(v: string) {
-		if (v === PICK) { fleet.pickerOpen = true; return; }
-		if (v === NEW) { fleet.newProjectOpen = true; return; }
-		repo = v;
-		save('sidefleet_repo', v);
-	}
 
 	// When no machine with this repo has the chosen agent, switch to one that does (not remembered).
 	$effect(() => {
@@ -419,19 +410,14 @@
 						/>
 					{/if}
 
-					<Select.Root type="single" value={repo} onValueChange={pickRepo}>
-						<Select.Trigger size="sm" class="h-8 max-w-[15rem] rounded-full border-transparent bg-transparent px-2.5 font-mono text-[12.5px] shadow-none hover:bg-accent dark:bg-transparent dark:hover:bg-accent data-[state=open]:bg-accent [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-60" aria-label="Repo">
-							{#if repo}<ProjectIcon {repo} size={14} />{/if}<span class="truncate">{repoLabel(repo) || 'Choose a repo'}</span>
-						</Select.Trigger>
-						<Select.Content class="max-h-80">
-							{#each repos as r (r)}
-								<Select.Item value={r} label={repoLabel(r)} disabled={!online.has(r)}><ProjectIcon repo={r} size={14} /><span class="font-mono text-[12.5px]">{repoLabel(r)}</span>{#if !online.has(r)}<span class="ml-2 text-xs text-muted-foreground">offline</span>{/if}</Select.Item>
-							{/each}
-							{#if repos.length}<Select.Separator />{/if}
-							<Select.Item value={NEW} label="New project"><FolderPlus class="size-3.5" />New project…</Select.Item>
-							<Select.Item value={PICK} label="Choose repos">{repos.length ? 'Add or remove repos…' : `Choose from ${plural(online.size, 'repo')}…`}</Select.Item>
-						</Select.Content>
-					</Select.Root>
+					<RepoMenu
+						value={repo}
+						repos={menuRepos}
+						onpick={pickCommitted}
+						unavailable={(r) => (online.has(r) ? '' : 'offline')}
+						onnewproject={() => (fleet.newProjectOpen = true)}
+						triggerClass="max-w-[15rem]"
+					/>
 
 					<ComposerOptions
 						{agent}

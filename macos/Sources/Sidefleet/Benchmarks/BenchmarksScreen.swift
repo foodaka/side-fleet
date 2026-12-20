@@ -262,6 +262,13 @@ private struct NewBenchmarkSheet: View {
         return set.sorted()
     }
 
+    /// The repo you're working in: the composer's, else your latest task's, else a pinned one.
+    private var startingRepo: String {
+        let last = stores.newTask.repo
+        let pinned = (stores.fleet.added ?? []).sorted { Format.repoLabel($0) < Format.repoLabel($1) }
+        return ([last] + stores.fleet.taskRepos + pinned).first { repos.contains($0) } ?? repos.first ?? ""
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("New benchmark")
@@ -270,11 +277,8 @@ private struct NewBenchmarkSheet: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
-            Picker("Repository", selection: $repo) {
-                ForEach(repos, id: \.self) { r in
-                    Text(Format.repoLabel(r)).tag(r)
-                }
-            }
+            RepoMenuPill(value: repo, repos: repos, maxLabelWidth: 300, onPick: { repo = $0 })
+                .overlay(Capsule().stroke(SF.border))
 
             TextEditor(text: $task)
                 .font(.body)
@@ -322,7 +326,7 @@ private struct NewBenchmarkSheet: View {
         .padding(20)
         .frame(width: 520)
         .onAppear {
-            if repo.isEmpty, let first = repos.first { repo = first }
+            if repo.isEmpty || !repos.contains(repo) { repo = startingRepo }
         }
     }
 

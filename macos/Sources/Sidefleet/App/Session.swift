@@ -58,6 +58,8 @@ final class Stores {
     var onboardingPreview: OnboardingPreview?
     /// The tour's look at the new-task composer's model search, open with this typed.
     var modelSearchPreview: String?
+    /// The tour's look at the new-task composer's repo menu, open.
+    var repoMenuPreview = false
     /// The same for the sheets the org switcher and the Settings menu open.
     var machinesOpen = false
     var renameOrgOpen = false

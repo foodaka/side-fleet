@@ -485,6 +485,22 @@ fn ask_me_relays_claude_codes_permission_prompts() {
 }
 
 #[test]
+fn opencode_injects_zero_config_ollama_provider() {
+    let cfg = AgentSpec::ollama_opencode_config("ollama/qwen3-coder:32b", Some("gpu-box:11434"))
+        .expect("ollama model should generate provider config");
+    let v: serde_json::Value = serde_json::from_str(&cfg).unwrap();
+    assert_eq!(v["provider"]["ollama"]["npm"], "@ai-sdk/openai-compatible");
+    assert_eq!(v["provider"]["ollama"]["options"]["baseURL"], "http://gpu-box:11434/v1");
+    assert_eq!(v["provider"]["ollama"]["models"]["qwen3-coder:32b"]["name"], "qwen3-coder:32b");
+
+    // Non-ollama models do not inject an ollama provider override.
+    assert!(AgentSpec::ollama_opencode_config("openrouter/deepseek/deepseek-v3", None).is_none());
+
+    let s = AgentSpec { model: "ollama/qwen3-coder:32b".into(), ..agent_spec(Agent::Opencode, "t") };
+    assert!(s.env().iter().any(|(k, _)| *k == "OPENCODE_CONFIG_CONTENT"));
+}
+
+#[test]
 fn claude_code_can_show_html_pages_in_every_mode() {
     for mode in ["acceptEdits", "plan", "bypassPermissions", "default"] {
         let s = AgentSpec { permission_mode: mode.into(), mcp_exe: Some("/opt/sidefleet".into()), ..spec("t") };

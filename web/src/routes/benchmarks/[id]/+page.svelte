@@ -19,6 +19,7 @@
 	import Eye from '@lucide/svelte/icons/eye';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
+	import Gavel from '@lucide/svelte/icons/gavel';
 	import { Button } from '#lib/components/ui/button';
 	import AgentIcon from '#lib/sf/ui/AgentIcon.svelte';
 	import StatusDot from '#lib/sf/ui/StatusDot.svelte';
@@ -31,9 +32,11 @@
 		checksSummary,
 		deleteBenchmark,
 		downloadTrajectories,
+		entryCaveat,
 		entryIsActive,
 		fmtDurationMs,
 		getBenchmark,
+		reviewerLabel,
 		verdictLabel,
 		type BenchmarkDetail,
 		type BenchmarkEntry
@@ -92,14 +95,20 @@
 		ships.sort((a, b) => (a.cost_usd ?? Infinity) - (b.cost_usd ?? Infinity));
 		const best = ships[0];
 		const pct = Math.round(((baseline.cost_usd - best.cost_usd!) / baseline.cost_usd) * 100);
-		return { entry: best, savingsPct: pct };
+		// The notice above the banner already says when reviewers differ; here it only hedges.
+		const caveat = entryCaveat(best, benchmark.judge)?.detail ?? null;
+		return { entry: best, savingsPct: pct, caveat, hedge: caveat !== null || !!benchmark.judges_differ };
 	});
 
 	async function startBaselineReview() {
 		if (!baseline || reviewingBaseline) return;
 		reviewingBaseline = true;
 		try {
-			await api(`/v1/runs/${baseline.run_id}/review`, { method: 'POST', body: '{}' });
+			// Use the benchmark's judge, so the baseline's verdict compares with the others.
+			const judge = benchmark?.judge;
+			const body =
+				judge && judge.agent !== baseline.agent ? { agent: judge.agent, model: judge.model || undefined, effort: judge.effort } : {};
+			await api(`/v1/runs/${baseline.run_id}/review`, { method: 'POST', body: JSON.stringify(body) });
 			toast.success('Review started on baseline');
 			await load();
 		} catch (e) {
@@ -221,7 +230,20 @@
 					{benchmark.task}
 				</p>
 			{/if}
+			{#if benchmark.judge}
+				<div class="flex items-center gap-1.5 text-xs text-muted-foreground">
+					<Gavel class="size-3.5 shrink-0" />
+					<span>Every entry is reviewed by <span class="font-medium text-foreground">{reviewerLabel(benchmark.judge.agent, benchmark.judge.model)}</span></span>
+				</div>
+			{/if}
 		</header>
+
+		{#if benchmark.judges_differ}
+			<div class="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
+				<AlertTriangle class="mt-0.5 size-4 shrink-0" />
+				<span>Different agents reviewed these entries, so their verdicts don't compare directly. Each row says who reviewed it.</span>
+			</div>
+		{/if}
 
 		{#if cheaperShip}
 			<div class="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-800 dark:text-emerald-300">
@@ -229,6 +251,9 @@
 				<span>
 					<strong>{cheaperShip.entry.model || agentName(cheaperShip.entry.agent)}</strong> earned a <strong>Ship</strong> verdict at
 					<strong>{cheaperShip.savingsPct}% lower cost</strong> than baseline ({fmtUsd(cheaperShip.entry.cost_usd ?? 0)} vs {fmtUsd(baseline?.cost_usd ?? 0)}).
+					{#if cheaperShip.hedge}
+						<span class="opacity-80">{cheaperShip.caveat ?? ''} Treat it as a hint.</span>
+					{/if}
 				</span>
 			</div>
 		{/if}
@@ -252,6 +277,7 @@
 					{#each benchmark.entries as e (e.run_id)}
 						{@const checks = checksSummary(e.verdict)}
 						{@const delta = costDelta(e)}
+						{@const caveat = entryCaveat(e, benchmark.judge)}
 						<tr class="hover:bg-muted/30">
 							<td class="px-4 py-3">
 								<div class="flex items-center gap-2">
@@ -264,8 +290,13 @@
 											{/if}
 										</div>
 										<div class="text-xs text-muted-foreground">
-											{agentName(e.agent)}{e.effort ? ` · ${e.effort}` : ''}{!e.used_snapshot ? ' · from HEAD' : ''}
+											{agentName(e.agent)}{e.effort ? ` · ${e.effort}` : ''}
 										</div>
+										{#if caveat}
+											<div class="mt-0.5 inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400" title={caveat.detail}>
+												<AlertTriangle class="size-3" />{caveat.label}
+											</div>
+										{/if}
 									</div>
 								</div>
 							</td>
@@ -381,7 +412,7 @@
 										{#if e.verdict?.summary}
 											<span class="min-w-0 flex-1">
 												<span class="font-medium text-foreground/80">
-													{e.review_agent ? `${agentName(e.review_agent)}:` : 'Review:'}
+													{e.review_agent ? `${reviewerLabel(e.review_agent, e.review_model)}:` : 'Review:'}
 												</span>
 												{e.verdict.summary}
 											</span>
@@ -399,6 +430,7 @@
 		<div class="flex flex-col gap-3 md:hidden">
 			{#each benchmark.entries as e (e.run_id)}
 				{@const delta = costDelta(e)}
+				{@const caveat = entryCaveat(e, benchmark.judge)}
 				<div class="flex flex-col gap-3 rounded-xl border bg-card p-3.5">
 					<div class="flex items-start justify-between gap-2">
 						<div class="flex min-w-0 items-center gap-2">
@@ -413,6 +445,12 @@
 								<div class="text-xs text-muted-foreground">
 									{agentName(e.agent)}{e.effort ? ` · ${e.effort}` : ''}
 								</div>
+								{#if caveat}
+									<!-- No hover on a phone, so the card spells out why. -->
+									<div class="mt-0.5 flex items-start gap-1 text-[11px] text-amber-600 dark:text-amber-400">
+										<AlertTriangle class="mt-px size-3 shrink-0" /><span>{caveat.detail}</span>
+									</div>
+								{/if}
 							</div>
 						</div>
 						<a href="#/runs/{e.run_id}" class="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
@@ -471,7 +509,7 @@
 					{#if e.verdict?.summary}
 						<p class="text-xs leading-relaxed text-muted-foreground">
 							<span class="font-medium text-foreground/80">
-								{e.review_agent ? `${agentName(e.review_agent)}:` : 'Review:'}
+								{e.review_agent ? `${reviewerLabel(e.review_agent, e.review_model)}:` : 'Review:'}
 							</span>
 							{e.verdict.summary}
 						</p>

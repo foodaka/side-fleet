@@ -69,6 +69,8 @@ enum Tour {
                 ("usage", .usage),
                 ("benchmarks", .benchmarks),
                 ("benchmark-detail", .benchmark("demo-benchmark-1")),
+                // An older benchmark whose entries had different reviewers: the notice and a caveat.
+                ("benchmark-mixed-reviewers", .benchmark("demo-benchmark-2")),
                 ("rooms", .rooms),
                 ("room", .room("room-applepay")),
                 ("team", .team),

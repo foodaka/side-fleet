@@ -122,6 +122,27 @@ pub struct BenchmarkEntry {
     pub diff_added: i64,
     pub diff_removed: i64,
     pub used_snapshot: bool,
+    /// Whether this entry's review came from the benchmark's judge. Absent when
+    /// the benchmark has no fixed judge or the entry has no review yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge_matches: Option<bool>,
+    /// The reviewer was the same agent and model that did the work.
+    #[serde(default)]
+    pub self_judged: bool,
+    /// Whether this entry started from the same files as the baseline. Absent
+    /// when that isn't known (runs from workers that don't report it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_start: Option<bool>,
+}
+
+/// The one reviewer that judges every entry in a benchmark.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Judge {
+    pub agent: Agent,
+    /// Empty means the agent's default model.
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,6 +155,13 @@ pub struct BenchmarkDetail {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<Value>,
+    /// The fixed judge, for benchmarks made since judges were fixed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge: Option<Judge>,
+    /// True when the finished reviews came from more than one agent or model, so
+    /// their verdicts don't compare directly.
+    #[serde(default)]
+    pub judges_differ: bool,
     pub created_at: DateTime<Utc>,
     pub entries: Vec<BenchmarkEntry>,
 }
@@ -166,6 +194,41 @@ struct ParsedTarget {
     agent: Agent,
     model: String,
     effort: Option<String>,
+}
+
+/// Turn the requested reviewer into the one judge every entry gets. An explicit
+/// agent or "off" is kept. "auto" becomes a fixed agent from [`review::choose_judge`],
+/// checked against the machines the entries are pinned to, or the caller's online
+/// machines for any entry that isn't pinned.
+async fn resolve_judge(
+    state: &AppState,
+    caller: &Caller,
+    requested: ReviewSetting,
+    entry_agents: &[Agent],
+    pins: &[Option<String>],
+) -> sqlx::Result<ReviewSetting> {
+    if !matches!(requested, ReviewSetting::Auto) {
+        return Ok(requested);
+    }
+    let org = caller.org_id();
+    let mut machines: Vec<String> = pins.iter().flatten().cloned().collect();
+    if pins.iter().any(Option::is_none) || pins.is_empty() {
+        for w in db::list_workers(&state.pool, org).await? {
+            if db::is_online(w.last_heartbeat_at) && db::worker_owner(&state.pool, org, &w.id).await? == caller.user_id() {
+                machines.push(w.id);
+            }
+        }
+    }
+    machines.sort();
+    machines.dedup();
+    let mut runnable = Vec::with_capacity(machines.len());
+    for m in &machines {
+        if let Some((_, caps)) = review::worker_info(&state.pool, org, m).await? {
+            runnable.push(review::runnable_reviewers(&state.pool, org, m, &caps).await?.0);
+        }
+    }
+    let agent = review::choose_judge(entry_agents, &runnable);
+    Ok(ReviewSetting::Agent { agent, model: db::default_model(agent).to_string(), effort: None })
 }
 
 fn parse_targets(raw: &[ReplayTarget]) -> Result<Vec<ParsedTarget>, ApiError> {
@@ -209,7 +272,6 @@ async fn replay_run(
         None => ReviewSetting::Auto,
         Some(v) => review::parse_setting(v).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?,
     };
-    let stored_reviewer = reviewer.to_stored();
 
     let org = caller.org_id();
     let Some(source) = db::get_run(&state.pool, org, id).await? else {
@@ -275,6 +337,9 @@ async fn replay_run(
             .cloned();
         plan.push((t, pinned, commit));
     }
+    let entry_agents: Vec<Agent> = std::iter::once(source.agent).chain(targets.iter().map(|t| t.agent)).collect();
+    let pins: Vec<Option<String>> = plan.iter().map(|(_, p, _)| p.clone()).collect();
+    let stored_reviewer = resolve_judge(&state, &caller, reviewer, &entry_agents, &pins).await?.to_stored();
 
     let benchmark_id = Uuid::new_v4();
     let mut tx = state.pool.begin().await?;
@@ -420,7 +485,6 @@ async fn create_benchmark(
         None => ReviewSetting::Auto,
         Some(v) => review::parse_setting(v).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?,
     };
-    let stored_reviewer = reviewer.to_stored();
 
     let org = caller.org_id();
     let explicit_worker = req.worker_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -437,6 +501,10 @@ async fn create_benchmark(
             }
         }
     }
+
+    let entry_agents: Vec<Agent> = targets.iter().map(|t| t.agent).collect();
+    let pins = vec![explicit_worker.map(str::to_string); targets.len()];
+    let stored_reviewer = resolve_judge(&state, &caller, reviewer, &entry_agents, &pins).await?.to_stored();
 
     let benchmark_id = Uuid::new_v4();
     let run_ids: Vec<Uuid> = (0..targets.len()).map(|_| Uuid::new_v4()).collect();
@@ -646,7 +714,8 @@ async fn load_benchmark_with_overrides(
 
     let run_rows = sqlx::query(
         "SELECT br.run_id, br.is_baseline, br.position,
-                r.agent, r.model, r.effort, r.status, r.created_at, r.started_at, r.finished_at, r.fork_commit
+                r.agent, r.model, r.effort, r.status, r.created_at, r.started_at, r.finished_at, r.fork_commit,
+                r.forked_from
          FROM benchmark_runs br
          JOIN runs r ON r.id = br.run_id
          WHERE br.benchmark_id = $1 AND r.org_id = $2
@@ -658,6 +727,8 @@ async fn load_benchmark_with_overrides(
     .await?;
 
     let mut entries = Vec::with_capacity(run_rows.len());
+    // Per entry: the tree it started from, whether it's a replay fork, and whether the fork had a snapshot.
+    let mut starts: Vec<(Option<String>, bool, bool)> = Vec::with_capacity(run_rows.len());
     for rr in run_rows {
         let run_id: Uuid = rr.get("run_id");
         let is_baseline: bool = rr.get("is_baseline");
@@ -672,6 +743,7 @@ async fn load_benchmark_with_overrides(
         let started_at: Option<DateTime<Utc>> = rr.get("started_at");
         let finished_at: Option<DateTime<Utc>> = rr.get("finished_at");
         let fork_commit: Option<String> = rr.get("fork_commit");
+        let forked_from: Option<Uuid> = rr.get("forked_from");
         let duration_ms = match (started_at, finished_at) {
             (Some(s), Some(f)) => Some((f - s).num_milliseconds().max(0)),
             _ => None,
@@ -736,8 +808,33 @@ async fn load_benchmark_with_overrides(
             diff_added,
             diff_removed,
             used_snapshot: is_baseline || fork_commit.is_some(),
+            judge_matches: None,
+            self_judged: false,
+            same_start: None,
         });
+        starts.push((start_tree(&state.pool, run_id).await?, forked_from.is_some(), fork_commit.is_some()));
     }
+
+    let judge = match review::ReviewSetting::from_stored(b.get::<Option<Value>, _>("reviewer").as_ref()) {
+        review::ReviewSetting::Agent { agent, model, effort } => Some(Judge { agent, model, effort }),
+        _ => None,
+    };
+    let base_tree = entries.iter().zip(&starts).find(|(e, _)| e.is_baseline).and_then(|(_, s)| s.0.clone());
+    for (e, (tree, is_replay, forked)) in entries.iter_mut().zip(starts) {
+        e.same_start = same_start(e.is_baseline, base_tree.as_deref(), tree.as_deref(), is_replay, forked);
+        if let (Some(ra), Some(rm)) = (e.review_agent, e.review_model.as_deref()) {
+            e.self_judged = ra == e.agent && rm == e.model;
+            e.judge_matches = judge.as_ref().map(|j| judge_is(j, ra, rm));
+        }
+    }
+    let mut reviewers: Vec<(Agent, &str)> = entries
+        .iter()
+        .filter(|e| e.verdict.is_some())
+        .filter_map(|e| Some((e.review_agent?, e.review_model.as_deref()?)))
+        .collect();
+    reviewers.sort_by(|a, b| (a.0.as_str(), a.1).cmp(&(b.0.as_str(), b.1)));
+    reviewers.dedup();
+    let judges_differ = reviewers.len() > 1;
 
     Ok(Some(BenchmarkDetail {
         id: b.get("id"),
@@ -746,9 +843,44 @@ async fn load_benchmark_with_overrides(
         task: b.get("task"),
         title: b.get("title"),
         reviewer: b.get("reviewer"),
+        judge,
+        judges_differ,
         created_at: b.get("created_at"),
         entries,
     }))
+}
+
+/// Whether `model` from a review run is the judge's model (an empty judge model
+/// means the agent's default).
+fn judge_is(judge: &Judge, agent: Agent, model: &str) -> bool {
+    let want = if judge.model.is_empty() { db::default_model(judge.agent) } else { judge.model.as_str() };
+    judge.agent == agent && want == model
+}
+
+/// Whether an entry started from the baseline's files. Trees compare exactly when
+/// both runs reported one. Without them, a replay fork that started from the
+/// baseline's snapshot did, and one that started from HEAD may not have; a
+/// new-task entry is unknown.
+fn same_start(is_baseline: bool, base_tree: Option<&str>, tree: Option<&str>, is_replay: bool, forked: bool) -> Option<bool> {
+    if is_baseline {
+        return Some(true);
+    }
+    match (base_tree, tree) {
+        (Some(a), Some(b)) => Some(a == b),
+        _ if is_replay => Some(forked),
+        _ => None,
+    }
+}
+
+/// The tree a run's first turn started from, from its first `snapshot` event.
+async fn start_tree(pool: &PgPool, run_id: Uuid) -> sqlx::Result<Option<String>> {
+    let tree: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT payload->>'before_tree' FROM run_events WHERE run_id = $1 AND kind = 'snapshot' ORDER BY seq ASC LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(tree.flatten().filter(|t| (40..=64).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit())))
 }
 
 async fn load_run_usage_totals(

@@ -1260,7 +1260,8 @@ async fn record_changes(
     let mut events = Vec::new();
     if let Some(before_commit) = before_commit {
         match snapshot::keep(cwd, &after, &snapshot::ref_name(root_id, run_id, "after")).await {
-            Ok(c) => events.push(NewEvent { kind: "snapshot".into(), payload: json!({"before": before_commit, "after": c}) }),
+            // before_tree lets the control plane tell whether two runs started from the same files.
+            Ok(c) => events.push(NewEvent { kind: "snapshot".into(), payload: json!({"before": before_commit, "after": c, "before_tree": before.tree}) }),
             Err(e) => tracing::warn!(error = %format!("{e:#}"), "keeping the snapshot failed"),
         }
     }
@@ -1469,7 +1470,7 @@ async fn run_restore(client: &ControlClient, run: &Run, root_id: Uuid, cwd: &Pat
     snapshot::restore(cwd, &target).await.context("restoring the snapshot")?;
     let after = diff::snapshot(cwd).await?;
     let after_commit = snapshot::keep(cwd, &after, &snapshot::ref_name(root_id, run.id, "after")).await?;
-    let mut events = vec![NewEvent { kind: "snapshot".into(), payload: json!({"before": before_commit, "after": after_commit}) }];
+    let mut events = vec![NewEvent { kind: "snapshot".into(), payload: json!({"before": before_commit, "after": after_commit, "before_tree": before.tree}) }];
     if let Some(payload) = diff::diff_event(cwd, base.as_ref(), &before, &after).await {
         events.push(NewEvent { kind: "diff".into(), payload });
     }

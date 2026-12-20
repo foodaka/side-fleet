@@ -153,6 +153,27 @@ struct BenchmarksScreen: View {
                 Text(Format.repoLabel(bench.repo))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let judge = bench.judge {
+                    Label {
+                        Text("Every entry is reviewed by ") + Text(Format.agentModel(judge.agent, judge.model)).foregroundStyle(.primary)
+                    } icon: {
+                        Image(systemName: "checkmark.seal")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            if bench.judgesDiffer == true {
+                Label(
+                    "Different agents reviewed these entries, so their verdicts don't compare directly. Each entry says who reviewed it.",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(.callout)
+                .foregroundStyle(.orange)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
             }
 
             VStack(spacing: 8) {
@@ -187,8 +208,16 @@ struct BenchmarksScreen: View {
                             }
                             .buttonStyle(.borderless)
                         }
+                        if let caveat = entry.caveat(judge: bench.judge) {
+                            Label(caveat.label, systemImage: "exclamationmark.triangle")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .help(caveat.detail)
+                        }
                         if let summary = entry.verdict?.summary, !summary.isEmpty {
-                            Text(summary)
+                            // Name the reviewer, so verdicts from different reviewers aren't read as one scale.
+                            (Text(entry.reviewAgent.map { "\(Format.agentModel($0, entry.reviewModel ?? "")): " } ?? "").foregroundStyle(.primary)
+                                + Text(summary))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

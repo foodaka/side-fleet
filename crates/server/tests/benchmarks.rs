@@ -260,6 +260,13 @@ async fn replay_compare_and_export_trajectories_and_preferences() {
     assert_eq!(d_entries[1]["verdict"]["verdict"], "ship");
     assert!(d_entries[1]["cost_usd"].as_f64().unwrap() > 0.0);
     assert_eq!(d_entries[2]["status"], "failed");
+    // The explicit reviewer is the judge, and the opencode entry's review came from it.
+    assert_eq!(detail["judge"]["agent"], "claude");
+    assert_eq!(detail["judge"]["model"], "sonnet");
+    assert_eq!(detail["judges_differ"], false);
+    assert_eq!(d_entries[1]["judge_matches"], true);
+    // Forks from the baseline's snapshot started where it did.
+    assert_eq!(d_entries[1]["same_start"], true);
 
     // 6) List benchmarks filtered by repo.
     let listed: Value = http
@@ -368,4 +375,100 @@ async fn create_benchmark_from_new_task_queues_all_targets_with_baseline() {
     assert_eq!(entries[1]["is_baseline"], false);
     assert_eq!(entries[1]["agent"], "opencode");
     assert_eq!(entries[1]["status"], "queued");
+}
+
+#[tokio::test]
+async fn new_task_benchmark_has_one_judge_for_every_entry() {
+    let env = TestEnv::start().await;
+    let http = Client::new();
+    register_worker(&http, &env.base_url, "box-1").await;
+
+    let resp = http
+        .post(format!("{}/v1/benchmarks", env.base_url))
+        .bearer_auth(DEV_KEY)
+        .json(&json!({
+            "repo": "acme/app",
+            "task": "Add rate limiting to POST /v1/login",
+            "targets": [
+                { "agent": "claude", "model": "sonnet" },
+                { "agent": "opencode", "model": "openrouter/deepseek/deepseek-v3" },
+                { "agent": "codex", "model": "" }
+            ],
+            "reviewer": "auto",
+            "permission_mode": "acceptEdits"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let created: Value = resp.json().await.unwrap();
+    // Every agent the machine has is an entry, so "auto" settles on the first in
+    // fallback order: Codex judges all three, its own entry included.
+    assert_eq!(created["judge"]["agent"], "codex");
+    let ids: Vec<String> = created["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["run_id"].as_str().unwrap().to_string())
+        .collect();
+
+    let tree_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let tree_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let (mut work_done, mut reviews_done) = (0, 0);
+    while work_done + reviews_done < 6 {
+        let claimed = claim_next(&http, &env.base_url, "box-1").await;
+        let id = claimed["id"].as_str().expect("a queued run to claim").to_string();
+        if claimed["review_of"].is_null() {
+            // The codex entry started from different files than the other two.
+            let tree = if id == ids[2] { tree_b } else { tree_a };
+            post_events(
+                &http,
+                &env.base_url,
+                "box-1",
+                &id,
+                json!([{ "kind": "snapshot", "payload": {
+                    "before": "1111111111111111111111111111111111111111",
+                    "after": "2222222222222222222222222222222222222222",
+                    "before_tree": tree
+                } }]),
+            )
+            .await;
+            finish_run(&http, &env.base_url, "box-1", &id, "succeeded", json!({ "usage": { "input": 100, "output": 10 } })).await;
+            work_done += 1;
+        } else {
+            assert_eq!(claimed["agent"], "codex", "every entry is reviewed by the judge");
+            let verdict = json!({ "verdict": "ship", "summary": "Looks right.", "reasons": [], "checks": [] });
+            post_events(
+                &http,
+                &env.base_url,
+                "box-1",
+                &id,
+                json!([{ "kind": "assistant_text", "payload": { "text": format!("```json\n{verdict}\n```") } }]),
+            )
+            .await;
+            finish_run(&http, &env.base_url, "box-1", &id, "succeeded", json!({})).await;
+            reviews_done += 1;
+        }
+    }
+
+    let detail: Value = http
+        .get(format!("{}/v1/benchmarks/{}", env.base_url, created["id"].as_str().unwrap()))
+        .bearer_auth(DEV_KEY)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(detail["judges_differ"], false);
+    let entries = detail["entries"].as_array().unwrap();
+    for e in entries {
+        assert_eq!(e["review_agent"], "codex");
+        assert_eq!(e["judge_matches"], true);
+    }
+    assert_eq!(entries[0]["self_judged"], false);
+    assert_eq!(entries[2]["self_judged"], true, "codex judged its own entry");
+    assert_eq!(entries[0]["same_start"], true);
+    assert_eq!(entries[1]["same_start"], true);
+    assert_eq!(entries[2]["same_start"], false);
 }

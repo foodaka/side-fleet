@@ -63,6 +63,10 @@ enum Tour {
                 ("machines", .machines),
                 // Signing Claude Code in on a machine, at the step that asks for the code.
                 ("sign-in", .machines),
+                // Claude Code's one-year sign-in, before it starts: what it means.
+                ("sign-in-year", .machines),
+                // Removing the Mac mini's one-year sign-in, before it goes.
+                ("sign-in-remove", .machines),
                 ("overview", .overview),
                 // Watch mode's card: what Balanced would have asked about or stopped.
                 ("overview-insight", .overview),
@@ -110,6 +114,8 @@ enum Tour {
                     stores.renamingThread = ThreadRename(id: "demo-checkout", title: shown)
                 }
                 if name == "sign-in" { stores.signInTarget = SignInTarget(workerID: "hetzner-vps", machine: "Hetzner VPS", agent: .claude) }
+                if name == "sign-in-year" { stores.signInTarget = SignInTarget(workerID: "hetzner-vps", machine: "Hetzner VPS", agent: .claude, mode: .longLived) }
+                if name == "sign-in-remove" { stores.signInTarget = SignInTarget(workerID: "mac-mini", machine: "Mac mini", agent: .claude, mode: .signOut) }
                 if name == "new-task-suspended" {
                     _ = try? await stores.api.suspendAgent("ag-mac-codex", reason: "Pushed to main twice without review.", revokeCredentials: false, cancelRunning: false)
                     await stores.fleet.refresh()
@@ -138,7 +144,7 @@ enum Tour {
                 stores.route = route
                 // The sign-in sheet reaches the step that asks for the code after a few seconds.
                 try? await Task.sleep(for: .seconds(name == "sign-in" ? 6 : name == "sidebar-projects" ? 3.5 : 2.5))
-                if name == "sign-in" {
+                if name.hasPrefix("sign-in") {
                     captureSheet(folder.appendingPathComponent("\(name)-\(suffix).png"))
                     stores.signInTarget = nil
                     try? await Task.sleep(for: .seconds(1))

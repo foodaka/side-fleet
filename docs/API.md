@@ -553,16 +553,28 @@ soon as it ends. If the agent turns out to be signed in already, the worker says
 sign-in: starting one can drop the login an agent has (Codex's does). opencode can't be signed in
 from the page (its sign-in asks for a provider first).
 
+Claude Code also has a one-year sign-in (`mode: "long_lived"`), for machines that sign in again
+too often. The worker runs `claude setup-token` the same way, then saves the token it prints in its
+own settings file (`worker.env`, readable only by its user) as `CLAUDE_CODE_OAUTH_TOKEN`, and starts
+Claude Code with it from then on. Claude Code uses that token before its own login. This is the one
+credential Sidefleet keeps, and only on the machine: it is never logged or sent to the control
+plane. `capabilities.claude_token` `{saved_at?, by?, removable}` says that the machine has one,
+when it was saved and by whom (their login), and whether Sidefleet can remove it (false when it is
+set somewhere else, like the service's environment). `mode: "sign_out"` takes it out of
+`worker.env`; the token itself stays valid until it expires, since Claude Code has no command
+that cancels one. Signing in the regular way while a token is saved replaces it: the token goes
+once the sign-in works. `capabilities.can_keep_signed_in` says the machine's Sidefleet can do both.
+
 | Method | Path | |
 |---|---|---|
-| `POST` | `/v1/workers/:id/sign-in` `{agent}` | the machine's owner: `201` with the sign-in (below). `409` for a machine whose Sidefleet can't sign in yet (`capabilities.can_sign_in`) |
-| `GET` | `/v1/sign-ins/:id` | `{id, agent, machine, worker_id, state, link, user_code, message, resumed, manual}`. `state` goes `waiting` → `starting` → `link` (open `link`; type `user_code` there if set) → `needs_code` → `working` → `done` or `failed` (`message` says why). `resumed` counts the tasks that waited for this agent. `manual` is the command to run on the machine instead |
+| `POST` | `/v1/workers/:id/sign-in` `{agent, mode?}` | the machine's owner: `201` with the sign-in (below). `mode` is `login` (the default), or for Claude Code `long_lived` or `sign_out`. `409` for a machine whose Sidefleet can't sign in yet (`capabilities.can_sign_in`), or can't keep a one-year sign-in (`capabilities.can_keep_signed_in`) |
+| `GET` | `/v1/sign-ins/:id` | `{id, agent, mode, machine, worker_id, state, link, user_code, message, resumed, signed_in, manual}`. `state` goes `waiting` → `starting` → `link` (open `link`; type `user_code` there if set) → `needs_code` → `working` → `done` or `failed` (`message` says why). `resumed` counts the tasks that waited for this agent. After `sign_out`, `signed_in` says whether Claude Code is still signed in on the machine with its own login. `manual` is the command to run on the machine instead |
 | `POST` | `/v1/sign-ins/:id/code` `{code}` | the code the sign-in page shows |
 | `POST` | `/v1/sign-ins/:id/cancel` | give up |
 
 A sign-in nobody finishes ends after five minutes. Workers pick sign-ins up from their held claim
-(they send `sign_in` in `kinds` and may get `202 {sign_ins: [{id, agent}]}`) or the heartbeat's
-`sign_ins`, report with `POST /v1/worker/sign-ins/:id` `{state, link?, user_code?, message?}` and read
+(they send `sign_in` in `kinds` and may get `202 {sign_ins: [{id, agent, mode, by?}]}`) or the heartbeat's
+`sign_ins`, report with `POST /v1/worker/sign-ins/:id` `{state, link?, user_code?, message?, signed_in?}` and read
 a pasted code (handed over once) or a cancel from `GET /v1/worker/sign-ins/:id`.
 
 ## Cross-model review

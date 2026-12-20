@@ -128,6 +128,9 @@ pub struct WorkerConfig {
     pub approval_exe: Option<PathBuf>,
     /// How long a tool call waits for someone to approve it before it is denied.
     pub approval_timeout: Duration,
+    /// The worker's settings file (`worker.env`), where Claude Code's one-year token is kept.
+    /// None: the page can't give this machine one.
+    pub env_file: Option<PathBuf>,
 }
 
 impl WorkerConfig {
@@ -152,6 +155,8 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
     let mut caps = detect::detect_all(&detect_opts).await;
     caps.slots = Some(Slots { parallel: cfg.parallel.max(1), active: 0 });
     caps.can_sign_in = true;
+    caps.can_keep_signed_in = cfg.env_file.is_some();
+    caps.claude_token = crate::claude_token::status(cfg.env_file.as_deref());
     // An agent whose start-up sign-in check failed on an expired sign-in takes no tasks.
     if let Some(c) = &caps.agents.claude {
         if let Some(msg) = c.sign_in_error.as_deref().and_then(|e| sidefleet_core::auth_failure(Agent::Claude, e)) {
@@ -1205,10 +1210,10 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
 fn start_sign_ins(client: &ControlClient, cfg: &WorkerConfig, caps: &Arc<Mutex<Capabilities>>, jobs: Vec<sidefleet_core::SignInJob>, signed_in: &Arc<tokio::sync::Notify>) {
     for job in jobs {
         let bin = cfg.bins().of(job.agent).to_string();
-        tracing::info!(agent = %job.agent, "signing in, as asked on the page");
-        let (client, caps, signed_in) = (client.clone(), caps.clone(), signed_in.clone());
+        tracing::info!(agent = %job.agent, mode = job.mode.as_str(), "signing in, as asked on the page");
+        let (client, caps, signed_in, env_file) = (client.clone(), caps.clone(), signed_in.clone(), cfg.env_file.clone());
         tokio::spawn(async move {
-            if signin::run(client, job, bin, caps).await {
+            if signin::run(client, job, bin, caps, env_file).await {
                 signed_in.notify_waiters();
             }
         });

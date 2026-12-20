@@ -9,6 +9,10 @@
 //! the link it prints (opened in the person's browser), and a code they paste back if the
 //! CLI asks for one. The link and the code are never logged or written anywhere, and the
 //! worker never reads or writes the agent's credential files: only its CLI does.
+//!
+//! One exception, which the person picks: Claude Code's one-year sign-in
+//! ([`SignInMode::LongLived`]) runs `claude setup-token`, and the token it prints is saved in
+//! this machine's Sidefleet settings file ([`crate::claude_token`]), never sent anywhere.
 
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
@@ -16,7 +20,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use chrono::Utc;
-use sidefleet_core::{Agent, Capabilities, SignInJob, SignInUpdate, SignedOut};
+use sidefleet_core::{Agent, Capabilities, SignInJob, SignInMode, SignInUpdate, SignedOut};
 use tokio::sync::{mpsc, Mutex};
 
 use crate::client::ControlClient;
@@ -107,6 +111,11 @@ pub async fn recheck(caps: &Mutex<Capabilities>, bins: Bins<'_>) -> bool {
     let agents: Vec<Agent> = caps.lock().await.signed_out.iter().map(|s| s.agent).collect();
     let mut cleared = false;
     for a in agents {
+        // With a one-year token, `claude auth status` says signed in without checking it, and a
+        // token that stopped working doesn't start again by itself: it waits for a sign-in.
+        if a == Agent::Claude && crate::claude_token::current().is_some() {
+            continue;
+        }
         if signed_in(a, bins.of(a)).await {
             tracing::info!(agent = %a, "signed in again");
             cleared |= clear(&mut *caps.lock().await, a);
@@ -120,13 +129,25 @@ pub async fn recheck(caps: &Mutex<Capabilities>, bins: Bins<'_>) -> bool {
 /// The arguments of `agent`'s own sign-in. Codex uses device sign-in, which works on a
 /// machine without a browser; Antigravity's terminal sign-in prints a Google link and
 /// asks for the code the page shows after it, then exits.
-fn sign_in_args(agent: Agent) -> Option<&'static [&'static str]> {
+fn sign_in_args(agent: Agent, mode: SignInMode) -> Option<&'static [&'static str]> {
+    if mode == SignInMode::LongLived {
+        return (agent == Agent::Claude).then_some(&["setup-token"]);
+    }
     match agent {
         Agent::Claude => Some(&["auth", "login"]),
         Agent::Codex => Some(&["login", "--device-auth"]),
         Agent::Antigravity => Some(&["acp", "--login"]),
         // Its sign-in asks which provider first, interactively.
         Agent::Opencode => None,
+    }
+}
+
+/// The command a sign-in runs, as the person would type it.
+fn command_text(job: &SignInJob) -> &'static str {
+    if job.mode == SignInMode::LongLived {
+        "claude setup-token"
+    } else {
+        job.agent.sign_in_command()
     }
 }
 
@@ -155,36 +176,97 @@ pub fn asks_for_code(text: &str) -> bool {
     (l.contains("paste") || l.contains("enter")) && l.contains("code")
 }
 
-/// Sign `job.agent` in on this machine, relaying to the control plane, and clear its mark
-/// when it works. Runs to the end (success, failure, cancel or the time limit); true when
-/// the agent is signed in.
-pub async fn run(client: ControlClient, job: SignInJob, bin: String, caps: std::sync::Arc<Mutex<Capabilities>>) -> bool {
-    let update = |state: &str, link: Option<String>, user_code: Option<String>, message: Option<String>| SignInUpdate {
-        state: state.into(),
-        link,
-        user_code,
-        message,
+/// Sign `job.agent` in on this machine (or, for [`SignInMode::SignOut`], remove its one-year
+/// token), relaying to the control plane, and set its mark to match. Runs to the end
+/// (success, failure, cancel or the time limit); true when the agent is signed in.
+/// `env_file` is the worker's settings file, where a one-year token is kept.
+pub async fn run(client: ControlClient, job: SignInJob, bin: String, caps: std::sync::Arc<Mutex<Capabilities>>, env_file: Option<std::path::PathBuf>) -> bool {
+    let env_file = env_file.as_deref();
+    let result = match (job.agent, job.mode) {
+        (_, SignInMode::Login) => login(&client, &job, &bin, env_file).await,
+        (Agent::Claude, SignInMode::LongLived) => long_lived(&client, &job, &bin, env_file).await,
+        (Agent::Claude, SignInMode::SignOut) => sign_out(&bin, env_file).await,
+        (a, _) => Err(format!("{} has no one-year sign-in.", a.display_name())),
     };
-    // Already signed in (signed in on the machine meanwhile, or a mark that was wrong): say so
-    // and run nothing. Starting a sign-in can drop the login an agent has (Codex's does).
-    let result = if signed_in(job.agent, &bin).await { Ok(()) } else { sign_in(&client, &job, &bin).await };
-    let ok = match &result {
-        Ok(()) => signed_in(job.agent, &bin).await,
-        Err(_) => false,
+    let mut caps_now = caps.lock().await;
+    if job.agent == Agent::Claude {
+        caps_now.claude_token = crate::claude_token::status(env_file);
+    }
+    let (ok, last) = match result {
+        Ok(signed_in) => {
+            if signed_in {
+                clear(&mut caps_now, job.agent);
+            } else if job.mode == SignInMode::SignOut {
+                mark(&mut caps_now, job.agent, "Signed out: the one-year sign-in was removed from this machine.");
+            }
+            let in_now = (job.mode == SignInMode::SignOut).then_some(signed_in);
+            (signed_in, SignInUpdate { state: "done".into(), signed_in: in_now, ..Default::default() })
+        }
+        Err(why) => (false, SignInUpdate { state: "failed".into(), message: Some(why), ..Default::default() }),
     };
-    let last = if ok {
-        clear(&mut *caps.lock().await, job.agent);
-        update("done", None, None, None)
-    } else {
-        let why = match result {
-            Err(e) => e,
-            Ok(()) => format!("{} still isn't signed in on this machine.", job.agent.display_name()),
-        };
-        update("failed", None, None, Some(why))
-    };
-    tracing::info!(agent = %job.agent, ok, "sign-in from the page ended");
+    drop(caps_now);
+    tracing::info!(agent = %job.agent, mode = job.mode.as_str(), ok, "sign-in from the page ended");
     let _ = client.sign_in_update(job.id, &last).await;
     ok
+}
+
+/// Where a one-year token came from, when it isn't Sidefleet's to remove.
+const SET_ELSEWHERE: &str = "This machine runs Claude Code with a CLAUDE_CODE_OAUTH_TOKEN set outside Sidefleet (in the environment it was started with), which Claude Code uses before any other sign-in. Remove it where it is set and restart Sidefleet.";
+
+/// The agent's own sign-in. Ok(true) once it is signed in.
+async fn login(client: &ControlClient, job: &SignInJob, bin: &str, env_file: Option<&std::path::Path>) -> Result<bool, String> {
+    let token = (job.agent == Agent::Claude).then(|| crate::claude_token::status(env_file)).flatten();
+    match token {
+        // Already signed in (signed in on the machine meanwhile, or a mark that was wrong): say
+        // so and run nothing. Starting a sign-in can drop the login an agent has (Codex's does).
+        None => {
+            if !signed_in(job.agent, bin).await {
+                sign_in(client, job, bin).await?;
+            }
+        }
+        // Claude Code uses a one-year token before its own login. The person picked the regular
+        // sign-in, so the token goes once that works.
+        Some(t) if t.removable => {
+            sign_in(client, job, bin).await?;
+            let path = env_file.expect("a removable token is in the settings file");
+            crate::claude_token::remove(path).map_err(|e| format!("Signed in, but could not take the one-year token out of {}: {e}", path.display()))?;
+        }
+        Some(_) => return Err(SET_ELSEWHERE.into()),
+    }
+    if signed_in(job.agent, bin).await {
+        Ok(true)
+    } else {
+        Err(format!("{} still isn't signed in on this machine.", job.agent.display_name()))
+    }
+}
+
+/// `claude setup-token`, and the token it prints saved in the settings file.
+async fn long_lived(client: &ControlClient, job: &SignInJob, bin: &str, env_file: Option<&std::path::Path>) -> Result<bool, String> {
+    let Some(path) = env_file else {
+        return Err("This machine's Sidefleet has no settings file to keep the token in. Run `claude setup-token` there and set CLAUDE_CODE_OAUTH_TOKEN for Sidefleet.".into());
+    };
+    let output = sign_in(client, job, bin).await?;
+    let Some(token) = crate::claude_token::find_token(&output) else {
+        return Err("`claude setup-token` finished without printing a token. Try again, or run it on this machine.".into());
+    };
+    crate::claude_token::save(path, &token, job.by.as_deref(), Utc::now()).map_err(|e| format!("Could not save the token in {}: {e}", path.display()))?;
+    tracing::info!(file = %path.display(), "saved a one-year Claude Code token");
+    Ok(true)
+}
+
+/// Take the one-year token off this machine. Ok(whether Claude Code is still signed in, with
+/// its own login).
+async fn sign_out(bin: &str, env_file: Option<&std::path::Path>) -> Result<bool, String> {
+    match crate::claude_token::status(env_file) {
+        None => {}
+        Some(t) if t.removable => {
+            let path = env_file.expect("a removable token is in the settings file");
+            crate::claude_token::remove(path).map_err(|e| format!("Could not take the token out of {}: {e}", path.display()))?;
+            tracing::info!(file = %path.display(), "removed the one-year Claude Code token");
+        }
+        Some(_) => return Err(SET_ELSEWHERE.into()),
+    }
+    Ok(signed_in(Agent::Claude, bin).await)
 }
 
 /// Start `agent`'s sign-in in a pseudo-terminal: the process, what it prints, and a way to
@@ -196,8 +278,12 @@ fn open_sign_in(agent: Agent, bin: &str, args: &[&str]) -> Result<(tokio::proces
     let (master, slave): (OwnedFd, OwnedFd) = (pty.master, pty.slave);
     let fd = |f: &OwnedFd| f.try_clone().map(Stdio::from).map_err(|e| format!("Could not set up the sign-in: {e}"));
     let mut cmd = crate::detect::agent_command(bin);
+    // Claude Code's sign-ins make a new login or token: the one it may have doesn't matter.
+    if agent == Agent::Claude {
+        cmd.env_remove(crate::claude_token::VAR);
+    }
     cmd.args(args).stdin(fd(&slave)?).stdout(fd(&slave)?).stderr(fd(&slave)?).process_group(0).kill_on_drop(true);
-    let child = cmd.spawn().map_err(|e| format!("Could not start `{}`: {e}", agent.sign_in_command()))?;
+    let child = cmd.spawn().map_err(|e| format!("Could not start {}'s sign-in: {e}", agent.display_name()))?;
     drop(slave);
     // The terminal's output, read on a thread (the file is blocking).
     let (tx, rx) = mpsc::channel::<String>(64);
@@ -223,7 +309,7 @@ pub struct Probe {
 }
 
 pub async fn probe(agent: Agent, bin: &str, wait: Duration) -> Result<Probe, String> {
-    let args = sign_in_args(agent).ok_or("no sign-in from the page for this agent")?;
+    let args = sign_in_args(agent, SignInMode::Login).ok_or("no sign-in from the page for this agent")?;
     let (mut child, mut rx, _writer) = open_sign_in(agent, bin, args)?;
     let deadline = tokio::time::Instant::now() + wait;
     let mut seen = String::new();
@@ -241,11 +327,12 @@ pub async fn probe(agent: Agent, bin: &str, wait: Duration) -> Result<Probe, Str
     Ok(p)
 }
 
-/// Run the sign-in command in a pseudo-terminal until it exits. Err says what went wrong,
-/// for the person; never the CLI's output, which may hold the code.
-async fn sign_in(client: &ControlClient, job: &SignInJob, bin: &str) -> Result<(), String> {
+/// Run the sign-in command in a pseudo-terminal until it exits. Ok holds the end of what it
+/// printed (which may hold a token: never logged or sent). Err says what went wrong, for the
+/// person; never the CLI's output, which may hold the code.
+async fn sign_in(client: &ControlClient, job: &SignInJob, bin: &str) -> Result<String, String> {
     let name = job.agent.display_name();
-    let Some(args) = sign_in_args(job.agent) else {
+    let Some(args) = sign_in_args(job.agent, job.mode) else {
         return Err(format!("{name} can't be signed in from the page. Run `{}` on this machine.", job.agent.sign_in_command()));
     };
     let (mut child, mut rx, mut writer) = open_sign_in(job.agent, bin, args)?;
@@ -269,7 +356,7 @@ async fn sign_in(client: &ControlClient, job: &SignInJob, bin: &str) -> Result<(
                     if let Some(link) = find_link(&seen) {
                         link_sent = true;
                         let user_code = find_user_code(&seen);
-                        let _ = client.sign_in_update(job.id, &SignInUpdate { state: "link".into(), link: Some(link), user_code, message: None }).await;
+                        let _ = client.sign_in_update(job.id, &SignInUpdate { state: "link".into(), link: Some(link), user_code, ..Default::default() }).await;
                     }
                 }
                 if link_sent && !code_asked && asks_for_code(&seen) {
@@ -279,8 +366,14 @@ async fn sign_in(client: &ControlClient, job: &SignInJob, bin: &str) -> Result<(
             }
             status = child.wait() => {
                 return match status {
-                    Ok(s) if s.success() => Ok(()),
-                    Ok(s) => Err(format!("`{}` stopped ({s}). Try again, or run it on this machine.", job.agent.sign_in_command())),
+                    Ok(s) if s.success() => {
+                        // What it printed last, which can still be on its way.
+                        while let Ok(Some(chunk)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
+                            seen.push_str(&strip_ansi(&chunk));
+                        }
+                        Ok(seen)
+                    }
+                    Ok(s) => Err(format!("`{}` stopped ({s}). Try again, or run it on this machine.", command_text(job))),
                     Err(e) => Err(format!("Could not wait for the sign-in: {e}")),
                 };
             }

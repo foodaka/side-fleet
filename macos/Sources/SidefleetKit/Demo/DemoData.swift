@@ -52,6 +52,9 @@ enum DemoData {
                     "can_manage_prs": .bool(id != "macbook-pro"),
                     "new_repos_root": id == "macbook-pro" ? .null : .string("/home/dev/code"),
                     "can_sign_in": .bool(id != "macbook-pro"),
+                    "can_keep_signed_in": .bool(id != "macbook-pro"),
+                    // The Mac mini runs Claude Code with a one-year sign-in Ada saved a few weeks ago.
+                    "claude_token": id == "mac-mini" ? ["saved_at": iso(now.addingTimeInterval(-40 * 86_400)), "by": "ada", "removable": true] : .null,
                     // Claude Code's sign-in on the VPS expired: it takes no Claude Code tasks.
                     "signed_out": id == "hetzner-vps"
                         ? [["agent": "claude", "since": iso(now.addingTimeInterval(-6 * 60)), "message": "Failed to authenticate: OAuth session expired and could not be refreshed"]]

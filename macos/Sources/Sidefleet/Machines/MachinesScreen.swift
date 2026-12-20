@@ -134,6 +134,7 @@ private struct MachineCard: View {
                     .background(SF.fill, in: RoundedRectangle(cornerRadius: 9))
             }
             chips
+            ClaudeTokenRow(worker: worker)
             CleanupRow(worker: worker)
             Spacer(minLength: 0)
             Divider()
@@ -256,7 +257,8 @@ private struct MachineCard: View {
         FlowRow(spacing: 6, lineSpacing: 6) {
             if let a = c.agents?.claude {
                 AgentChip(name: "Claude Code", detail: a.version, ok: a.signedIn == true, bad: a.signedIn != true,
-                          help: a.signedIn == true ? "Signed in; tasks run with this account" : "Not signed in: run `claude` on this machine once")
+                          help: c.claudeToken.map { t in "Signed in for a year\(t.by.map { " by @\($0)" } ?? ""); tasks run with that account" }
+                              ?? (a.signedIn == true ? "Signed in; tasks run with this account" : "Not signed in: run `claude` on this machine once"))
             }
             if let a = c.agents?.codex {
                 AgentChip(name: "Codex", detail: a.version, ok: a.signedIn == true, bad: a.signedIn == false,

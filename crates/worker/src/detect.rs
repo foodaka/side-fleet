@@ -74,10 +74,12 @@ pub fn path_with_user_bins() -> Option<std::ffi::OsString> {
 
 /// A command for an agent CLI, found even when it is not on PATH. Its folder is
 /// put first on the child's PATH: npm-installed CLIs start with
-/// `#!/usr/bin/env node`, and the right `node` lives next to them.
+/// `#!/usr/bin/env node`, and the right `node` lives next to them. It gets Claude Code's
+/// one-year token as it is now ([`crate::claude_token`]).
 pub fn agent_command(bin: &str) -> Command {
     let exe = resolve_bin(bin);
     let mut cmd = Command::new(&exe);
+    crate::claude_token::apply(&mut cmd);
     if let Some(dir) = exe.parent().filter(|d| exe.is_absolute() && !d.as_os_str().is_empty()) {
         let mut dirs = vec![dir.to_path_buf()];
         dirs.extend(std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default());
@@ -609,6 +611,8 @@ pub async fn detect_all(opts: &DetectOptions) -> Capabilities {
         signed_out: vec![],
         can_sign_in: true,
         can_write_titles: true,
+        can_keep_signed_in: false,
+        claude_token: None,
         agents: Agents { claude, codex, opencode, antigravity, ollama },
         repos: scan_repos(&opts.repos_root, opts.scan_depth),
         hostname: gethostname::gethostname().to_string_lossy().to_string(),

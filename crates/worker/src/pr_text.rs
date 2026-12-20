@@ -174,7 +174,7 @@ pub(crate) async fn codex(bin: &str, dir: &Path, prompt: &str, schema: &str, eff
 
 /// `bin args` in `dir` with `prompt` on stdin, never waiting long.
 async fn run(bin: &str, args: &[&str], dir: &Path, prompt: &str, timeout: Duration) -> Result<String> {
-    let mut child = tokio::process::Command::new(bin)
+    let mut child = crate::detect::agent_command(bin)
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::piped())

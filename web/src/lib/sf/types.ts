@@ -269,7 +269,24 @@ export interface Capabilities {
 	signed_out?: SignedOut[];
 	/** This machine's Sidefleet can sign agents in when the page asks. */
 	can_sign_in?: boolean;
+	/** This machine's Sidefleet can keep a one-year Claude Code sign-in, and remove it. */
+	can_keep_signed_in?: boolean;
+	/** The one-year Claude Code token this machine runs with, if it has one (never the token). */
+	claude_token?: ClaudeToken | null;
 }
+
+/** A one-year Claude Code token on a machine (`claude setup-token`). */
+export interface ClaudeToken {
+	/** When Sidefleet saved it; absent for one set by hand. */
+	saved_at?: string | null;
+	/** The login of whoever made it from the page. */
+	by?: string | null;
+	/** It is in the machine's Sidefleet settings, so Sidefleet can remove it. */
+	removable: boolean;
+}
+
+/** What a sign-in from the page does: the agent's own sign-in, or Claude Code's one-year one, or removing that. */
+export type SignInMode = 'login' | 'long_lived' | 'sign_out';
 
 /** An agent on a machine whose sign-in expired. */
 export interface SignedOut {
@@ -284,6 +301,8 @@ export interface SignInTarget {
 	worker_id: string;
 	machine: string;
 	agent: AgentId;
+	/** `login` when absent. */
+	mode?: SignInMode;
 }
 
 /** `GET /v1/sign-ins/:id`: a sign-in from the page, as it goes. `link` and `user_code` are sensitive. */
@@ -296,8 +315,11 @@ export interface SignInState {
 	link: string | null;
 	user_code: string | null;
 	message: string | null;
+	mode?: SignInMode;
 	/** Tasks that waited for this agent and can start now. */
 	resumed: number;
+	/** After `sign_out`: whether Claude Code is still signed in on the machine with its own login. */
+	signed_in?: boolean | null;
 	/** The command to run on the machine instead. */
 	manual: string;
 }

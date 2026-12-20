@@ -504,6 +504,7 @@ async fn main() -> Result<()> {
                 allow_remote_update: true,
                 approval_exe: std::env::current_exe().ok(),
                 approval_timeout: Duration::from_secs(approval_timeout.max(1)),
+                env_file: Some(worker_env_path()),
             };
             tokio::select! {
                 r = sidefleet_worker::worker::run(cfg) => r,
@@ -728,6 +729,7 @@ async fn serve(opts: ServeOpts) -> Result<()> {
             approval_timeout: Duration::from_secs(
                 std::env::var("SIDEFLEET_APPROVAL_TIMEOUT").ok().and_then(|v| v.trim().parse().ok()).filter(|s: &u64| *s >= 1).unwrap_or(sidefleet_core::DEFAULT_APPROVAL_TIMEOUT_SECS),
             ),
+            env_file: Some(worker_env_path()),
         };
         tokio::spawn(async move {
             if let Err(e) = sidefleet_worker::worker::run(cfg).await {

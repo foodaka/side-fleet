@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
 	import * as Dialog from '#lib/components/ui/dialog';
@@ -76,11 +77,14 @@
 		};
 	}
 
+	// Reset only when the dialog opens. The fleet refreshes every few seconds, and reading it here
+	// without untrack would throw away the user's picks each time.
 	$effect(() => {
 		if (!open) return;
-		const first = pickNextCandidate([]);
-		targets = [first];
-		reviewerMode = 'auto';
+		untrack(() => {
+			targets = [pickNextCandidate([])];
+			reviewerMode = 'auto';
+		});
 	});
 
 	function addTarget() {

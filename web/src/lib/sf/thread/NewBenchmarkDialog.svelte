@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { toast } from 'svelte-sonner';
 	import * as Dialog from '#lib/components/ui/dialog';
@@ -159,26 +160,30 @@
 		};
 	}
 
+	// Reset only when the dialog opens. The fleet refreshes every few seconds, and reading it here
+	// without untrack would throw away the user's picks each time.
 	$effect(() => {
 		if (!open) return;
-		tab = 'new';
-		task = '';
-		search = '';
-		selectedRun = null;
-		reviewerMode = 'auto';
-		permissionMode = PERMISSIONS.some((p) => p.id === prefs.permission && p.id !== 'ask')
-			? prefs.permission
-			: 'acceptEdits';
-		if (!repo || !availableRepos.includes(repo)) {
-			repo = availableRepos[0] ?? '';
-		}
-		const machines = repo
-			? fleet.myOnline.filter((w) => (w.capabilities.repos ?? []).some((r) => repoKey(r) === repo || r.name === repo))
-			: fleet.myOnline;
-		const first = pickNext(machines, [], undefined, true);
-		const second = pickNext(machines, [first], undefined, false);
-		newTargets = [first, second];
-		replayTargets = [];
+		untrack(() => {
+			tab = 'new';
+			task = '';
+			search = '';
+			selectedRun = null;
+			reviewerMode = 'auto';
+			permissionMode = PERMISSIONS.some((p) => p.id === prefs.permission && p.id !== 'ask')
+				? prefs.permission
+				: 'acceptEdits';
+			if (!repo || !availableRepos.includes(repo)) {
+				repo = availableRepos[0] ?? '';
+			}
+			const machines = repo
+				? fleet.myOnline.filter((w) => (w.capabilities.repos ?? []).some((r) => repoKey(r) === repo || r.name === repo))
+				: fleet.myOnline;
+			const first = pickNext(machines, [], undefined, true);
+			const second = pickNext(machines, [first], undefined, false);
+			newTargets = [first, second];
+			replayTargets = [];
+		});
 	});
 
 	function selectPastTask(r: RunSummary) {

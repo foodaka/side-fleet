@@ -71,7 +71,7 @@ private actor DemoWorld {
     private var previews: [String: JSONValue] = [:]
     private var cleanups: [String: JSONValue] = [:]
     /// Sign-ins asked for, by id: the machine, the agent, when, and whether a code came.
-    private var signIns: [String: (worker: String, machine: String, agent: String, started: Date, coded: Date?)] = [:]
+    private var signIns: [String: (worker: String, machine: String, agent: String, mode: String, started: Date, coded: Date?)] = [:]
     /// Titles being written again, by thread: the job, how often it was checked on, and the title it ends with.
     private var titleJobs: [String: (id: String, polls: Int, title: String, done: Bool)] = [:]
     /// The org's enforcement mode, and when the safety step picked it.
@@ -190,9 +190,14 @@ private actor DemoWorld {
             let agent = body?["agent"]?.string ?? "claude"
             guard let w = workers.first(where: { $0["id"]?.string == worker }) else { throw APIError.status(404, "machine not found") }
             if agent == "opencode" { throw APIError.status(400, "opencode can't be signed in from the page; run `opencode auth login` on the machine") }
+            let mode = body?["mode"]?.string ?? "login"
+            if mode != "login", agent != "claude" { throw APIError.status(400, "only Claude Code has a one-year sign-in") }
+            if mode != "login", w["capabilities"]?["can_keep_signed_in"]?.bool != true {
+                throw APIError.status(409, "this machine's Sidefleet can't keep a one-year sign-in; update it first")
+            }
             nextID += 1
             let id = "signin-\(nextID)"
-            signIns[id] = (worker, w["display_name"]?.string ?? worker, agent, now, nil)
+            signIns[id] = (worker, w["display_name"]?.string ?? worker, agent, mode, now, nil)
             return try encode(signInJSON(id, now: now))
         case ("GET", "sign-ins") where seg.count == 3:
             guard signIns[seg[2]] != nil else { throw APIError.status(404, "sign-in not found") }
@@ -291,20 +296,51 @@ private actor DemoWorld {
     }
 
     /// A sign-in as a machine would relay it: the link after a moment, then the code prompt; a
-    /// moment after the code, signed in again, and the task that waited for it starts.
+    /// moment after the code, signed in again, and the task that waited for it starts. A
+    /// one-year sign-in goes the same way and leaves a token on the machine; removing one takes
+    /// a moment and leaves Claude Code on its own sign-in.
     private func signInJSON(_ id: String, now: Date) -> JSONValue {
         guard let s = signIns[id] else { return .null }
         let since = now.timeIntervalSince(s.started) * speed
         var state = since < 0.8 ? "starting" : since < 1.6 ? "link" : "needs_code"
         if let coded = s.coded { state = now.timeIntervalSince(coded) * speed < 1 ? "working" : "done" }
+        var signedInAfter: JSONValue = .null
+        if s.mode == "sign_out" {
+            state = since < 1 ? "working" : "done"
+            if state == "done" {
+                setClaudeToken(worker: s.worker, nil)
+                signedInAfter = true
+            }
+        }
         var resumed = 0
-        if state == "done" { resumed = signedIn(worker: s.worker, agent: s.agent, now: now) }
+        if state == "done", s.mode != "sign_out" {
+            resumed = signedIn(worker: s.worker, agent: s.agent, now: now)
+            if s.mode == "long_lived", !tokenSaved.contains(id) {
+                tokenSaved.insert(id)
+                setClaudeToken(worker: s.worker, ["saved_at": .string(Timestamp.format(now)), "by": "ada", "removable": true])
+            }
+        }
         let live = state == "link" || state == "needs_code"
         return [
             "id": .string(id), "agent": .string(s.agent), "machine": .string(s.machine), "worker_id": .string(s.worker), "state": .string(state),
+            "mode": .string(s.mode), "signed_in": signedInAfter,
             "link": live ? "https://claude.ai/oauth/authorize?client=sidefleet-demo" : .null, "user_code": .null, "message": .null,
-            "resumed": .number(Double(resumed)), "manual": s.agent == "codex" ? "codex login" : "claude auth login",
+            "resumed": .number(Double(resumed)),
+            "manual": s.mode == "long_lived" ? "claude setup-token" : s.agent == "codex" ? "codex login" : "claude auth login",
         ]
+    }
+
+    /// One-year sign-ins already saved, so polling again doesn't save it twice.
+    private var tokenSaved: Set<String> = []
+
+    /// Give machine `worker` a one-year Claude Code token, or take it off (`nil`).
+    private func setClaudeToken(worker: String, _ token: JSONValue?) {
+        workers = workers.map { w in
+            guard w["id"]?.string == worker, case .object(var o) = w, case .object(var caps)? = o["capabilities"] else { return w }
+            caps["claude_token"] = token
+            o["capabilities"] = .object(caps)
+            return .object(o)
+        }
     }
 
     /// Clear the machine's mark, start what waited for it, and say how many.

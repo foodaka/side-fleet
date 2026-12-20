@@ -19,7 +19,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sidefleet_core::{Agent, SignInControl, SignInJob, SignInUpdate};
+use sidefleet_core::{Agent, SignInControl, SignInJob, SignInMode, SignInUpdate};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -37,8 +37,11 @@ struct Session {
     worker_id: String,
     machine: String,
     agent: Agent,
+    mode: SignInMode,
     /// Who asked: only they see the link and send the code (nil for the developer key).
     by: Uuid,
+    /// Their login, which a one-year token is saved under on the machine.
+    by_login: Option<String>,
     started: Instant,
     taken: bool,
     state: String,
@@ -49,6 +52,8 @@ struct Session {
     cancelled: bool,
     message: Option<String>,
     resumed: i64,
+    /// After a sign-out: whether the agent is still signed in with its own login.
+    signed_in: Option<bool>,
 }
 
 impl Session {
@@ -93,7 +98,7 @@ impl SignIns {
                 .map(|(id, s)| {
                     s.taken = true;
                     s.state = "starting".into();
-                    SignInJob { id: *id, agent: s.agent }
+                    SignInJob { id: *id, agent: s.agent, mode: s.mode, by: s.by_login.clone() }
                 })
                 .collect()
         })
@@ -132,15 +137,19 @@ fn viewer(caller: &Caller) -> Uuid {
 /// What the page sees of a sign-in: the link and code only while it is going.
 fn view(id: Uuid, s: &Session) -> Value {
     json!({
-        "id": id, "agent": s.agent, "machine": s.machine, "worker_id": s.worker_id, "state": s.state,
-        "link": s.link, "user_code": s.user_code, "message": s.message, "resumed": s.resumed,
-        "manual": s.agent.sign_in_command(),
+        "id": id, "agent": s.agent, "mode": s.mode, "machine": s.machine, "worker_id": s.worker_id, "state": s.state,
+        "link": s.link, "user_code": s.user_code, "message": s.message, "resumed": s.resumed, "signed_in": s.signed_in,
+        "manual": if s.mode == SignInMode::LongLived { "claude setup-token" } else { s.agent.sign_in_command() },
     })
 }
 
 #[derive(Deserialize)]
 struct StartBody {
     agent: Agent,
+    /// `login` (the default), or for Claude Code `long_lived` (a one-year token saved on the
+    /// machine) or `sign_out` (remove that token).
+    #[serde(default)]
+    mode: SignInMode,
 }
 
 /// The machine's owner asks it to sign `agent` in. On a machine with no owner (connected
@@ -174,6 +183,14 @@ async fn start(State(state): State<AppState>, Extension(caller): Extension<Calle
     if body.agent == Agent::Opencode {
         return err(StatusCode::BAD_REQUEST, "opencode can't be signed in from the page; run `opencode auth login` on the machine");
     }
+    if body.mode != SignInMode::Login {
+        if body.agent != Agent::Claude {
+            return err(StatusCode::BAD_REQUEST, "only Claude Code has a one-year sign-in");
+        }
+        if caps["can_keep_signed_in"].as_bool() != Some(true) {
+            return err(StatusCode::CONFLICT, "this machine's Sidefleet is too old for a one-year sign-in; update it, or run `claude setup-token` on the machine");
+        }
+    }
     let id = Uuid::new_v4();
     let machine: String = row.get("display_name");
     let session = Session {
@@ -181,7 +198,9 @@ async fn start(State(state): State<AppState>, Extension(caller): Extension<Calle
         worker_id: worker_id.clone(),
         machine,
         agent: body.agent,
+        mode: body.mode,
         by: viewer(&caller),
+        by_login: caller.user.as_ref().map(|u| u.login.clone()),
         started: Instant::now(),
         taken: false,
         state: "waiting".into(),
@@ -191,6 +210,7 @@ async fn start(State(state): State<AppState>, Extension(caller): Extension<Calle
         cancelled: false,
         message: None,
         resumed: 0,
+        signed_in: None,
     };
     let v = view(id, &session);
     state.sign_ins.with(|m| {
@@ -200,7 +220,7 @@ async fn start(State(state): State<AppState>, Extension(caller): Extension<Calle
     });
     // Wake the machine's held claim, so it starts at once.
     state.claims.signal(caller.org_id());
-    tracing::info!(worker = %worker_id, agent = %body.agent, "sign-in asked for");
+    tracing::info!(worker = %worker_id, agent = %body.agent, mode = body.mode.as_str(), "sign-in asked for");
     (StatusCode::CREATED, Json(v)).into_response()
 }
 
@@ -288,7 +308,8 @@ async fn update(State(state): State<AppState>, Extension(auth): Extension<Worker
         return err(StatusCode::NOT_FOUND, "sign-in not found");
     };
     let mut resumed = 0;
-    if u.state == "done" {
+    // Removing a one-year token signs nothing in: the mark stays as the machine reports it.
+    if u.state == "done" && session.mode != SignInMode::SignOut {
         match signed_in_again(&state.pool, &auth.orgs, &q.worker_id, session.agent).await {
             Ok(n) => resumed = n,
             Err(e) => return db_err(e),
@@ -297,7 +318,7 @@ async fn update(State(state): State<AppState>, Extension(auth): Extension<Worker
             state.claims.signal(*org);
             state.inbox.signal(*org);
         }
-        tracing::info!(worker = %q.worker_id, agent = %session.agent, resumed, "signed in again from the page");
+        tracing::info!(worker = %q.worker_id, agent = %session.agent, mode = session.mode.as_str(), resumed, "signed in again from the page");
     }
     state.sign_ins.with(|m| {
         let Some(s) = m.get_mut(&id) else { return };
@@ -312,6 +333,7 @@ async fn update(State(state): State<AppState>, Extension(auth): Extension<Worker
             "done" => {
                 s.end("done", None);
                 s.resumed = resumed;
+                s.signed_in = u.signed_in;
             }
             _ => s.end("failed", u.message.clone().map(|m| m.chars().take(300).collect())),
         }

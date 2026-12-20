@@ -145,3 +145,60 @@ async fn a_teammates_machine_with_your_machines_id_gets_none_of_its_sign_ins() {
     assert_eq!(jobs["sign_ins"][0]["id"], id.as_str());
     env.teardown().await;
 }
+
+/// A one-year Claude Code sign-in: only for Claude Code on a machine whose Sidefleet takes it,
+/// the job says which kind and who asked, and removing the token leaves the machine's own
+/// report of whether Claude Code is signed in alone.
+#[tokio::test]
+async fn a_one_year_sign_in_goes_to_machines_that_can_keep_one() {
+    let env = TestEnv::start_hosted().await;
+    let alice = Browser::login(&env, "alice").await;
+    let (_, t) = alice.json(Method::POST, &format!("/v1/orgs/{}/tokens", alice.org), Some(json!({"name": "studio"}))).await;
+    let token = t["token"].as_str().unwrap().to_string();
+    let register = |caps: Value| {
+        let (env, token) = (&env, token.clone());
+        async move {
+            let (s, _) = worker(env, &token, Method::POST, "/v1/worker/register", Some(json!({"id": "studio", "display_name": "studio", "capabilities": caps, "active_runs": []}))).await;
+            assert_eq!(s, StatusCode::OK);
+        }
+    };
+    let agents = json!({"claude": {"version": "2.1.0", "signed_in": true}, "codex": {"version": "0.1.0", "signed_in": true}});
+
+    // An older Sidefleet signs in, but has no one-year sign-in.
+    register(json!({"agents": agents, "can_sign_in": true, "repos": []})).await;
+    let (s, v) = alice.json(Method::POST, "/v1/workers/studio/sign-in", Some(json!({"agent": "claude", "mode": "long_lived"}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+
+    register(json!({"agents": agents, "can_sign_in": true, "can_keep_signed_in": true, "repos": []})).await;
+    let (s, _) = alice.json(Method::POST, "/v1/workers/studio/sign-in", Some(json!({"agent": "codex", "mode": "long_lived"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "only Claude Code");
+    let (s, _) = alice.json(Method::POST, "/v1/workers/studio/sign-in", Some(json!({"agent": "claude", "mode": "forever"}))).await;
+    assert!(s.is_client_error(), "an unknown kind is refused");
+
+    let (s, started) = alice.json(Method::POST, "/v1/workers/studio/sign-in", Some(json!({"agent": "claude", "mode": "long_lived"}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    assert_eq!(started["mode"], "long_lived");
+    assert_eq!(started["manual"], "claude setup-token");
+    let (_, jobs) = worker(&env, &token, Method::POST, "/v1/worker/claim", Some(json!({"worker_id": "studio", "repos": [], "kinds": ["sign_in"]}))).await;
+    assert_eq!(jobs["sign_ins"][0]["mode"], "long_lived", "{jobs}");
+    assert_eq!(jobs["sign_ins"][0]["by"], "alice");
+
+    // Removing it: the machine says Claude Code is signed out now, and the page sees that,
+    // while its signed-out mark stays as the machine reports it.
+    let signed_out = json!([{"agent": "claude", "since": "2026-12-20T10:00:00Z", "message": "Signed out"}]);
+    register(json!({"agents": agents, "can_sign_in": true, "can_keep_signed_in": true, "signed_out": signed_out, "repos": []})).await;
+    let (s, started) = alice.json(Method::POST, "/v1/workers/studio/sign-in", Some(json!({"agent": "claude", "mode": "sign_out"}))).await;
+    assert_eq!(s, StatusCode::CREATED, "{started}");
+    let id = started["id"].as_str().unwrap().to_string();
+    let (_, jobs) = worker(&env, &token, Method::POST, "/v1/worker/claim", Some(json!({"worker_id": "studio", "repos": [], "kinds": ["sign_in"]}))).await;
+    assert_eq!(jobs["sign_ins"][0]["mode"], "sign_out", "{jobs}");
+    let (s, _) = worker(&env, &token, Method::POST, &format!("/v1/worker/sign-ins/{id}?worker_id=studio"), Some(json!({"state": "done", "signed_in": false}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, v) = alice.json(Method::GET, &format!("/v1/sign-ins/{id}"), None).await;
+    assert_eq!(v["state"], "done");
+    assert_eq!(v["signed_in"], false);
+    let (_, ws) = alice.json(Method::GET, "/v1/workers", None).await;
+    let studio = ws.as_array().unwrap().iter().find(|w| w["id"] == "studio").unwrap();
+    assert_eq!(studio["capabilities"]["signed_out"][0]["agent"], "claude", "{}", studio["capabilities"]);
+    env.teardown().await;
+}

@@ -15,6 +15,8 @@
 	import StatusDot from './StatusDot.svelte';
 	import Avatar from './Avatar.svelte';
 	import CleanupDialog from './CleanupDialog.svelte';
+	import KeyRound from '@lucide/svelte/icons/key-round';
+	import { canKeepSignedIn, claudeTokenOf, isSignedOut, longDate, signInDialog, tokenEnds } from '../signin.svelte';
 	import type { Worker } from '../types';
 
 	let { w, hot = false, onhover }: { w: Worker; hot?: boolean; onhover?: (id: string | null) => void } = $props();
@@ -66,6 +68,15 @@
 			toast.error('Could not request the update', { description: (e as Error).message });
 		}
 		requesting = false;
+	}
+
+	// Claude Code's one-year sign-in: whose it is and until when, and changing it, for whoever may.
+	const token = $derived(claudeTokenOf(w));
+	const tokenEnd = $derived(tokenEnds(token?.saved_at));
+	const canKeep = $derived(w.online && canKeepSignedIn(w.id));
+	const claudeOut = $derived(isSignedOut(w, 'claude'));
+	function claudeSignIn(mode: 'long_lived' | 'sign_out') {
+		signInDialog.open({ worker_id: w.id, machine: w.display_name, agent: 'claude', mode });
 	}
 
 	const cleanup = $derived(w.worktree_cleanup);
@@ -173,7 +184,7 @@
 					{#if c.agents.claude.signed_in}<CircleCheck class="size-3.5 text-ok" />{:else}<TriangleAlert class="size-3.5" />{/if}
 					Claude Code <span class="tnum text-muted-foreground">{c.agents.claude.version}</span>
 				</Tooltip.Trigger>
-				<Tooltip.Content>{c.agents.claude.signed_in ? 'Signed in; tasks run with this account' : 'Not signed in: run `claude` on this machine once'}</Tooltip.Content>
+				<Tooltip.Content>{token ? `Signed in for a year${token.by ? ` by @${token.by}` : ''}; tasks run with that account` : c.agents.claude.signed_in ? 'Signed in; tasks run with this account' : 'Not signed in: run `claude` on this machine once'}</Tooltip.Content>
 			</Tooltip.Root>
 		{/if}
 		{#if c.agents.codex}
@@ -220,6 +231,29 @@
 			<span class="tnum">{plural(repos, 'repo')}{fleet.added?.size ? `, ${chosen} pinned` : ''}</span>
 		</button>
 	</div>
+
+	{#if token && c.agents.claude}
+		<div class="flex items-center justify-between gap-3 text-xs">
+			<span class="flex min-w-0 items-start gap-1.5">
+				<KeyRound class="mt-px size-3.5 shrink-0 text-muted-foreground" />
+				{#if token.removable}
+					<span class="flex min-w-0 flex-col">
+						<span class="text-foreground/80">Claude Code signed in for a year</span>
+						<span class="text-muted-foreground" title="A token from `claude setup-token` lasts a year from when it was made">{#if token.by}<span class="whitespace-nowrap">by @{token.by}</span>{/if}{#if token.by && tokenEnd}{' · '}{/if}{#if tokenEnd}<span class="whitespace-nowrap">until {longDate(tokenEnd)}</span>{/if}</span>
+					</span>
+				{:else}
+					<span class="min-w-0 text-muted-foreground">Claude Code uses a token set outside Sidefleet (<code class="font-mono">CLAUDE_CODE_OAUTH_TOKEN</code>)</span>
+				{/if}
+			</span>
+			{#if canKeep && token.removable}
+				<Button size="sm" variant="outline" class="h-7 shrink-0 rounded-full" aria-label={`Remove Claude Code's one-year sign-in from ${w.display_name}`} onclick={() => claudeSignIn('sign_out')}>Remove</Button>
+			{/if}
+		</div>
+	{:else if canKeep && !claudeOut}
+		<button type="button" class="flex items-center gap-1.5 self-start text-xs text-muted-foreground hover:text-foreground" onclick={() => claudeSignIn('long_lived')}>
+			<KeyRound class="size-3.5 shrink-0" />Keep Claude Code signed in for a year
+		</button>
+	{/if}
 
 	{#if canClean || cleanup}
 		<div class="flex items-center justify-between gap-3 text-xs">

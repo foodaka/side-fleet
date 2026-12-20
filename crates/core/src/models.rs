@@ -551,6 +551,29 @@ pub struct Capabilities {
     /// This worker's build writes a thread's title again when the page asks (see [`TitleJob`]).
     #[serde(default)]
     pub can_write_titles: bool,
+    /// This worker's build takes [`SignInMode::LongLived`] and [`SignInMode::SignOut`] for
+    /// Claude Code: a one-year token saved in its settings file, and removing it.
+    #[serde(default)]
+    pub can_keep_signed_in: bool,
+    /// The one-year Claude Code token this machine runs with, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_token: Option<ClaudeToken>,
+}
+
+/// A long-lived Claude Code token (`claude setup-token`) a machine runs Claude with. Never
+/// the token itself: only that there is one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClaudeToken {
+    /// When Sidefleet saved it; None for one set by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_at: Option<DateTime<Utc>>,
+    /// The login of whoever made it from the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// It is in the machine's Sidefleet settings file, so Sidefleet can remove it. False when
+    /// it comes from somewhere else, like the service's environment.
+    #[serde(default)]
+    pub removable: bool,
 }
 
 impl Capabilities {
@@ -579,6 +602,36 @@ pub struct SignedOut {
 pub struct SignInJob {
     pub id: Uuid,
     pub agent: Agent,
+    #[serde(default)]
+    pub mode: SignInMode,
+    /// Who asked (their login), for a [`SignInMode::LongLived`] token: the machine says
+    /// whose sign-in it runs with. None for the developer key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// What a sign-in from the page does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInMode {
+    /// The agent's own sign-in, which it keeps and refreshes itself.
+    #[default]
+    Login,
+    /// Claude Code only: `claude setup-token`, and the one-year token it prints saved in the
+    /// machine's Sidefleet settings file, so tasks don't need the login refreshed.
+    LongLived,
+    /// Claude Code only: remove that saved token from the machine.
+    SignOut,
+}
+
+impl SignInMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SignInMode::Login => "login",
+            SignInMode::LongLived => "long_lived",
+            SignInMode::SignOut => "sign_out",
+        }
+    }
 }
 
 /// The page asks a thread's machine to have its agent write the thread's title again,
@@ -617,6 +670,10 @@ pub struct SignInUpdate {
     pub user_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// With `done` for [`SignInMode::SignOut`]: whether the agent is still signed in on the
+    /// machine (with its own login) once the token is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in: Option<bool>,
 }
 
 /// What the worker reads back during a sign-in: a code the person pasted (handed over

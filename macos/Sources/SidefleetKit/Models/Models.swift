@@ -633,6 +633,10 @@ public struct Capabilities: Sendable, Hashable, Decodable {
     public var signedOut: [SignedOutAgent]
     /// This worker's build signs agents in when the page asks.
     public var canSignIn: Bool
+    /// This worker's build can give Claude Code a one-year sign-in, and remove it.
+    public var canKeepSignedIn: Bool
+    /// The one-year Claude Code token this machine runs with, if it has one.
+    public var claudeToken: ClaudeToken?
 
     public init(from decoder: Decoder) throws {
         let f = try Fields(decoder)
@@ -648,6 +652,32 @@ public struct Capabilities: Sendable, Hashable, Decodable {
         newReposRoot = f.opt("new_repos_root")
         signedOut = f.opt("signed_out") ?? []
         canSignIn = f.bool("can_sign_in")
+        canKeepSignedIn = f.bool("can_keep_signed_in")
+        claudeToken = f.opt("claude_token")
+    }
+}
+
+/// A one-year Claude Code token (`claude setup-token`) a machine runs Claude Code with. The
+/// token itself never leaves the machine: this says when it was saved, by whom, and whether
+/// Sidefleet put it there (and so may take it off).
+public struct ClaudeToken: Sendable, Hashable, Decodable {
+    public var savedAt: Date?
+    /// Who saved it, by login.
+    public var by: String?
+    /// Sidefleet saved it, so it can remove it; false for one set some other way.
+    public var removable: Bool
+
+    public init(savedAt: Date? = nil, by: String? = nil, removable: Bool = true) {
+        self.savedAt = savedAt
+        self.by = by
+        self.removable = removable
+    }
+
+    public init(from decoder: Decoder) throws {
+        let f = try Fields(decoder)
+        savedAt = f.date("saved_at")
+        by = f.opt("by")
+        removable = f.bool("removable")
     }
 }
 

@@ -31,8 +31,9 @@ struct TurnList: View {
     var onDismissPR: (() -> Void)? = nil
     var onSendNow: () -> Void
     @Environment(Stores.self) private var stores
-    @State private var pinned = true
-    @State private var viewport: CGFloat = 0
+    /// Kept out of this view's state: scrolling writes to it on every frame, and redrawing every turn
+    /// each time could keep the lazy stack re-measuring rows forever and freeze the app.
+    @State private var pin = BottomPin()
 
     private static let bottomID = "thread-bottom"
 
@@ -90,36 +91,21 @@ struct TurnList: View {
             .background {
                 GeometryReader { geo in
                     Color.clear
-                        .onAppear { viewport = geo.size.height }
-                        .onChange(of: geo.size.height) { _, h in viewport = h }
+                        .onAppear { pin.setViewport(geo.size.height) }
+                        .onChange(of: geo.size.height) { _, h in pin.setViewport(h) }
                 }
             }
             .overlay(alignment: .bottom) {
-                if !pinned {
-                    Button {
-                        pinned = true
-                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 36, height: 36)
-                            .background(.regularMaterial, in: Circle())
-                            .overlay(Circle().strokeBorder(SF.border))
-                            .shadow(color: .black.opacity(0.1), radius: 6, y: 2)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.bottom, 12)
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                    .accessibilityLabel("Scroll to the latest message")
+                JumpToLatest(pin: pin) {
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: pinned)
             .onChange(of: contentMark) { _, _ in
-                if pinned { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                if pin.pinned { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
             }
             .onChange(of: thread.loaded) { _, _ in
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
-                pinned = true
+                pin.pin()
             }
         }
     }
@@ -130,13 +116,10 @@ struct TurnList: View {
         GeometryReader { geo in
             let y = geo.frame(in: .named("thread")).minY
             Color.clear
-                .onChange(of: y) { _, y in
-                    let atBottom = y <= viewport + 48
-                    if atBottom != pinned { pinned = atBottom }
-                }
+                .onChange(of: y) { _, y in pin.bottomMoved(to: y) }
         }
         .frame(height: 1)
-        .onDisappear { pinned = false }
+        .onDisappear { pin.bottomDropped() }
     }
 
     /// The pull request section at the end: where the work is, what GitHub says about it and what to do next.
@@ -152,6 +135,36 @@ struct TurnList: View {
                 onMerge: onMergePR, onDismiss: onDismissPR
             )
         }
+    }
+}
+
+/// The button that scrolls back down, shown while you've scrolled up. It is the only view that reads
+/// `pin.pinned`, so scrolling redraws just this.
+private struct JumpToLatest: View {
+    var pin: BottomPin
+    var onJump: () -> Void
+
+    var body: some View {
+        Group {
+            if !pin.pinned {
+                Button {
+                    pin.pin()
+                    onJump()
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 36, height: 36)
+                        .background(.regularMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(SF.border))
+                        .shadow(color: .black.opacity(0.1), radius: 6, y: 2)
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 12)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                .accessibilityLabel("Scroll to the latest message")
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: pin.pinned)
     }
 }
 

@@ -18,9 +18,9 @@ export const SIGN_IN_COMMAND: Record<AgentId, string> = {
 export const signedOutOf = (w: Worker): SignedOut[] => w.capabilities.signed_out ?? [];
 export const isSignedOut = (w: Worker, agent: AgentId) => signedOutOf(w).some((s) => s.agent === agent);
 
-/** What the person is told: what's wrong and what to run. */
+/** What the person is told: what's wrong. The banner says what to run under it. */
 export const signedOutText = (agent: AgentId, machine: string) =>
-	`${agentName(agent)} on ${machine} is signed out. Run \`${SIGN_IN_COMMAND[agent]}\` on ${machine}, then it picks tasks up again.`;
+	`${agentName(agent)} on ${machine} is signed out, so ${machine} takes no ${agentName(agent)} tasks until it's signed in again.`;
 
 /** What makes a one-year Claude Code token, run on the machine. */
 export const SETUP_TOKEN_COMMAND = 'claude setup-token';

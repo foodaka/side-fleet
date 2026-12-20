@@ -35,7 +35,7 @@ final class SignInTests: XCTestCase {
 
     func testTheWordsNameTheMachineAndTheCommand() {
         let t = SignInTarget(workerID: "studio", machine: "Studio", agent: .claude)
-        XCTAssertEqual(SignInRules.banner(t), "Claude Code on Studio is signed out. Run `claude auth login` on Studio, then it picks tasks up again.")
+        XCTAssertEqual(SignInRules.banner(t), "Claude Code on Studio is signed out, so Studio takes no Claude Code tasks until it’s signed in again.")
         XCTAssertEqual(SignInRules.button(t), "Sign in to Claude Code on Studio")
         XCTAssertEqual(SignInRules.manual(t), "Or run `claude auth login` on Studio")
         XCTAssertEqual(SignInRules.command(.codex), "codex login")

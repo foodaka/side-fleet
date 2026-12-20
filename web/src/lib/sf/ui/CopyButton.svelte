@@ -7,8 +7,9 @@
 		text,
 		label = 'Copy',
 		class: className = '',
+		ariaLabel,
 		onfail
-	}: { text: () => string; label?: string; class?: string; onfail?: () => void } = $props();
+	}: { text: () => string; label?: string; class?: string; ariaLabel?: string; onfail?: () => void } = $props();
 	let state = $state<'idle' | 'ok' | 'fail'>('idle');
 	let timer: ReturnType<typeof setTimeout>;
 	async function copy() {
@@ -29,6 +30,8 @@
 		className
 	)}
 	aria-live="polite"
+	aria-label={ariaLabel}
+	title={ariaLabel}
 >
-	{#if state === 'ok'}<Check class="size-3.5" />Copied{:else if state === 'fail'}Press {navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+C{:else}<Copy class="size-3.5" />{label}{/if}
+	{#if state === 'ok'}<Check class="size-3.5" />{label ? 'Copied' : ''}{:else if state === 'fail'}Press {navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'}+C{:else}<Copy class="size-3.5" />{label}{/if}
 </button>

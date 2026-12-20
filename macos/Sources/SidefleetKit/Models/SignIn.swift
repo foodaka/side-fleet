@@ -98,9 +98,11 @@ public enum SignInRules {
         }
     }
 
-    /// "Claude Code on studio is signed out. Run `claude auth login` on studio, then it picks tasks up again."
+    /// "Claude Code on studio is signed out, so studio takes no Claude Code tasks until it's signed
+    /// in again." What to run goes under it, once.
     public static func banner(_ t: SignInTarget) -> String {
-        "\(Format.agentName(t.agent)) on \(t.machine) is signed out. Run `\(command(t.agent))` on \(t.machine), then it picks tasks up again."
+        let name = Format.agentName(t.agent)
+        return "\(name) on \(t.machine) is signed out, so \(t.machine) takes no \(name) tasks until it’s signed in again."
     }
 
     public static func button(_ t: SignInTarget) -> String { "Sign in to \(Format.agentName(t.agent)) on \(t.machine)" }

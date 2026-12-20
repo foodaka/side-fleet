@@ -63,18 +63,28 @@
 			<KeyRound class="mt-0.5 size-4 shrink-0 text-queue-ink" />
 			<span>{#each codeSpans(said) as piece, i (i)}{#if i % 2}<code class="rounded bg-card px-1 font-mono text-[12px]">{piece}</code>{:else}{piece}{/if}{/each}</span>
 		</p>
-		<div class="flex flex-wrap items-center gap-2 pl-6">
-			{#if can}
-				<Button class="h-8 rounded-full text-[13px]" onclick={() => signIn()}>Sign in to {agentName(agent)} on {machine}</Button>
-			{/if}
-			{#if canKeep}
-				<Button variant="outline" class="h-8 rounded-full bg-card text-[13px]" onclick={() => signIn('long_lived')}>Stay signed in for a year</Button>
+		<div class="flex flex-col gap-2 pl-6">
+			{#if can || canKeep}
+				<!-- Full-width and stacked on a phone, so the buttons line up; side by side from sm up. -->
+				<div class="grid gap-2 sm:flex sm:flex-wrap sm:items-center">
+					{#if can}
+						<Button class="h-8 rounded-full text-[13px]" onclick={() => signIn()}>Sign in to {agentName(agent)} on {machine}</Button>
+					{/if}
+					{#if canKeep}
+						<Button variant="outline" class="h-8 rounded-full bg-card text-[13px]" onclick={() => signIn('long_lived')}>Stay signed in for a year</Button>
+					{/if}
+				</div>
 			{/if}
 			{#if !viaToken}
-				<span class="flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
-					{can ? 'Or run' : 'Run'} <code class="rounded bg-card px-1.5 py-0.5 font-mono text-[12px] text-foreground">{cmd}</code> on {machine}
-					<CopyButton text={() => cmd} class="h-6 bg-card text-foreground hover:bg-accent" />
-				</span>
+				<p class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12.5px] text-muted-foreground">
+					<span>{can ? 'Or run' : 'Run'}</span>
+					<!-- The command, where to run it and its copy button stay on one line. -->
+					<span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+						<code class="rounded bg-card px-1.5 py-0.5 font-mono text-[12px] text-foreground">{cmd}</code>
+						on {machine}
+						<CopyButton text={() => cmd} label="" ariaLabel={`Copy ${cmd}`} class="size-6 justify-center px-0 bg-transparent text-muted-foreground hover:bg-card hover:text-foreground" />
+					</span>
+				</p>
 			{/if}
 		</div>
 	</div>

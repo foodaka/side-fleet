@@ -14,7 +14,7 @@ use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sidefleet_core::{redact, Agent, RunStatus, AGENTS};
+use sidefleet_core::{redact, Agent, RunStatus, AGENTS, PERMISSION_MODES};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -48,7 +48,7 @@ impl From<sqlx::Error> for ApiError {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/runs/{id}/replay", post(replay_run))
-        .route("/v1/benchmarks", get(list_benchmarks))
+        .route("/v1/benchmarks", get(list_benchmarks).post(create_benchmark))
         .route("/v1/benchmarks/{id}", get(get_benchmark).delete(delete_benchmark))
         .route("/v1/export/trajectories", get(export_trajectories))
 }
@@ -67,6 +67,19 @@ pub struct ReplayRequest {
     pub targets: Vec<ReplayTarget>,
     #[serde(default)]
     pub reviewer: Option<Value>,
+    #[serde(default)]
+    pub worker_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateBenchmarkRequest {
+    pub repo: String,
+    pub task: String,
+    pub targets: Vec<ReplayTarget>,
+    #[serde(default)]
+    pub reviewer: Option<Value>,
+    #[serde(default)]
+    pub permission_mode: Option<String>,
     #[serde(default)]
     pub worker_id: Option<String>,
 }
@@ -339,6 +352,161 @@ async fn replay_run(
                 "task": source.task,
                 "benchmark_id": benchmark_id,
                 "forked_from": source.id,
+            }),
+        )
+        .await?;
+        queued_events.push(ev);
+    }
+
+    tx.commit().await?;
+
+    for ev in queued_events {
+        state.events.publish(ev);
+    }
+
+    let detail = load_benchmark(&state, org, benchmark_id)
+        .await?
+        .ok_or_else(|| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "benchmark not found after create".into()))?;
+    Ok((StatusCode::CREATED, Json(detail)))
+}
+
+async fn create_benchmark(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Json(req): Json<CreateBenchmarkRequest>,
+) -> Result<(StatusCode, Json<BenchmarkDetail>), ApiError> {
+    let repo = req.repo.trim();
+    if repo.is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "repo must not be empty".into()));
+    }
+    let task = req.task.trim();
+    if task.is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "task must not be empty".into()));
+    }
+    if task.len() > crate::routes::MAX_TASK_BYTES {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("task is too long (limit is {} bytes)", crate::routes::MAX_TASK_BYTES),
+        ));
+    }
+    if req.targets.len() < 2 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "pick at least 2 models to compare on a new task".into(),
+        ));
+    }
+    let targets = parse_targets(&req.targets)?;
+
+    let permission_mode = match req.permission_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(m) => {
+            if !PERMISSION_MODES.contains(&m) {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("permission_mode must be one of {}", PERMISSION_MODES.join(", ")),
+                ));
+            }
+            Some(m)
+        }
+        None => None,
+    };
+    if permission_mode == Some("bypassPermissions") && !caller.is_full() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "this API token's scope does not allow full-access runs".into(),
+        ));
+    }
+
+    let reviewer = match &req.reviewer {
+        None => ReviewSetting::Auto,
+        Some(v) => review::parse_setting(v).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?,
+    };
+    let stored_reviewer = reviewer.to_stored();
+
+    let org = caller.org_id();
+    let explicit_worker = req.worker_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(w) = explicit_worker {
+        if db::worker_owner(&state.pool, org, w).await? != caller.user_id() {
+            return Err(ApiError(StatusCode::FORBIDDEN, "that machine belongs to another user".into()));
+        }
+        for t in &targets {
+            if !db::worker_has_agent(&state.pool, org, w, t.agent).await? {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("{w} doesn't have {}; pick an agent installed there, or leave the machine unpinned", t.agent.as_str()),
+                ));
+            }
+        }
+    }
+
+    let benchmark_id = Uuid::new_v4();
+    let run_ids: Vec<Uuid> = (0..targets.len()).map(|_| Uuid::new_v4()).collect();
+    let baseline_run_id = run_ids[0];
+    let pinned = explicit_worker.map(str::to_string);
+
+    let mut tx = state.pool.begin().await?;
+    let mut queued_events = Vec::with_capacity(targets.len());
+
+    for (idx, (t, run_id)) in targets.iter().zip(run_ids.iter().copied()).enumerate() {
+        let mode = permission_mode.map(|m| {
+            if m == sidefleet_core::ASK_MODE && t.agent != Agent::Claude {
+                "plan"
+            } else {
+                m
+            }
+        });
+        sqlx::query(
+            "INSERT INTO runs (id, task, model, repo, status, permission_mode, isolation, pinned_worker_id, agent, org_id, effort, created_by, review)
+             VALUES ($1, $2, $3, $4, 'queued', $5, 'worktree', $6, $7, $8, $9, $10, $11)",
+        )
+        .bind(run_id)
+        .bind(task)
+        .bind(&t.model)
+        .bind(repo)
+        .bind(mode)
+        .bind(&pinned)
+        .bind(t.agent.as_str())
+        .bind(org)
+        .bind(&t.effort)
+        .bind(caller.user_id())
+        .bind(&stored_reviewer)
+        .execute(&mut *tx)
+        .await?;
+
+        if idx == 0 {
+            sqlx::query(
+                "INSERT INTO benchmarks (id, org_id, source_run_id, repo, task, reviewer, created_by)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            )
+            .bind(benchmark_id)
+            .bind(org)
+            .bind(baseline_run_id)
+            .bind(repo)
+            .bind(task)
+            .bind(&stored_reviewer)
+            .bind(caller.user_id())
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        sqlx::query(
+            "INSERT INTO benchmark_runs (benchmark_id, run_id, is_baseline, position)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(benchmark_id)
+        .bind(run_id)
+        .bind(idx == 0)
+        .bind(idx as i32)
+        .execute(&mut *tx)
+        .await?;
+
+        let ev = db::append_event_locked(
+            &mut tx,
+            run_id,
+            "status",
+            &json!({
+                "status": "queued",
+                "task": task,
+                "benchmark_id": benchmark_id,
             }),
         )
         .await?;

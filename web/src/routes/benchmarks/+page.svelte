@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
-	import * as Dialog from '#lib/components/ui/dialog';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu';
 	import Scale from '@lucide/svelte/icons/scale';
 	import Plus from '@lucide/svelte/icons/plus';
@@ -15,11 +14,10 @@
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import { Button } from '#lib/components/ui/button';
 	import AgentIcon from '#lib/sf/ui/AgentIcon.svelte';
-	import CompareDialog from '#lib/sf/thread/CompareDialog.svelte';
+	import NewBenchmarkDialog from '#lib/sf/thread/NewBenchmarkDialog.svelte';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { agentName, ago, repoLabel } from '#lib/sf/format';
 	import { fmtUsd } from '#lib/sf/usage';
-	import type { Run, RunSummary } from '#lib/sf/types';
 	import {
 		benchmarkIsActive,
 		downloadTrajectories,
@@ -34,11 +32,7 @@
 	let loading = $state(false);
 	let exporting = $state<'trajectories' | 'preferences' | null>(null);
 	let error = $state('');
-
-	// "New benchmark" task picker -> CompareDialog flow
-	let pickerOpen = $state(false);
-	let compareOpen = $state(false);
-	let pickedRun = $state<Run | RunSummary | null>(null);
+	let newOpen = $state(false);
 
 	let reqSeq = 0;
 	async function load() {
@@ -71,22 +65,6 @@
 	});
 
 	const repos = $derived(Array.from(new Set(benchmarks.map((b) => b.repo))).sort());
-
-	const eligibleTasks = $derived(
-		fleet.runs.filter(
-			(r) =>
-				!fleet.othersRun(r) &&
-				r.kind === 'agent' &&
-				!r.review_of &&
-				(r.status === 'succeeded' || r.status === 'failed' || r.status === 'stopped')
-		)
-	);
-
-	function chooseTask(r: Run | RunSummary) {
-		pickedRun = r;
-		pickerOpen = false;
-		compareOpen = true;
-	}
 
 	async function exportJsonl(format: 'trajectories' | 'preferences') {
 		exporting = format;
@@ -128,15 +106,17 @@
 				Benchmarks
 			</h1>
 			<p class="text-sm text-muted-foreground">
-				Replay real tasks across frontier and open-weight models, graded by your repo's checks and cross-model review.
+				Race or replay real tasks across frontier and open-weight models, graded by your repo's checks and cross-model review.
 			</p>
 		</div>
 
 		<div class="flex items-center gap-2">
-			<Button size="sm" class="gap-1.5" disabled={!eligibleTasks.length} onclick={() => (pickerOpen = true)}>
-				<Plus class="size-3.5" />
-				New benchmark
-			</Button>
+			{#if benchmarks.length > 0}
+				<Button size="sm" class="gap-1.5" onclick={() => (newOpen = true)}>
+					<Plus class="size-3.5" />
+					New benchmark
+				</Button>
+			{/if}
 
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger>
@@ -206,13 +186,11 @@
 			<Scale class="size-8 text-muted-foreground/50" />
 			<p class="text-sm font-medium">No benchmarks yet</p>
 			<p class="max-w-md text-xs text-muted-foreground">
-				Replay any finished task from its exact starting commit across frontier and open-weight models to compare review verdicts, repo checks, and cost.
+				Start a new task across multiple models or replay a finished one from its starting commit to compare review verdicts, repo checks, and cost.
 			</p>
-			{#if eligibleTasks.length}
-				<Button size="sm" class="mt-1 gap-1.5" onclick={() => (pickerOpen = true)}>
-					<Plus class="size-3.5" />New benchmark
-				</Button>
-			{/if}
+			<Button size="sm" class="mt-1 gap-1.5" onclick={() => (newOpen = true)}>
+				<Plus class="size-3.5" />New benchmark
+			</Button>
 		</div>
 	{:else}
 		<div class="flex flex-col gap-3">
@@ -276,39 +254,4 @@
 	{/if}
 </div>
 
-<Dialog.Root bind:open={pickerOpen}>
-	<Dialog.Content class="sm:max-w-[34rem]">
-		<Dialog.Header>
-			<Dialog.Title>Pick a finished task to benchmark</Dialog.Title>
-			<Dialog.Description>
-				Choose a task to replay from its starting commit across other models.
-			</Dialog.Description>
-		</Dialog.Header>
-		<div class="flex max-h-[22rem] flex-col gap-1.5 overflow-y-auto pr-1">
-			{#each eligibleTasks.slice(0, 25) as r (r.id)}
-				<button
-					type="button"
-					class="flex items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2 text-left transition-colors hover:border-foreground/30 hover:bg-muted/40"
-					onclick={() => chooseTask(r)}
-				>
-					<div class="min-w-0 flex-1">
-						<div class="truncate text-sm font-medium">{r.title || r.task}</div>
-						<div class="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-							<AgentIcon agent={r.agent} class="size-3" />
-							<span>{r.model || agentName(r.agent)}</span>
-							<span>·</span>
-							<span>{repoLabel(r.repo)}</span>
-							<span>·</span>
-							<span>{ago(r.created_at)}</span>
-						</div>
-					</div>
-					<span class="shrink-0 text-xs font-medium text-muted-foreground">Compare →</span>
-				</button>
-			{/each}
-		</div>
-	</Dialog.Content>
-</Dialog.Root>
-
-{#if pickedRun}
-	<CompareDialog bind:open={compareOpen} run={pickedRun} />
-{/if}
+<NewBenchmarkDialog bind:open={newOpen} />

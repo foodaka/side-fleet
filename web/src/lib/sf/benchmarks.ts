@@ -60,6 +60,31 @@ export interface ReplayTarget {
 	effort?: string;
 }
 
+export function createBenchmark(opts: {
+	repo: string;
+	task: string;
+	targets: ReplayTarget[];
+	reviewer?: unknown;
+	permissionMode?: string;
+	workerId?: string;
+}): Promise<BenchmarkDetail> {
+	return api<BenchmarkDetail>('/v1/benchmarks', {
+		method: 'POST',
+		body: JSON.stringify({
+			repo: opts.repo,
+			task: opts.task,
+			targets: opts.targets.map((t) => ({
+				agent: t.agent,
+				model: t.model,
+				effort: t.effort || undefined
+			})),
+			reviewer: opts.reviewer ?? 'auto',
+			permission_mode: opts.permissionMode || undefined,
+			worker_id: opts.workerId || undefined
+		})
+	});
+}
+
 export function replayRun(
 	runId: string,
 	targets: ReplayTarget[],

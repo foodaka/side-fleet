@@ -1,6 +1,38 @@
 import Foundation
 
 extension API {
+    public func createBenchmark(
+        repo: String,
+        task: String,
+        targets: [ReplayTarget],
+        reviewer: JSONValue = .string("auto"),
+        permissionMode: String? = nil,
+        workerID: String? = nil
+    ) async throws -> BenchmarkDetail {
+        let targetObjs: [JSONValue] = targets.map { t in
+            var o: [String: JSONValue] = [
+                "agent": .string(t.agent.rawValue),
+                "model": .string(t.model),
+            ]
+            if let e = t.effort, !e.isEmpty { o["effort"] = .string(e) }
+            return .object(o)
+        }
+        var body: [String: JSONValue] = [
+            "repo": .string(repo),
+            "task": .string(task),
+            "targets": .array(targetObjs),
+            "reviewer": reviewer,
+        ]
+        if let permissionMode, !permissionMode.isEmpty {
+            body["permission_mode"] = .string(permissionMode)
+        }
+        if let workerID, !workerID.isEmpty {
+            body["worker_id"] = .string(workerID)
+        }
+        let data = try await backend.send("POST", "/v1/benchmarks", body: .object(body))
+        return try Self.decode(data)
+    }
+
     public func replayRun(
         runID: String,
         targets: [ReplayTarget],

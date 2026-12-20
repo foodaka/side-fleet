@@ -92,6 +92,52 @@ struct DemoBenchmarks: Sendable {
         if method == "GET", seg == ["v1", "benchmarks"] {
             return try encode(.array(items))
         }
+        if method == "POST", seg == ["v1", "benchmarks"] {
+            let repo = body?["repo"]?.string ?? "github.com/acme/payments"
+            let task = body?["task"]?.string ?? ""
+            let targets = body?["targets"]?.array ?? []
+            guard !task.isEmpty else {
+                throw APIError.status(400, "task must not be empty")
+            }
+            guard targets.count >= 2 else {
+                throw APIError.status(400, "pick at least 2 models to compare on a new task")
+            }
+            var entries: [JSONValue] = []
+            var sourceID = ""
+            for (idx, t) in targets.enumerated() {
+                let rid = UUID().uuidString.lowercased()
+                if idx == 0 { sourceID = rid }
+                entries.append([
+                    "run_id": .string(rid),
+                    "is_baseline": .bool(idx == 0),
+                    "position": .number(Double(idx)),
+                    "agent": .string(t["agent"]?.string ?? "claude"),
+                    "model": .string(t["model"]?.string ?? ""),
+                    "status": "queued",
+                    "created_at": .string(iso(now)),
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "reasoning_tokens": 0,
+                    "diff_files": 0,
+                    "diff_added": 0,
+                    "diff_removed": 0,
+                    "used_snapshot": .bool(idx == 0),
+                ])
+            }
+            let created: JSONValue = [
+                "id": .string(UUID().uuidString.lowercased()),
+                "source_run_id": .string(sourceID),
+                "repo": .string(repo),
+                "task": .string(task),
+                "reviewer": body?["reviewer"] ?? .string("auto"),
+                "created_at": .string(iso(now)),
+                "entries": .array(entries),
+            ]
+            items.insert(created, at: 0)
+            return try encode(created)
+        }
         if method == "GET", seg.count == 3, seg[0] == "v1", seg[1] == "benchmarks" {
             guard let found = items.first(where: { $0["id"]?.string == seg[2] }) else {
                 throw APIError.status(404, "benchmark not found")

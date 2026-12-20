@@ -43,6 +43,25 @@ public final class BenchmarksStore {
         }
     }
 
+    public func create(
+        repo: String,
+        task: String,
+        targets: [ReplayTarget],
+        reviewer: JSONValue = .string("auto"),
+        permissionMode: String? = nil
+    ) async throws -> BenchmarkDetail {
+        let created = try await api.createBenchmark(
+            repo: repo,
+            task: task,
+            targets: targets,
+            reviewer: reviewer,
+            permissionMode: permissionMode
+        )
+        selected = created
+        items.insert(created, at: 0)
+        return created
+    }
+
     public func replay(
         runID: String,
         targets: [ReplayTarget],

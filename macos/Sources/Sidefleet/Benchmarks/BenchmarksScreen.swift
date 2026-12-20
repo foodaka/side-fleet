@@ -7,6 +7,7 @@ struct BenchmarksScreen: View {
     let benchmarkID: String?
 
     @State private var exporting = false
+    @State private var newBenchmarkOpen = false
 
     private var store: BenchmarksStore { stores.benchmarks }
 
@@ -22,6 +23,9 @@ struct BenchmarksScreen: View {
             .padding(24)
             .frame(maxWidth: 960, alignment: .leading)
             .frame(maxWidth: .infinity)
+        }
+        .sheet(isPresented: $newBenchmarkOpen) {
+            NewBenchmarkSheet()
         }
         .task(id: benchmarkID) {
             if let benchmarkID {
@@ -44,6 +48,10 @@ struct BenchmarksScreen: View {
                 }
                 Spacer()
                 HStack(spacing: 8) {
+                    if !store.items.isEmpty {
+                        Button("New benchmark") { newBenchmarkOpen = true }
+                            .buttonStyle(.borderedProminent)
+                    }
                     Button("Export JSONL") { export(format: "trajectories", benchmarkID: nil) }
                         .disabled(exporting)
                     Button("Preferences JSONL") { export(format: "preferences", benchmarkID: nil) }
@@ -70,10 +78,13 @@ struct BenchmarksScreen: View {
                         .foregroundStyle(.secondary)
                     Text("No benchmarks yet")
                         .font(.headline)
-                    Text("Open a finished task and compare models to benchmark open-weight and frontier models on your repo.")
+                    Text("Start a new task across multiple models or replay a finished one to compare verdicts, checks, and cost.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                    Button("New benchmark") { newBenchmarkOpen = true }
+                        .buttonStyle(.borderedProminent)
+                        .padding(.top, 6)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 48)
@@ -225,6 +236,114 @@ struct BenchmarksScreen: View {
                 stores.toasts.show("Copied \(count) \(format) line\(count == 1 ? "" : "s") to clipboard")
             } catch {
                 stores.toasts.show(error.localizedDescription)
+            }
+        }
+    }
+}
+
+private struct NewBenchmarkSheet: View {
+    @Environment(Stores.self) private var stores
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var repo = ""
+    @State private var task = ""
+    @State private var baselineAgent: AgentID = .claude
+    @State private var baselineModel = "sonnet"
+    @State private var candidateAgent: AgentID = .opencode
+    @State private var candidateModel = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    private var repos: [String] {
+        var set = Set<String>()
+        for w in stores.fleet.workers where w.online {
+            for r in w.capabilities.repos { set.insert(r.key) }
+        }
+        return set.sorted()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("New benchmark")
+                .font(.title3.weight(.semibold))
+            Text("Race two models in parallel worktrees on a new task and compare review verdicts, checks, and cost.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            Picker("Repository", selection: $repo) {
+                ForEach(repos, id: \.self) { r in
+                    Text(Format.repoLabel(r)).tag(r)
+                }
+            }
+
+            TextEditor(text: $task)
+                .font(.body)
+                .frame(height: 84)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+
+            HStack {
+                Text("Baseline")
+                    .font(.caption.weight(.medium))
+                    .frame(width: 64, alignment: .leading)
+                Picker("", selection: $baselineAgent) {
+                    ForEach(AgentID.allCases) { a in Text(a.rawValue).tag(a) }
+                }
+                .labelsHidden()
+                .frame(width: 120)
+                TextField("Model (e.g. sonnet)", text: $baselineModel)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            HStack {
+                Text("Candidate")
+                    .font(.caption.weight(.medium))
+                    .frame(width: 64, alignment: .leading)
+                Picker("", selection: $candidateAgent) {
+                    ForEach(AgentID.allCases) { a in Text(a.rawValue).tag(a) }
+                }
+                .labelsHidden()
+                .frame(width: 120)
+                TextField("Model (e.g. openrouter/deepseek/deepseek-v3)", text: $candidateModel)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button(busy ? "Starting…" : "Run benchmark (2)") { submit() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || repo.isEmpty || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
+        .onAppear {
+            if repo.isEmpty, let first = repos.first { repo = first }
+        }
+    }
+
+    private func submit() {
+        busy = true
+        error = nil
+        Task {
+            defer { busy = false }
+            do {
+                let created = try await stores.benchmarks.create(
+                    repo: repo,
+                    task: task.trimmingCharacters(in: .whitespacesAndNewlines),
+                    targets: [
+                        ReplayTarget(agent: baselineAgent, model: baselineModel.trimmingCharacters(in: .whitespaces)),
+                        ReplayTarget(agent: candidateAgent, model: candidateModel.trimmingCharacters(in: .whitespaces)),
+                    ]
+                )
+                dismiss()
+                stores.route = .benchmark(created.id)
+            } catch {
+                self.error = error.localizedDescription
             }
         }
     }

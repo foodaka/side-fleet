@@ -226,7 +226,7 @@ async fn replay_compare_and_export_trajectories_and_preferences() {
                 "verdict": "ship",
                 "summary": "Clean retry backoff, tests pass.",
                 "reasons": [],
-                "checks": [{ "name": "cargo test", "status": "pass", "note": "" }]
+                "checks": [{ "name": "cargo test", "ok": true, "note": "12 passed" }]
             });
             post_events(
                 &http,

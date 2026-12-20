@@ -10,10 +10,11 @@
 	import { fleet } from '../state.svelte';
 	import { agentName, defaultModel, hasAgent, machineModels, modelValid, repoKey, repoLabel } from '../format';
 	import { replayRun, type ReplayTarget } from '../benchmarks';
-	import type { AgentId, Run } from '../types';
+	import type { AgentId, Run, RunSummary } from '../types';
+	import AgentIcon from '../ui/AgentIcon.svelte';
 	import AgentModelPicker from '../ui/AgentModelPicker.svelte';
 
-	let { open = $bindable(false), run }: { open: boolean; run: Run } = $props();
+	let { open = $bindable(false), run }: { open: boolean; run: Run | RunSummary } = $props();
 
 	interface DraftTarget {
 		key: number;
@@ -35,35 +36,72 @@
 		)
 	);
 
-	function pickDefaultCandidate(): DraftTarget {
-		const order: AgentId[] = ['opencode', 'codex', 'claude', 'antigravity'];
-		const avail = order.find((a) => a !== run.agent && repoMachines.some((w) => hasAgent(w, a))) ??
-			order.find((a) => repoMachines.some((w) => hasAgent(w, a))) ??
-			(run.agent === 'claude' ? 'opencode' : 'claude');
-		const models = machineModels(repoMachines, avail);
+	function candidatePool(): Array<{ agent: AgentId; model: string }> {
+		const pool: Array<{ agent: AgentId; model: string }> = [];
+		const push = (agent: AgentId, model: string) => {
+			if (agent === run.agent && model === run.model) return;
+			if (!pool.some((p) => p.agent === agent && p.model === model)) {
+				pool.push({ agent, model });
+			}
+		};
+		const order: AgentId[] = ['opencode', 'codex', 'antigravity', 'claude'];
+		for (const a of order) {
+			if (!repoMachines.some((w) => hasAgent(w, a))) continue;
+			const ms = machineModels(repoMachines, a);
+			if (a === 'opencode' && ms.length) {
+				for (const m of ms.slice(0, 6)) push(a, m);
+			} else if (a === 'claude') {
+				for (const m of ['sonnet', 'opus', 'haiku']) push(a, m);
+			} else {
+				push(a, defaultModel(a));
+				for (const m of ms.slice(0, 3)) push(a, m);
+			}
+		}
+		return pool;
+	}
+
+	function pickNextCandidate(existing: DraftTarget[]): DraftTarget {
+		const pool = candidatePool();
+		const next = pool.find((p) => !existing.some((e) => e.agent === p.agent && e.model === p.model));
+		if (next) {
+			return { key: nextKey++, agent: next.agent, model: next.model, effort: '' };
+		}
+		const fallback: AgentId = run.agent === 'claude' ? 'opencode' : 'claude';
+		const ms = machineModels(repoMachines, fallback);
 		return {
 			key: nextKey++,
-			agent: avail,
-			model: avail === 'opencode' && models.length ? models[0] : defaultModel(avail),
+			agent: fallback,
+			model: fallback === 'opencode' && ms.length ? ms[0] : defaultModel(fallback),
 			effort: ''
 		};
 	}
 
 	$effect(() => {
 		if (!open) return;
-		targets = [pickDefaultCandidate()];
+		const first = pickNextCandidate([]);
+		targets = [first];
 		reviewerMode = 'auto';
 	});
 
 	function addTarget() {
 		if (targets.length >= 6) return;
-		targets = [...targets, pickDefaultCandidate()];
+		targets = [...targets, pickNextCandidate(targets)];
 	}
 
 	function removeTarget(key: number) {
 		if (targets.length <= 1) return;
 		targets = targets.filter((t) => t.key !== key);
 	}
+
+	const hasDuplicates = $derived.by(() => {
+		const seen = new Set<string>();
+		for (const t of targets) {
+			const sig = `${t.agent}:${t.model}:${t.effort}`;
+			if (seen.has(sig)) return true;
+			seen.add(sig);
+		}
+		return false;
+	});
 
 	const canSubmit = $derived(
 		!busy &&
@@ -101,43 +139,50 @@
 </script>
 
 <Dialog.Root bind:open>
-	<Dialog.Content class="sm:max-w-[38rem]">
+	<Dialog.Content class="sm:max-w-[40rem]">
 		<Dialog.Header>
 			<Dialog.Title class="flex items-center gap-2"><Scale class="size-4" />Compare models on this task</Dialog.Title>
 			<Dialog.Description>
-				Replay this task on {repoLabel(run.repo)} from the same starting files in isolated worktrees, then compare review verdicts, checks, cost, and speed side by side.
+				Replay this task on {repoLabel(run.repo)} from the exact commit before it ran, in isolated worktrees, then compare verdicts, repo checks, cost, and speed side by side.
 			</Dialog.Description>
 		</Dialog.Header>
 
 		<form class="flex flex-col gap-4" onsubmit={submit}>
-			<div class="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-				<span class="font-medium text-foreground">Baseline:</span>
-				{agentName(run.agent)}{run.model ? ` · ${run.model}` : ''}
+			<div class="flex items-center justify-between gap-3 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
+				<div class="flex min-w-0 items-center gap-2">
+					<AgentIcon agent={run.agent} class="size-3.5 shrink-0" />
+					<span class="truncate font-medium text-foreground">{run.title || run.task}</span>
+				</div>
+				<span class="shrink-0 text-muted-foreground">
+					Baseline: {run.model || agentName(run.agent)}
+				</span>
 			</div>
 
-			<div class="flex flex-col gap-2.5">
+			<div class="flex flex-col gap-2">
 				<div class="flex items-center justify-between">
-					<span class="text-xs font-medium text-muted-foreground">Models to compare ({targets.length}/6)</span>
+					<span class="text-xs font-medium text-muted-foreground">Candidates ({targets.length}/6)</span>
 					{#if targets.length < 6}
-						<Button type="button" variant="ghost" size="sm" class="h-7 gap-1 px-2 text-xs" onclick={addTarget}>
+						<Button type="button" variant="outline" size="sm" class="h-7 gap-1 px-2.5 text-xs" onclick={addTarget}>
 							<Plus class="size-3.5" />Add model
 						</Button>
 					{/if}
 				</div>
 
-				{#each targets as t (t.key)}
-					<div class="flex items-center gap-2">
-						<div class="flex-1">
+				{#each targets as t, i (t.key)}
+					<div class="flex items-center gap-2 rounded-lg border bg-card px-2.5 py-1.5">
+						<span class="tnum w-4 shrink-0 text-center text-[11px] text-muted-foreground">{i + 1}</span>
+						<div class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
 							<AgentModelPicker
 								bind:agent={t.agent}
 								bind:model={t.model}
 								bind:effort={t.effort}
 								models={machineModels(repoMachines, t.agent)}
 								id={`compare-model-${t.key}`}
-								unavailable={(a) => (repoMachines.some((w) => hasAgent(w, a)) ? '' : `Not installed on your machines with ${repoLabel(run.repo)}`)}
+								unavailable={(a) => (repoMachines.some((w) => hasAgent(w, a)) ? '' : `Not installed on machines with ${repoLabel(run.repo)}`)}
 								onagent={(a) => {
 									const ms = machineModels(repoMachines, a);
-									t.model = a === 'opencode' && ms.length ? ms[0] : defaultModel(a);
+									const unused = ms.find((m) => !targets.some((o) => o.key !== t.key && o.agent === a && o.model === m));
+									t.model = a === 'opencode' && ms.length ? (unused ?? ms[0]) : defaultModel(a);
 									t.effort = '';
 								}}
 							/>
@@ -147,7 +192,7 @@
 								type="button"
 								variant="ghost"
 								size="icon"
-								class="size-8 shrink-0 text-muted-foreground hover:text-destructive"
+								class="size-7 shrink-0 text-muted-foreground hover:text-destructive"
 								aria-label="Remove model"
 								onclick={() => removeTarget(t.key)}
 							>
@@ -156,11 +201,17 @@
 						{/if}
 					</div>
 				{/each}
+
+				{#if hasDuplicates}
+					<p class="text-[11px] text-muted-foreground">
+						Duplicate model selected — this will run multiple trials of the same model.
+					</p>
+				{/if}
 			</div>
 
-			<div class="flex items-center justify-between gap-3 border-t pt-3">
+			<div class="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
 				<div class="flex items-center gap-2">
-					<span class="text-xs text-muted-foreground">Reviewer</span>
+					<span class="text-xs text-muted-foreground">Grader</span>
 					<Select.Root
 						type="single"
 						value={reviewerMode}
@@ -168,19 +219,19 @@
 					>
 						<Select.Trigger size="sm" class="h-8 rounded-full border-transparent bg-muted text-xs shadow-none">
 							{reviewerMode === 'auto'
-								? 'Auto (cross-model)'
+								? 'Auto (cross-model review)'
 								: reviewerMode === 'off'
-									? 'No review'
-									: agentName(reviewerMode)}
+									? 'No automatic review'
+									: `${agentName(reviewerMode)} review`}
 						</Select.Trigger>
 						<Select.Content>
-							<Select.Item value="auto" label="Auto (cross-model)">Auto (cross-model)</Select.Item>
-							<Select.Item value="claude" label="Claude Code">Claude Code</Select.Item>
-							<Select.Item value="codex" label="Codex">Codex</Select.Item>
-							<Select.Item value="antigravity" label="Antigravity">Antigravity</Select.Item>
-							<Select.Item value="opencode" label="opencode">opencode</Select.Item>
+							<Select.Item value="auto" label="Auto (cross-model review)">Auto (cross-model review)</Select.Item>
+							<Select.Item value="claude" label="Claude Code review">Claude Code review</Select.Item>
+							<Select.Item value="codex" label="Codex review">Codex review</Select.Item>
+							<Select.Item value="antigravity" label="Antigravity review">Antigravity review</Select.Item>
+							<Select.Item value="opencode" label="opencode review">opencode review</Select.Item>
 							<Select.Separator />
-							<Select.Item value="off" label="No review">No review</Select.Item>
+							<Select.Item value="off" label="No automatic review">No automatic review</Select.Item>
 						</Select.Content>
 					</Select.Root>
 				</div>

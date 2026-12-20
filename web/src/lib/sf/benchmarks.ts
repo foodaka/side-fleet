@@ -3,7 +3,7 @@ import type { AgentId, RunStatus } from './types';
 
 export interface VerdictCheck {
 	name: string;
-	status: 'pass' | 'fail' | 'skipped' | string;
+	ok: boolean;
 	note?: string;
 }
 
@@ -146,7 +146,7 @@ export function fmtDurationMs(ms?: number): string {
 export function checksSummary(v?: ReviewVerdict): { pass: number; total: number } | null {
 	const checks = v?.checks;
 	if (!checks || !checks.length) return null;
-	const pass = checks.filter((c) => c.status === 'pass').length;
+	const pass = checks.filter((c) => c.ok === true).length;
 	return { pass, total: checks.length };
 }
 

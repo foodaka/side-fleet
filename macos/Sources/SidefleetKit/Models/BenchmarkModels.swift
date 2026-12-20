@@ -15,7 +15,7 @@ public struct ReplayTarget: Sendable, Hashable {
 
 public struct BenchmarkVerdictCheck: Sendable, Hashable, Decodable {
     public var name: String
-    public var status: String
+    public var ok: Bool
     public var note: String?
 }
 
@@ -36,7 +36,7 @@ public struct BenchmarkVerdict: Sendable, Hashable, Decodable {
 
     public var checksPassed: (pass: Int, total: Int)? {
         guard let checks, !checks.isEmpty else { return nil }
-        let pass = checks.filter { $0.status == "pass" }.count
+        let pass = checks.filter(\.ok).count
         return (pass, checks.count)
     }
 }

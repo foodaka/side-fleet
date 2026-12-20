@@ -149,6 +149,7 @@ pub fn scope_allows(scope: Scope, method: &Method, path: &str) -> bool {
         (&Method::PUT, ["v1", "project-icons" | "project-settings"]) => Scope::Tasks,
         (&Method::PUT, ["v1", "runs", _, "review"]) => Scope::Tasks,
         (&Method::DELETE, ["v1", "benchmarks", _]) => Scope::Tasks,
+        (&Method::POST, ["v1", "benchmarks"]) => Scope::Tasks,
         (&Method::POST, ["v1", "runs"] | ["v1", "runs", _, "messages" | "stop" | "start-now" | "restore" | "fork" | "replay" | "pr" | "archive" | "snooze" | "pin" | "review" | "fix"]) => Scope::Tasks,
         (&Method::POST, ["v1", "runs", _, "pr", "check"]) => Scope::Tasks,
         (&Method::POST, ["v1", "runs", _, "pr", "merge"]) => Scope::Full,

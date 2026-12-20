@@ -319,3 +319,53 @@ async fn replay_compare_and_export_trajectories_and_preferences() {
         .unwrap();
     assert_eq!(still_exists.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn create_benchmark_from_new_task_queues_all_targets_with_baseline() {
+    let env = TestEnv::start().await;
+    let http = Client::new();
+    register_worker(&http, &env.base_url, "box-1").await;
+
+    // Fewer than 2 models on a new task must fail with 400.
+    let too_few = http
+        .post(format!("{}/v1/benchmarks", env.base_url))
+        .bearer_auth(DEV_KEY)
+        .json(&json!({
+            "repo": "acme/app",
+            "task": "Add rate limiting to POST /v1/login",
+            "targets": [{ "agent": "claude", "model": "sonnet" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_few.status(), StatusCode::BAD_REQUEST);
+
+    // 2 models succeeds: targets[0] is baseline (position 0), targets[1] is candidate (position 1).
+    let resp = http
+        .post(format!("{}/v1/benchmarks", env.base_url))
+        .bearer_auth(DEV_KEY)
+        .json(&json!({
+            "repo": "acme/app",
+            "task": "Add rate limiting to POST /v1/login",
+            "targets": [
+                { "agent": "claude", "model": "sonnet" },
+                { "agent": "opencode", "model": "openrouter/deepseek/deepseek-v3" }
+            ],
+            "reviewer": "auto",
+            "permission_mode": "acceptEdits"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let created: Value = resp.json().await.unwrap();
+    let entries = created["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["is_baseline"], true);
+    assert_eq!(entries[0]["agent"], "claude");
+    assert_eq!(entries[0]["status"], "queued");
+    assert_eq!(created["source_run_id"], entries[0]["run_id"]);
+    assert_eq!(entries[1]["is_baseline"], false);
+    assert_eq!(entries[1]["agent"], "opencode");
+    assert_eq!(entries[1]["status"], "queued");
+}

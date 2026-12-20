@@ -63,6 +63,8 @@ enum Tour {
                 // Watch mode's card: what Balanced would have asked about or stopped.
                 ("overview-insight", .overview),
                 ("usage", .usage),
+                ("benchmarks", .benchmarks),
+                ("benchmark-detail", .benchmark("demo-benchmark-1")),
                 ("rooms", .rooms),
                 ("room", .room("room-applepay")),
                 ("team", .team),

@@ -38,6 +38,7 @@
 	import TurnView from '#lib/sf/thread/TurnView.svelte';
 	import PendingMessage from '#lib/sf/thread/PendingMessage.svelte';
 	import ForkDialog from '#lib/sf/thread/ForkDialog.svelte';
+	import CompareDialog from '#lib/sf/thread/CompareDialog.svelte';
 	import StopDialog from '#lib/sf/thread/StopDialog.svelte';
 	import ContextMeter from '#lib/sf/thread/ContextMeter.svelte';
 	import { prefs } from '#lib/sf/prefs.svelte';
@@ -45,6 +46,7 @@
 	import DiffViewer, { type DiffScope } from '#lib/sf/diff/DiffViewer.svelte';
 	import DiffStat from '#lib/sf/diff/DiffStat.svelte';
 	import FileDiffIcon from '@lucide/svelte/icons/file-diff';
+	import Scale from '@lucide/svelte/icons/scale';
 	import Boxes from '@lucide/svelte/icons/boxes';
 	import Avatar from '#lib/sf/ui/Avatar.svelte';
 	import type { Room } from '#lib/sf/types';
@@ -68,6 +70,7 @@
 
 	// Fork asked for from the sidebar: from the latest finished message, once the thread has loaded.
 	let forkOpen = $state(false);
+	let compareOpen = $state(false);
 	/** Messages in the thread; a handoff (sending files to a fork) isn't one. */
 	const messages = $derived(thread?.runs.filter((r) => r.kind !== 'handoff').length ?? 0);
 	// The latest finished message (not a pull request, handoff or the like, which have no files of their own).
@@ -528,6 +531,17 @@
 					{#if reviewable}
 						<ReviewButton again={!!thread.latestReview} {reviewer} {choices} busy={startingReview} why={reviewWhy} onstart={startReview} />
 					{/if}
+					{#if !theirs && root.kind === 'agent' && !root.review_of && (root.status === 'succeeded' || root.status === 'failed' || root.status === 'stopped')}
+						<button
+							type="button"
+							class="inline-flex items-center gap-1.5 rounded-md border bg-card px-2 py-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+							onclick={() => (compareOpen = true)}
+							title="Replay this task across other models"
+						>
+							<Scale class="size-3.5" />
+							<span>Compare models</span>
+						</button>
+					{/if}
 					{#if !theirs && reviewSupported}
 						<label for="thread-review-toggle" class="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground hover:text-foreground" title={reviewToggleTitle}>
 							<Switch id="thread-review-toggle" checked={reviewEnabled} onchange={toggleReview} aria-label="Review when it finishes" />
@@ -558,6 +572,7 @@
 		/>
 	{/if}
 	{#if forkTurn}<ForkDialog bind:open={forkOpen} run={forkTurn.run} hasFiles={!!forkTurn.snapshot} />{/if}
+	{#if root}<CompareDialog bind:open={compareOpen} run={root} />{/if}
 
 	{#key id}
 		<Conversation class="min-h-0 flex-1">

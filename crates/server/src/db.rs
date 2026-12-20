@@ -1045,7 +1045,7 @@ pub async fn prs_to_check(pool: &PgPool, org: Uuid, worker_id: &str) -> sqlx::Re
 }
 
 /// The commit (`before` or `after`) in a run's latest `snapshot` event, if it looks like one.
-async fn snapshot_commit(pool: &PgPool, run_id: Uuid, which: &str) -> sqlx::Result<Option<String>> {
+pub(crate) async fn snapshot_commit(pool: &PgPool, run_id: Uuid, which: &str) -> sqlx::Result<Option<String>> {
     let row = sqlx::query(
         "SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'snapshot' ORDER BY seq DESC LIMIT 1",
     )

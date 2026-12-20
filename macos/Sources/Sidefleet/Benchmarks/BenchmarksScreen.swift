@@ -163,7 +163,7 @@ struct BenchmarksScreen: View {
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(verdict.verdict == "ship" ? .green : verdict.verdict == "fix" ? .orange : .red)
                             } else {
-                                Text(entry.status.rawValue)
+                                Text(entry.status.label)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -202,7 +202,7 @@ struct BenchmarksScreen: View {
                     .font(.caption)
                     .foregroundStyle(verdict.verdict == "ship" ? .green : verdict.verdict == "fix" ? .orange : .red)
             } else {
-                Text(entry.status.rawValue)
+                Text(entry.status.label)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

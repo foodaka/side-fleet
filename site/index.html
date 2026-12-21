@@ -81,16 +81,16 @@
 
 	<main id="top">
 		<!-- ───────────────────────── Hero: benchmarks ───────────────────────── -->
-		<section class="g-hero b-hero" aria-labelledby="hero-title">
+		<section class="g-hero b-hero b-home" aria-labelledby="hero-title">
 			<div class="g-hero-copy">
 				<span class="eyebrow">Model benchmarks for engineering teams</span>
 				<h1 id="hero-title">Stop guessing which coding model to pay for.</h1>
-				<p class="lede">Benchmark <span class="chip"><svg><use href="#i-claude" /></svg>Claude</span>, <span class="chip"><svg><use href="#i-codex" /></svg>Codex</span>, Gemini and local models on your own repo, on your own machines. Then run the winner on every machine you own, from any device.</p>
+				<p class="lede">Benchmark <span class="chip"><svg><use href="#i-claude" /></svg>Claude</span>, <span class="chip"><svg><use href="#i-codex" /></svg>Codex</span>, Gemini and local models on your own repo, on your own machines. Then run the winner across your team from any device.</p>
 				<div class="ctas">
 					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>
-					<a class="btn btn-light" href="/benchmarks">See how benchmarks work</a>
+					<a class="btn btn-light" href="mailto:mark@sidefleet.xyz?subject=Model%20Switch%20Report%20%28%24500%29&amp;body=Hi%20Mark%2C%0A%0AI%27d%20like%20to%20book%20a%20Sidefleet%20Model%20Switch%20Report%20%28%24500%29.%0A%0ARepo%20%28GitHub%20link%2C%20or%20a%20short%20description%29%3A%0A5%20real%20tasks%20to%20benchmark%20%28a%20link%20or%20one%20line%20each%29%3A%0AModels%20we%20use%20today%3A%0AModels%20we%27d%20like%20to%20compare%3A%0ACompany%20and%20invoice%20contact%3A%0A%0AThanks%2C" data-plan="report">Get a $500 Model Switch Report</a>
 				</div>
-				<p class="fine">Free for 2 machines · Uses the sign-ins already on your machines · MIT open-source worker · <a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a></p>
+				<p class="fine">Free for 2 machines · Team from $39/mo · Uses the sign-ins already on your machines · <a href="/benchmarks">How benchmarks work</a> · <a href="#pricing">Pricing</a></p>
 			</div>
 			<div class="g-hero-art">
 				<figure class="sc" role="group" aria-labelledby="sc-hero">
@@ -129,7 +129,7 @@
 		</div>
 
 		<!-- ───────────────────────── Hero ───────────────────────── -->
-		<section class="hero hero-run" data-fibres="hero" aria-labelledby="fleet-hero-title">
+		<section class="hero hero-run" id="how" data-fibres="hero" aria-labelledby="fleet-hero-title">
 			<div class="hero-card" aria-hidden="true">
 				<div class="hc-feed" id="hc-feed"></div>
 				<div class="hc-compose">
@@ -144,13 +144,13 @@
 			</div>
 
 			<div class="hero-copy">
-				<span class="eyebrow">Then run the winner, every day</span>
-				<h2 id="fleet-hero-title">One control plane for every agent, on machines you own.</h2>
+				<span class="eyebrow">Step 2 · Run the winner day to day</span>
+				<h2 id="fleet-hero-title">Then run the winning model across your machines.</h2>
 				<p class="lede">Type a task on any device. One of your machines picks it up and runs <span class="chip"><svg><use href="#i-claude" /></svg>Claude&nbsp;Code</span>, <span class="chip"><svg><use href="#i-codex" /></svg>Codex</span> or <span class="chip"><svg><use href="#i-opencode" /></svg>opencode</span> in its own worktree, streaming every step back live.</p>
 				<ol class="next-steps" aria-label="What happens next">
 					<li><b>1</b><span>Sign in with GitHub<small>Reads only your name and email</small></span></li>
 					<li><b>2</b><span>Run one command<small>On your Mac or Linux box</small></span></li>
-					<li><b>3</b><span>Approve it, send a task<small>From any device</small></span></li>
+					<li><b>3</b><span>Send a task<small>From any device, then approve from your phone</small></span></li>
 				</ol>
 			</div>
 
@@ -179,52 +179,6 @@
 						<span aria-hidden="true">Opus</span><span aria-hidden="true">Sonnet</span><span aria-hidden="true">Haiku</span><span aria-hidden="true">Codex models</span><span aria-hidden="true">Kimi K2</span><span aria-hidden="true">GLM</span><span aria-hidden="true">DeepSeek</span><span aria-hidden="true">Qwen</span><span aria-hidden="true">OpenRouter</span><span aria-hidden="true">Ollama</span><span aria-hidden="true">LM Studio</span>
 					</div></div>
 				</div>
-			</section>
-
-			<div class="gap"></div>
-
-			<!-- ───────────────────────── How it works ───────────────────────── -->
-			<section class="cell head-row reveal" id="how" aria-labelledby="how-title">
-				<div>
-					<span class="eyebrow">Three steps</span>
-					<h2 id="how-title">Turn the computers you already have into a fleet of coding agents</h2>
-				</div>
-				<p>No API keys for Claude or Codex: Sidefleet uses the login already on each machine. No open ports: machines only ever call out to your control plane.</p>
-			</section>
-			<section class="cell steps reveal" aria-label="Steps">
-				<article class="step">
-					<div class="art term" data-type-on-view>
-						<div class="term-bar"><i></i><i></i><i></i><span>spare-laptop</span></div>
-						<pre><span class="p">$</span> <span data-type="sidefleet up"></span>
-<span class="o" data-after>✓ Database ready, in Docker
-✓ Control plane running
-✓ This machine connected
-✓ Found 14 git checkouts
-Opening the page, <u>signed in</u>.</span></pre>
-					</div>
-					<h3><span class="n">1</span>Start Sidefleet on one machine</h3>
-					<p>One command brings up the page, the API and its own database, then opens the page signed in. If the machine has an agent, it's your first worker too.</p>
-				</article>
-				<article class="step">
-					<div class="art checks" data-checks>
-						<div class="ck"><svg><use href="#i-check" /></svg><span>Claude Code <em>signed in</em></span></div>
-						<div class="ck"><svg><use href="#i-check" /></svg><span>Codex <em>signed in</em></span></div>
-						<div class="ck"><svg><use href="#i-check" /></svg><span>opencode <em>OpenRouter</em></span></div>
-						<div class="ck"><svg><use href="#i-check" /></svg><span>14 git checkouts <em>matched by remote</em></span></div>
-						<div class="ck"><svg><use href="#i-check" /></svg><span>systemd service <em>survives reboots</em></span></div>
-					</div>
-					<h3><span class="n">2</span>Connect your machines</h3>
-					<p><code>sidefleet connect</code> finds your agents and repos and installs a service. Or paste a prompt and let the agent connect itself.</p>
-				</article>
-				<article class="step">
-					<div class="art claim">
-						<div class="claim-task">Add dark mode to the settings page</div>
-						<div class="claim-line"><i></i></div>
-						<div class="claim-by"><svg><use href="#i-mini" /></svg><span>Claimed by <b>Mac mini</b></span><em>0.4s</em></div>
-					</div>
-					<h3><span class="n">3</span>Type a task from anywhere</h3>
-					<p>Your phone on the couch, a borrowed laptop, the desk. The least busy machine with that repo and agent picks it up.</p>
-				</article>
 			</section>
 
 			<div class="gap"></div>
@@ -298,11 +252,11 @@ Opening the page, <u>signed in</u>.</span></pre>
 			<!-- ───────────────────────── Guardrails ───────────────────────── -->
 			<section class="cell head-row reveal" id="guardrails" aria-labelledby="gr-title">
 				<div>
-					<span class="eyebrow">Policies, approvals and an audit log</span>
-					<h2 id="gr-title">Let agents work unattended, inside rules you set</h2>
+					<span class="eyebrow">Guardrails and security</span>
+					<h2 id="gr-title">Benchmark real repos, inside rules you set</h2>
 				</div>
 				<div class="head-copy">
-					<p>Before a Claude Code agent runs a command, Sidefleet checks it against your org's policies. The command runs, waits for a person to approve it, or is blocked. Sidefleet records every check.</p>
+					<p>Every benchmark runs in an isolated git worktree on your own machines, with your own sign-ins. Sidefleet checks each Claude Code command against your org's policies before it runs. Risky ones wait for your approval, from your phone if you like, and every decision goes into an audit log.</p>
 					<a class="more" href="/guardrails">What each safety level allows, and how approvals work</a>
 				</div>
 			</section>
@@ -503,6 +457,57 @@ Opening the page, <u>signed in</u>.</span></pre>
 
 			<div class="gap"></div>
 
+			<!-- ───────────────────────── Pricing ───────────────────────── -->
+			<section class="pricing-block home-pricing" id="pricing" aria-labelledby="pricing-title">
+				<div class="cell head-row reveal">
+					<div>
+						<span class="eyebrow">Pricing</span>
+						<h2 id="pricing-title">Free to start. One flat price per org.</h2>
+					</div>
+					<div class="head-copy">
+						<p>Benchmarks are free for 2 machines. Teams that rely on them pay per org, not per seat or per run.</p>
+						<a class="more" href="/pricing">Compare every plan</a>
+					</div>
+				</div>
+				<div class="plans compact">
+					<article class="plan" aria-labelledby="h-free">
+						<header><h3 id="h-free">Free</h3></header>
+						<p class="price"><b>$0</b><span>forever</span></p>
+						<a class="btn btn-light" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free</a>
+						<ul class="plan-list"><li>Ad-hoc benchmarks, up to 3 models each</li><li>Up to 2 machines</li><li>14 days of history</li></ul>
+					</article>
+					<article class="plan featured" aria-labelledby="h-team">
+						<header><h3 id="h-team">Team</h3><span class="badge run">Recommended</span></header>
+						<p class="price"><b>$39</b><span>per month, per org</span></p>
+						<p class="founder"><b>Founder rate</b> for the first 20 teams, then $49/mo</p>
+						<a class="btn btn-dark" href="mailto:mark@sidefleet.xyz?subject=Sidefleet%20Team%20founder%20rate%20%28%2439%2Fmo%29&amp;body=Hi%20Mark%2C%0A%0AWe%27d%20like%20to%20reserve%20the%20Sidefleet%20Team%20founder%20rate%20%28%2439%2Fmo%20for%20the%20first%2020%20teams%29.%0A%0ACompany%20%2F%20GitHub%20org%3A%0ARepo%20we%27d%20benchmark%20first%3A%0ANumber%20of%20machines%3A%0AWho%20to%20send%20the%20invoice%20to%3A%0A%0AThanks%2C" data-plan="team">Reserve the $39 founder rate</a>
+						<ul class="plan-list"><li>Up to 10 machines</li><li>Per-repo ship-rate leaderboard</li><li>Saved benchmark suites <span class="soon">Soon</span></li><li>Unlimited history, JSONL export, audit log</li></ul>
+					</article>
+					<article class="plan" aria-labelledby="h-scale">
+						<header><h3 id="h-scale">Scale</h3></header>
+						<p class="price"><b>$199</b><span>per month, flat</span></p>
+						<a class="btn btn-light" href="mailto:mark@sidefleet.xyz?subject=Sidefleet%20Scale&amp;body=Hi%20Mark%2C%0A%0AWe%27re%20interested%20in%20the%20Sidefleet%20Scale%20plan%20%28%24199%2Fmo%29.%0A%0ACompany%20%2F%20GitHub%20org%3A%0ATeam%20size%3A%0AWhat%20we%27d%20want%20from%20SSO%2C%20nightly%20runs%20or%20executive%20reports%3A%0A%0AThanks%2C" data-plan="scale">Contact us</a>
+						<ul class="plan-list"><li>SSO and nightly regression runs <span class="soon">Soon</span></li><li>Executive model-switch reports <span class="soon">Soon</span></li><li>Priority support</li></ul>
+					</article>
+				</div>
+				<p class="plans-note"><span class="soon">Soon</span> marks features we're still building. Billing isn't switched on yet: email us to reserve a plan.</p>
+				<section class="cell concierge reveal" id="report" aria-labelledby="concierge-title">
+				<div class="cc-copy">
+					<span class="eyebrow">Done for you · No setup</span>
+					<h2 id="concierge-title">Model Switch Report</h2>
+					<p>Want the answer this week without setup? Send us 1 repo and 5 real tasks. In 3 days you get a scorecard of Claude, Codex, Gemini and an open model on your codebase.</p>
+					<ul class="cc-list"><li>Ship rate for each model</li><li>Cost savings against what you use today</li><li>What you can safely downgrade</li></ul>
+				</div>
+				<div class="cc-side">
+					<p class="price"><b>$500</b><span>one-off, per repo</span></p>
+					<a class="btn btn-dark" href="mailto:mark@sidefleet.xyz?subject=Model%20Switch%20Report%20%28%24500%29&amp;body=Hi%20Mark%2C%0A%0AI%27d%20like%20to%20book%20a%20Sidefleet%20Model%20Switch%20Report%20%28%24500%29.%0A%0ARepo%20%28GitHub%20link%2C%20or%20a%20short%20description%29%3A%0A5%20real%20tasks%20to%20benchmark%20%28a%20link%20or%20one%20line%20each%29%3A%0AModels%20we%20use%20today%3A%0AModels%20we%27d%20like%20to%20compare%3A%0ACompany%20and%20invoice%20contact%3A%0A%0AThanks%2C" data-plan="report">Book the $500 report</a>
+					<small>The email is pre-filled. It takes 10 seconds.</small>
+				</div>
+			</section>
+			</section>
+
+			<div class="gap"></div>
+
 			<!-- ───────────────────────── Screens ───────────────────────── -->
 			<section class="cell shots reveal" aria-labelledby="shots-title">
 				<div class="head-row in">
@@ -582,66 +587,6 @@ Opening the page, <u>signed in</u>.</span></pre>
 
 			<div class="gap"></div>
 
-			<!-- ───────────────────────── FAQ ───────────────────────── -->
-			<section class="cell faq reveal" id="faq" aria-labelledby="faq-title">
-				<h2 id="faq-title">Questions</h2>
-				<div class="qs">
-					<details><summary>What does it cost?</summary><p>Hosted is free for 2 machines, and self-hosting is free for your own use. Teams that want saved benchmark suites and more machines pay $49 a month per org (a $39 founder rate for the first 20 teams), and Scale is $199 a month. See <a href="/pricing">pricing</a>.</p></details>
-					<details><summary>Does it need API keys?</summary><p>Not for Claude Code or Codex: Sidefleet uses the login already on each machine, so usage counts against that account's plan. opencode brings any other model through its own providers, like OpenRouter or a local Ollama.</p></details>
-					<details><summary>Where does my code go?</summary><p>Nowhere new. Agents run on your machines, in worktrees of checkouts that are already there. The control plane, yours or the hosted one, sees the agent's messages, its tool calls, up to 2&nbsp;KB of each tool result (which can include parts of files it read) and the diffs of the changes it makes, with secrets redacted.</p></details>
-					<details><summary>Can I use it from my phone?</summary><p>Yes. The page works on any browser that can reach your control plane. Put it on Tailscale and it's reachable from your phone anywhere, without exposing it to the internet.</p></details>
-					<details><summary>My laptop went to sleep mid-task. Is the work lost?</summary><p>Not if the task has “Move if it drops” on: the worker pushes the task's own <code>sidefleet/…</code> branch as it goes, and another machine with the repo continues from the last pushed commit. Without it, the task stops with the machine.</p></details>
-					<details><summary>Is there a hosted version?</summary><p>Yes, at app.sidefleet.xyz: sign in with GitHub and connect up to 2 machines for free. The worker is MIT open source and runs on your machines, so your repos stay where they are. <a href="https://app.sidefleet.xyz/auth/github/login">Start free</a>.</p></details>
-					<details><summary>Is it open source?</summary><p>The worker, the <code>sidefleet</code> CLI and the Mac app are MIT. The control plane (the server, the web page and this site) is source-available under <a href="https://fsl.software">FSL-1.1-ALv2</a>: free to self-host for your own use, but not to resell as a competing service. Each version becomes Apache 2.0 two years after release. <a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">Read the license</a>.</p></details>
-					<details><summary>Is there a Mac app?</summary><p>Yes, an early native one. It signs in to the same control plane, hosted or your own, and does what the page does. <a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Download it</a> for macOS 14 or later; it's signed and notarized, so it opens without a warning.</p></details>
-					<details><summary>Which platforms does it run on?</summary><p>macOS (arm64 and x86_64) and Linux (x86_64 and arm64). The control plane needs Postgres: <code>sidefleet up</code> runs its own in Docker, or point it at yours.</p></details>
-					<details><summary>Can I switch agents halfway through a task?</summary><p>Yes: fork the thread from any message into another agent and model. The new agent gets the conversation so far as a transcript and starts from the files as they were at that point.</p></details>
-					<details><summary>Which agents do policies cover?</summary><p>Claude Code's commands are checked one at a time, before each one runs. Codex and opencode are governed per task: a suspended agent gets no new tasks, and its running ones stop. Machines need a current Sidefleet build for the checks.</p></details>
-					<details><summary>How does it know a command touches production?</summary><p>By matching patterns, such as database clients like <code>psql</code> and <code>mysql</code>, and deploy commands. A command hidden inside a script, or an <code>ssh</code> to a server, can get past it, so treat policies as guardrails rather than a sandbox.</p></details>
-					<details><summary>Is it OK to run my subscription this way?</summary><p>Sidefleet drives your own sign-ins, headless. Check the terms of your subscriptions for automated or unattended use, and never share or resell access to an account through it.</p></details>
-				</div>
-			</section>
-
-			<div class="gap"></div>
-
-			<!-- ───────────────────────── Pricing ───────────────────────── -->
-			<section class="pricing-block home-pricing" id="pricing" aria-labelledby="pricing-title">
-				<div class="cell head-row reveal">
-					<div>
-						<span class="eyebrow">Pricing</span>
-						<h2 id="pricing-title">Free to start. One flat price per org.</h2>
-					</div>
-					<div class="head-copy">
-						<p>Benchmarks are free for 2 machines. Teams that rely on them pay per org, not per seat or per run.</p>
-						<a class="more" href="/pricing">Compare every plan</a>
-					</div>
-				</div>
-				<div class="plans compact">
-					<article class="plan" aria-labelledby="h-free">
-						<header><h3 id="h-free">Free</h3></header>
-						<p class="price"><b>$0</b><span>forever</span></p>
-						<a class="btn btn-light" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free</a>
-						<ul class="plan-list"><li>Ad-hoc benchmarks, up to 3 models each</li><li>Up to 2 machines</li><li>14 days of history</li></ul>
-					</article>
-					<article class="plan featured" aria-labelledby="h-team">
-						<header><h3 id="h-team">Team</h3><span class="badge run">Recommended</span></header>
-						<p class="price"><b>$49</b><span>per month, per org</span></p>
-						<p class="founder"><b>Founder rate: $39/mo</b> for the first 20 teams</p>
-						<a class="btn btn-dark" href="mailto:mark@sidefleet.xyz?subject=Sidefleet%20Team%20founder%20rate" data-plan="team">Reserve founder rate</a>
-						<ul class="plan-list"><li>Up to 10 machines</li><li>Per-repo ship-rate leaderboard</li><li>Saved benchmark suites <span class="soon">Soon</span></li><li>Unlimited history, JSONL export, audit log</li></ul>
-					</article>
-					<article class="plan" aria-labelledby="h-scale">
-						<header><h3 id="h-scale">Scale</h3></header>
-						<p class="price"><b>$199</b><span>per month, flat</span></p>
-						<a class="btn btn-light" href="mailto:mark@sidefleet.xyz?subject=Sidefleet%20Scale" data-plan="scale">Contact us</a>
-						<ul class="plan-list"><li>SSO and nightly regression runs <span class="soon">Soon</span></li><li>Executive model-switch reports <span class="soon">Soon</span></li><li>Priority support</li></ul>
-					</article>
-				</div>
-				<p class="plans-note">Want the answer this week? The <a href="/pricing#concierge">Model Switch Report</a> is $500: send 1 repo and 5 real tasks, get a scorecard in 3 days.</p>
-			</section>
-
-			<div class="gap"></div>
-
 			<!-- ───────────────────────── Book a demo ───────────────────────── -->
 			<section class="cell demo reveal" id="demo" aria-labelledby="demo-title">
 				<div class="demo-copy">
@@ -678,14 +623,36 @@ Opening the page, <u>signed in</u>.</span></pre>
 
 			<div class="gap"></div>
 
+			<!-- ───────────────────────── FAQ ───────────────────────── -->
+			<section class="cell faq reveal" id="faq" aria-labelledby="faq-title">
+				<h2 id="faq-title">Questions</h2>
+				<div class="qs">
+					<details><summary>What does it cost?</summary><p>Hosted is free for 2 machines, and self-hosting is free for your own use. Teams that want saved benchmark suites and more machines pay $49 a month per org (a $39 founder rate for the first 20 teams), and Scale is $199 a month. See <a href="/pricing">pricing</a>.</p></details>
+					<details><summary>Does it need API keys?</summary><p>Not for Claude Code or Codex: Sidefleet uses the login already on each machine, so usage counts against that account's plan. opencode brings any other model through its own providers, like OpenRouter or a local Ollama.</p></details>
+					<details><summary>Where does my code go?</summary><p>Nowhere new. Agents run on your machines, in worktrees of checkouts that are already there. The control plane, yours or the hosted one, sees the agent's messages, its tool calls, up to 2&nbsp;KB of each tool result (which can include parts of files it read) and the diffs of the changes it makes, with secrets redacted.</p></details>
+					<details><summary>Can I use it from my phone?</summary><p>Yes. The page works on any browser that can reach your control plane. Put it on Tailscale and it's reachable from your phone anywhere, without exposing it to the internet.</p></details>
+					<details><summary>My laptop went to sleep mid-task. Is the work lost?</summary><p>Not if the task has “Move if it drops” on: the worker pushes the task's own <code>sidefleet/…</code> branch as it goes, and another machine with the repo continues from the last pushed commit. Without it, the task stops with the machine.</p></details>
+					<details><summary>Is there a hosted version?</summary><p>Yes, at app.sidefleet.xyz: sign in with GitHub and connect up to 2 machines for free. The worker is MIT open source and runs on your machines, so your repos stay where they are. <a href="https://app.sidefleet.xyz/auth/github/login">Start free</a>.</p></details>
+					<details><summary>Is it open source?</summary><p>The worker, the <code>sidefleet</code> CLI and the Mac app are MIT. The control plane (the server, the web page and this site) is source-available under <a href="https://fsl.software">FSL-1.1-ALv2</a>: free to self-host for your own use, but not to resell as a competing service. Each version becomes Apache 2.0 two years after release. <a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">Read the license</a>.</p></details>
+					<details><summary>Is there a Mac app?</summary><p>Yes, an early native one. It signs in to the same control plane, hosted or your own, and does what the page does. <a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Download it</a> for macOS 14 or later; it's signed and notarized, so it opens without a warning.</p></details>
+					<details><summary>Which platforms does it run on?</summary><p>macOS (arm64 and x86_64) and Linux (x86_64 and arm64). The control plane needs Postgres: <code>sidefleet up</code> runs its own in Docker, or point it at yours.</p></details>
+					<details><summary>Can I switch agents halfway through a task?</summary><p>Yes: fork the thread from any message into another agent and model. The new agent gets the conversation so far as a transcript and starts from the files as they were at that point.</p></details>
+					<details><summary>Which agents do policies cover?</summary><p>Claude Code's commands are checked one at a time, before each one runs. Codex and opencode are governed per task: a suspended agent gets no new tasks, and its running ones stop. Machines need a current Sidefleet build for the checks.</p></details>
+					<details><summary>How does it know a command touches production?</summary><p>By matching patterns, such as database clients like <code>psql</code> and <code>mysql</code>, and deploy commands. A command hidden inside a script, or an <code>ssh</code> to a server, can get past it, so treat policies as guardrails rather than a sandbox.</p></details>
+					<details><summary>Is it OK to run my subscription this way?</summary><p>Sidefleet drives your own sign-ins, headless. Check the terms of your subscriptions for automated or unattended use, and never share or resell access to an account through it.</p></details>
+				</div>
+			</section>
+
+			<div class="gap"></div>
+
 			<!-- ───────────────────────── Closing ───────────────────────── -->
 			<section class="cell closing reveal" aria-labelledby="closing-title">
 				<img class="closing-mark" src="brand/mark-animated.svg" width="112" height="112" alt="" />
-				<h2 id="closing-title">Put your machines to work</h2>
-				<p>Your desk Mac, a Mac mini, a VPS. One page to run agents on all of them.</p>
+				<h2 id="closing-title">Find out which model actually ships your PRs this week.</h2>
+				<p>Start free on your own repo, or have us run the benchmark for you.</p>
 				<div class="ctas center">
 					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>
-					<a class="btn btn-light" href="#demo">Book a demo</a>
+					<a class="btn btn-light" href="mailto:mark@sidefleet.xyz?subject=Model%20Switch%20Report%20%28%24500%29&amp;body=Hi%20Mark%2C%0A%0AI%27d%20like%20to%20book%20a%20Sidefleet%20Model%20Switch%20Report%20%28%24500%29.%0A%0ARepo%20%28GitHub%20link%2C%20or%20a%20short%20description%29%3A%0A5%20real%20tasks%20to%20benchmark%20%28a%20link%20or%20one%20line%20each%29%3A%0AModels%20we%20use%20today%3A%0AModels%20we%27d%20like%20to%20compare%3A%0ACompany%20and%20invoice%20contact%3A%0A%0AThanks%2C" data-plan="report">Book a $500 Model Switch Report</a>
 				</div>
 			</section>
 

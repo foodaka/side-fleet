@@ -42,7 +42,7 @@ struct BenchmarksScreen: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Benchmarks")
                         .font(.title2.weight(.semibold))
-                    Text("Replay real tasks across frontier and open-weight models, graded by repo checks and cross-model review.")
+                    Text("Compare models on the same task. See which earn Ship, how long they take and what they cost.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -51,11 +51,14 @@ struct BenchmarksScreen: View {
                     if !store.items.isEmpty {
                         Button("New benchmark") { newBenchmarkOpen = true }
                             .buttonStyle(.borderedProminent)
+                            .fixedSize()
                     }
-                    Button("Export JSONL") { export(format: "trajectories", benchmarkID: nil) }
-                        .disabled(exporting)
-                    Button("Preferences JSONL") { export(format: "preferences", benchmarkID: nil) }
-                        .disabled(exporting)
+                    Menu("Export") {
+                        Button("Trajectories JSONL") { export(format: "trajectories", benchmarkID: nil) }
+                        Button("Preferences JSONL") { export(format: "preferences", benchmarkID: nil) }
+                    }
+                    .fixedSize()
+                    .disabled(exporting)
                     Button {
                         Task { await store.loadList() }
                     } label: {
@@ -64,6 +67,21 @@ struct BenchmarksScreen: View {
                     .help("Refresh")
                 }
             }
+
+            if store.repos.count > 1 {
+                Picker("Repository", selection: Binding(get: { store.repoFilter }, set: { repo in
+                    store.repoFilter = repo
+                    Task { await store.loadList() }
+                })) {
+                    Text("All repos").tag("")
+                    ForEach(store.repos, id: \.self) { repo in
+                        Text(Format.repoLabel(repo)).tag(repo)
+                    }
+                }
+                .fixedSize()
+            }
+
+            if store.error == nil { BenchmarkLeaderboard(benchmarks: store.items) }
 
             if let error = store.error {
                 Text(error)

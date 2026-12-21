@@ -5,7 +5,12 @@ import Observation
 @Observable
 public final class BenchmarksStore {
     private let api: API
-    public var repoFilter: String = ""
+    public private(set) var repos: [String] = []
+    public var repoFilter: String = "" {
+        didSet {
+            if oldValue != repoFilter { items = [] }
+        }
+    }
     public private(set) var items: [BenchmarkDetail] = []
     public private(set) var selected: BenchmarkDetail?
     public private(set) var loading = false
@@ -24,6 +29,7 @@ public final class BenchmarksStore {
         do {
             let list = try await api.benchmarks(repo: repoFilter.isEmpty ? nil : repoFilter)
             guard seq == requestSeq else { return }
+            if repoFilter.isEmpty { repos = Set(list.map(\.repo)).sorted() }
             items = list
             error = nil
         } catch {

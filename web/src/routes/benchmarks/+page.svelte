@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Leaderboard from './Leaderboard.svelte';
 	import { untrack } from 'svelte';
 	import { toast } from 'svelte-sonner';
 	import * as DropdownMenu from '#lib/components/ui/dropdown-menu';
@@ -28,6 +29,7 @@
 	} from '#lib/sf/benchmarks';
 
 	let benchmarks = $state<BenchmarkDetail[]>([]);
+	let repos = $state<string[]>([]);
 	let repoFilter = $state('');
 	let loading = $state(false);
 	let exporting = $state<'trajectories' | 'preferences' | null>(null);
@@ -35,13 +37,27 @@
 	let newOpen = $state(false);
 
 	let reqSeq = 0;
+	let loadedOrg = '';
+	let loadedRepo = '';
+
 	async function load() {
 		const seq = ++reqSeq;
+		if (loadedOrg !== fleet.orgId) {
+			loadedOrg = fleet.orgId;
+			repos = [];
+			repoFilter = '';
+			benchmarks = [];
+		}
+		if (loadedRepo !== repoFilter) {
+			loadedRepo = repoFilter;
+			benchmarks = [];
+		}
 		loading = true;
 		try {
 			const res = await listBenchmarks({ repo: repoFilter || undefined });
 			if (seq !== reqSeq) return;
 			benchmarks = res;
+			if (!repoFilter) repos = Array.from(new Set(res.map((b) => b.repo))).sort();
 			error = '';
 		} catch (e) {
 			if (seq !== reqSeq) return;
@@ -63,8 +79,6 @@
 		const timer = setInterval(() => void load(), 4000);
 		return () => clearInterval(timer);
 	});
-
-	const repos = $derived(Array.from(new Set(benchmarks.map((b) => b.repo))).sort());
 
 	async function exportJsonl(format: 'trajectories' | 'preferences') {
 		exporting = format;
@@ -106,7 +120,7 @@
 				Benchmarks
 			</h1>
 			<p class="text-sm text-muted-foreground">
-				Race or replay real tasks across frontier and open-weight models, graded by your repo's checks and cross-model review.
+				Compare models on the same task. See which earn Ship, how long they take and what they cost.
 			</p>
 		</div>
 
@@ -179,6 +193,10 @@
 		<div class="rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">
 			{error}
 		</div>
+	{/if}
+
+	{#if !error}
+		<Leaderboard {benchmarks} />
 	{/if}
 
 	{#if !loading && !benchmarks.length}

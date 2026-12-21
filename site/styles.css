@@ -176,7 +176,7 @@ canvas.fibres { position: absolute; inset: 0; width: 100%; height: 100%; pointer
 .hc-send.press { transform: scale(0.86); }
 
 .hero-copy { grid-area: copy; max-width: 720px; }
-.hero h1 { font-size: clamp(36px, 5.2vw, 64px); line-height: 0.98; letter-spacing: -0.05em; }
+.hero h1, .hero h2 { font-size: clamp(36px, 5.2vw, 64px); line-height: 0.98; letter-spacing: -0.05em; }
 .lede { margin-top: 26px; font-size: 18.5px; line-height: 1.6; color: var(--ink-2); max-width: 560px; }
 .chip { display: inline-flex; align-items: center; gap: 5px; font-weight: 500; color: var(--ink); white-space: nowrap; }
 .chip svg { width: 17px; height: 17px; position: relative; top: 0; }
@@ -684,10 +684,6 @@ h2 { font-size: clamp(32px, 3.6vw, 44px); line-height: 1.08; }
 #security .split-copy { justify-content: flex-start; }
 
 /* ───────── Benchmarks and pricing ───────── */
-.new-pill { display: inline-flex; align-items: center; gap: 10px; max-width: 100%; margin-bottom: 22px; padding: 5px 14px 5px 5px; border-radius: 999px; background: var(--card); border: 1px solid var(--line-2); font-size: 14px; color: var(--ink-2); transition: background 0.15s; }
-.new-pill:hover { background: var(--tint); color: var(--ink); }
-.new-pill .badge { flex: none; }
-.new-pill::after { content: '→'; flex: none; color: var(--muted); }
 
 .b-hero .lede { max-width: 560px; }
 .b-hero .fine a, .plan-alt a, .plans-note a { text-decoration: underline; text-underline-offset: 3px; }
@@ -777,7 +773,6 @@ h2 { font-size: clamp(32px, 3.6vw, 44px); line-height: 1.08; }
 .p-hero .lede { max-width: 660px; }
 
 /* Home page: benchmarks and pricing teasers */
-.home-bm .split-art { min-height: 0; padding: 48px 32px; }
 .split-copy .btn { align-self: flex-start; margin-top: 6px; }
 .home-pricing { padding-bottom: 0; }
 
@@ -789,7 +784,6 @@ h2 { font-size: clamp(32px, 3.6vw, 44px); line-height: 1.08; }
 	.asks article + article { border-left: 0; border-top: 1px solid var(--line); }
 	.concierge { flex-direction: column; align-items: flex-start; gap: 24px; padding: 40px 24px; }
 	.p-hero { padding: 40px 24px 40px; }
-	.home-bm .split-art { padding: 32px 16px; }
 	.bm-art { height: auto; padding: 8px 0; }
 	.strip-tags { gap: 8px 18px; }
 }
@@ -812,4 +806,12 @@ h2 { font-size: clamp(32px, 3.6vw, 44px); line-height: 1.08; }
 }
 @media (max-width: 1100px) {
 	.nav-in { padding: 0 24px; }
+}
+
+/* Homepage: the benchmarks hero comes first, and the fleet story is its second beat. */
+.hero-run { padding-top: 64px; }
+.hero-run .hero-copy .eyebrow { display: block; margin-bottom: 16px; }
+.hero-run .next-steps { margin-top: 28px; }
+@media (max-width: 1000px) {
+	.hero-run { padding-top: 40px; }
 }

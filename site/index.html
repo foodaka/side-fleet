@@ -6,21 +6,21 @@
 	<meta name="color-scheme" content="light dark" />
 	<meta name="theme-color" content="#fbfbfa" media="(prefers-color-scheme: light)" />
 	<meta name="theme-color" content="#121211" media="(prefers-color-scheme: dark)" />
-	<title>Run Claude Code &amp; Codex on your own machines | Sidefleet</title>
-	<meta name="description" content="One control plane for Claude Code, Codex and opencode on machines you own. Send tasks from any device, with policies, approvals and an audit log." />
+	<title>Benchmark Claude, Codex and open models on your own repo | Sidefleet</title>
+	<meta name="description" content="Stop guessing which coding model to pay for. Benchmark Claude, Codex, Gemini and local models on your own repo, then run the winner on machines you own, with policies, approvals and an audit log." />
 	<link rel="canonical" href="https://www.sidefleet.xyz/" />
 	<meta property="og:type" content="website" />
 	<meta property="og:site_name" content="Sidefleet" />
-	<meta property="og:title" content="Sidefleet: one control plane for every agent, on machines you own" />
-	<meta property="og:description" content="Run Claude Code, Codex and opencode on your own machines from any device, with policies, approvals and an audit log." />
+	<meta property="og:title" content="Stop guessing which coding model to pay for" />
+	<meta property="og:description" content="Benchmark Claude, Codex, Gemini and local models on your own repo, then run the winner on your own machines from any device." />
 	<meta property="og:url" content="https://www.sidefleet.xyz/" />
 	<meta property="og:image" content="https://www.sidefleet.xyz/brand/og.png" />
 	<meta property="og:image:width" content="1200" />
 	<meta property="og:image:height" content="630" />
 	<meta property="og:image:alt" content="The Sidefleet mark beside the line: One control plane for every agent, on machines you own." />
 	<meta name="twitter:card" content="summary_large_image" />
-	<meta name="twitter:title" content="Sidefleet: one control plane for every agent, on machines you own" />
-	<meta name="twitter:description" content="Run Claude Code, Codex and opencode on your own machines from any device, with policies, approvals and an audit log." />
+	<meta name="twitter:title" content="Stop guessing which coding model to pay for" />
+	<meta name="twitter:description" content="Benchmark Claude, Codex, Gemini and local models on your own repo, then run the winner on your own machines from any device." />
 	<meta name="twitter:image" content="https://www.sidefleet.xyz/brand/og.png" />
 	<script type="application/ld+json">
 		{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Sidefleet","description":"Run coding agents (Claude Code, Codex, opencode) on your own machines from a web page.","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux","license":"https://github.com/foodaka/side-fleet/blob/main/LICENSE","url":"https://www.sidefleet.xyz/","codeRepository":"https://github.com/foodaka/side-fleet","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
@@ -80,8 +80,56 @@
 	</header>
 
 	<main id="top">
+		<!-- ───────────────────────── Hero: benchmarks ───────────────────────── -->
+		<section class="g-hero b-hero" aria-labelledby="hero-title">
+			<div class="g-hero-copy">
+				<span class="eyebrow">Model benchmarks for engineering teams</span>
+				<h1 id="hero-title">Stop guessing which coding model to pay for.</h1>
+				<p class="lede">Benchmark <span class="chip"><svg><use href="#i-claude" /></svg>Claude</span>, <span class="chip"><svg><use href="#i-codex" /></svg>Codex</span>, Gemini and local models on your own repo, on your own machines. Then run the winner on every machine you own, from any device.</p>
+				<div class="ctas">
+					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>
+					<a class="btn btn-light" href="/benchmarks">See how benchmarks work</a>
+				</div>
+				<p class="fine">Free for 2 machines · Uses the sign-ins already on your machines · MIT open-source worker · <a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a></p>
+			</div>
+			<div class="g-hero-art">
+				<figure class="sc" role="group" aria-labelledby="sc-hero">
+						<figcaption id="sc-hero"><span><b>Add a CSV export to reports</b><small>Replayed from the task's git snapshot · judged by one reviewer</small></span><span class="badge off">Illustrative</span></figcaption>
+						<div class="sc-r base">
+							<div class="sc-n"><svg><use href="#i-claude" /></svg><b>Claude Code</b><em>baseline</em></div>
+							<div class="sc-v"><span class="badge ok">Ship</span><span class="badge ok">Checks pass</span></div>
+							<div class="sc-m"><span>$1.84</span><span>6m 12s</span><span>+86 −12</span></div>
+						</div>
+						<div class="sc-r">
+							<div class="sc-n"><svg><use href="#i-codex" /></svg><b>Codex</b></div>
+							<div class="sc-v"><span class="badge ok">Ship</span><span class="badge ok">Checks pass</span></div>
+							<div class="sc-m"><span>$0.97 <i>−47%</i></span><span>4m 40s</span><span>+74 −9</span></div>
+						</div>
+						<div class="sc-r">
+							<div class="sc-n"><svg><use href="#i-agy" /></svg><b>Antigravity</b></div>
+							<div class="sc-v"><span class="badge limit">Fix</span><span class="badge err">1 check fails</span></div>
+							<div class="sc-m"><span>$0.41 <i>−78%</i></span><span>3m 05s</span><span>+61 −4</span></div>
+						</div>
+						<div class="sc-r">
+							<div class="sc-n"><svg><use href="#i-opencode" /></svg><b>opencode</b><em>local Ollama</em></div>
+							<div class="sc-v"><span class="badge err">Start over</span><span class="badge err">2 checks fail</span></div>
+							<div class="sc-m"><span>local</span><span>9m 30s</span><span>+142 −60</span></div>
+						</div>
+						<p class="sc-note">Example layout with made-up numbers. These are not results from a real benchmark.</p>
+					</figure>
+			</div>
+		</section>
+
+		<div class="rail">
+			<section class="cell asks reveal" aria-label="What a benchmark gives you">
+				<article><h3>One judge for every entry</h3><p>A second agent returns ship, fix or start over for every model, beside your repo's own check results.</p></article>
+				<article><h3>Cost, time and size side by side</h3><p>API-equivalent cost, savings against the baseline, tokens, duration and diff size, plus a per-repo ship-rate leaderboard.</p></article>
+				<article><h3>Local models, no setup</h3><p>Ollama shows up in opencode on its own, so open-weight models race beside Claude Code, Codex and Antigravity.</p></article>
+			</section>
+		</div>
+
 		<!-- ───────────────────────── Hero ───────────────────────── -->
-		<section class="hero" data-fibres="hero" aria-labelledby="hero-title">
+		<section class="hero hero-run" data-fibres="hero" aria-labelledby="fleet-hero-title">
 			<div class="hero-card" aria-hidden="true">
 				<div class="hc-feed" id="hc-feed"></div>
 				<div class="hc-compose">
@@ -96,19 +144,14 @@
 			</div>
 
 			<div class="hero-copy">
-				<a class="new-pill" href="/benchmarks"><span class="badge run">New</span>Benchmark Claude, Codex, Gemini and open models on your repo</a>
-				<h1 id="hero-title">One control plane for every agent, on machines you own.</h1>
+				<span class="eyebrow">Then run the winner, every day</span>
+				<h2 id="fleet-hero-title">One control plane for every agent, on machines you own.</h2>
 				<p class="lede">Type a task on any device. One of your machines picks it up and runs <span class="chip"><svg><use href="#i-claude" /></svg>Claude&nbsp;Code</span>, <span class="chip"><svg><use href="#i-codex" /></svg>Codex</span> or <span class="chip"><svg><use href="#i-opencode" /></svg>opencode</span> in its own worktree, streaming every step back live.</p>
-				<div class="ctas">
-					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>
-					<a class="btn btn-light" href="#demo">Book a demo</a>
-				</div>
 				<ol class="next-steps" aria-label="What happens next">
 					<li><b>1</b><span>Sign in with GitHub<small>Reads only your name and email</small></span></li>
 					<li><b>2</b><span>Run one command<small>On your Mac or Linux box</small></span></li>
 					<li><b>3</b><span>Approve it, send a task<small>From any device</small></span></li>
 				</ol>
-				<p class="fine">Free for 2 machines · MIT open-source worker · macOS and Linux · <a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a></p>
 			</div>
 
 			<ul class="hero-nodes" aria-label="Example machines">
@@ -222,49 +265,6 @@ Opening the page, <u>signed in</u>.</span></pre>
 						<li><b>Repos match by git remote</b>, whatever the folder is called on each machine.</li>
 						<li><b>Run several at once.</b> Set how many tasks each machine takes in parallel.</li>
 					</ul>
-				</div>
-			</section>
-
-			<div class="gap"></div>
-
-			<!-- ───────────────────────── Benchmarks ───────────────────────── -->
-			<section class="cell split flip home-bm reveal" id="benchmarks" aria-labelledby="bm-title">
-				<div class="split-copy">
-					<span class="eyebrow">New · Model benchmarks</span>
-					<h2 id="bm-title">Stop guessing which coding model to pay for</h2>
-					<p>Benchmark Claude, Codex, Gemini and open models on your own repo, on your own machines. Replay a past task or race a new one across up to 6 models, each in its own worktree.</p>
-					<ul class="ticks">
-						<li><b>One judge for every entry</b>: a ship, fix or start over verdict, beside your repo's own check results.</li>
-						<li><b>Cost, time, tokens and diff size</b> side by side, with savings against the baseline run.</li>
-						<li><b>Local models with no setup.</b> Ollama shows up in opencode on its own.</li>
-					</ul>
-					<a class="btn btn-dark" href="/benchmarks">See how benchmarks work</a>
-				</div>
-				<div class="split-art tinted">
-					<figure class="sc" role="group" aria-labelledby="sc-home">
-						<figcaption id="sc-home"><span><b>Add a CSV export to reports</b><small>Replayed from the task's git snapshot · judged by one reviewer</small></span><span class="badge off">Illustrative</span></figcaption>
-						<div class="sc-r base">
-							<div class="sc-n"><svg><use href="#i-claude" /></svg><b>Claude Code</b><em>baseline</em></div>
-							<div class="sc-v"><span class="badge ok">Ship</span><span class="badge ok">Checks pass</span></div>
-							<div class="sc-m"><span>$1.84</span><span>6m 12s</span><span>+86 −12</span></div>
-						</div>
-						<div class="sc-r">
-							<div class="sc-n"><svg><use href="#i-codex" /></svg><b>Codex</b></div>
-							<div class="sc-v"><span class="badge ok">Ship</span><span class="badge ok">Checks pass</span></div>
-							<div class="sc-m"><span>$0.97 <i>−47%</i></span><span>4m 40s</span><span>+74 −9</span></div>
-						</div>
-						<div class="sc-r">
-							<div class="sc-n"><svg><use href="#i-agy" /></svg><b>Antigravity</b></div>
-							<div class="sc-v"><span class="badge limit">Fix</span><span class="badge err">1 check fails</span></div>
-							<div class="sc-m"><span>$0.41 <i>−78%</i></span><span>3m 05s</span><span>+61 −4</span></div>
-						</div>
-						<div class="sc-r">
-							<div class="sc-n"><svg><use href="#i-opencode" /></svg><b>opencode</b><em>local Ollama</em></div>
-							<div class="sc-v"><span class="badge err">Start over</span><span class="badge err">2 checks fail</span></div>
-							<div class="sc-m"><span>local</span><span>9m 30s</span><span>+142 −60</span></div>
-						</div>
-						<p class="sc-note">Example layout with made-up numbers. These are not results from a real benchmark.</p>
-					</figure>
 				</div>
 			</section>
 
@@ -628,7 +628,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 						<p class="price"><b>$49</b><span>per month, per org</span></p>
 						<p class="founder"><b>Founder rate: $39/mo</b> for the first 20 teams</p>
 						<a class="btn btn-dark" href="mailto:mark@sidefleet.xyz?subject=Sidefleet%20Team%20founder%20rate" data-plan="team">Reserve founder rate</a>
-						<ul class="plan-list"><li>Up to 10 machines</li><li>Saved suites and a ship-rate leaderboard <span class="soon">Soon</span></li><li>Unlimited history, JSONL export, audit log</li></ul>
+						<ul class="plan-list"><li>Up to 10 machines</li><li>Per-repo ship-rate leaderboard</li><li>Saved benchmark suites <span class="soon">Soon</span></li><li>Unlimited history, JSONL export, audit log</li></ul>
 					</article>
 					<article class="plan" aria-labelledby="h-scale">
 						<header><h3 id="h-scale">Scale</h3></header>

@@ -136,7 +136,7 @@
 			<section class="cell head-row reveal" id="how" aria-labelledby="how-title">
 				<div>
 					<span class="eyebrow">Replay or race</span>
-					<h2 id="how-title">Find out which model ships on your code, not on a leaderboard</h2>
+					<h2 id="how-title">Find out which model ships on your code, not on a public leaderboard</h2>
 				</div>
 				<p>Public benchmarks measure other people's repos. Sidefleet runs the same task through each model on yours, then judges every result the same way.</p>
 			</section>
@@ -164,7 +164,7 @@
 						<div class="bm-opt"><b>Cost, time, tokens, diff size</b><small>Plus savings against the baseline run</small></div>
 					</div>
 					<h3><span class="n">3</span>Read the scorecard</h3>
-					<p>A second agent judges each result with the same reviewer. Your repo's own checks pass or fail beside it. Then decide what to move to a cheaper model.</p>
+					<p>A second agent judges each result with the same reviewer. Your repo's own checks pass or fail beside it. The per-repo leaderboard then ranks models by ship rate, average cost and speed, so you can decide what to move to a cheaper model.</p>
 				</article>
 			</section>
 
@@ -269,7 +269,7 @@
 							<li class="lead">Everything in Free, plus:</li>
 							<li>Up to <b>10 machines</b> and up to 6 models per benchmark</li>
 							<li><b>Saved benchmark suites</b>: 5 to 20 real tasks from your repo, re-run when a new model drops <span class="soon">Soon</span></li>
-							<li><b>Per-repo ship-rate leaderboard</b>: models ranked by ship rate, average cost and speed <span class="soon">Soon</span></li>
+							<li><b>Per-repo ship-rate leaderboard</b>: models ranked by ship rate, average cost and speed</li>
 							<li><b>Shareable report links</b> <span class="soon">Soon</span></li>
 							<li>Unlimited history</li>
 							<li>JSONL trajectory and preference export</li>
@@ -315,7 +315,7 @@
 					<details><summary>Does it need API keys?</summary><p>Not for Claude Code, Codex or Antigravity: Sidefleet uses the sign-in already on each machine, so usage counts against that account's plan. opencode brings other models through its own providers, such as OpenRouter or a local Ollama.</p></details>
 					<details><summary>How is the cost worked out?</summary><p>It's the API-equivalent cost in USD, estimated from each run's token usage at API prices. On a subscription plan your invoice won't match it, but it still ranks the models fairly and shows the savings against the baseline run.</p></details>
 					<details><summary>Who judges the results?</summary><p>A second agent reviews every run and returns <code>ship</code>, <code>fix</code> or <code>start_over</code>. One reviewer is used for every entry in a benchmark, so no model gets an easier judge. Your repo's own checks pass or fail beside the verdict.</p></details>
-					<details><summary>Can I run a whole suite on a schedule?</summary><p>Not yet. A benchmark is one task today. Saved suites of 5 to 20 tasks, a per-repo ship-rate leaderboard, shareable reports and nightly runs are on the Team and Scale plans and are still being built. The <a href="#concierge">Model Switch Report</a> gets you a multi-task answer this week.</p></details>
+					<details><summary>Can I run a whole suite on a schedule?</summary><p>Not yet. A benchmark is one task today. Saved suites of 5 to 20 tasks, shareable reports and nightly runs are on the Team and Scale plans and are still being built. The <a href="#concierge">Model Switch Report</a> gets you a multi-task answer this week.</p></details>
 					<details><summary>What does it cost?</summary><p>Benchmarks are free for up to 2 machines. Team is $49 a month per org, with a $39 founder rate for the first 20 teams, and Scale is $199 a month flat. See <a href="/pricing">pricing</a> for what each includes.</p></details>
 				</div>
 			</section>

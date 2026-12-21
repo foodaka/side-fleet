@@ -48,11 +48,9 @@ struct BenchmarksScreen: View {
                 }
                 Spacer()
                 HStack(spacing: 8) {
-                    if !store.items.isEmpty {
-                        Button("New benchmark") { newBenchmarkOpen = true }
-                            .buttonStyle(.borderedProminent)
-                            .fixedSize()
-                    }
+                    Button("New benchmark", systemImage: "plus") { newBenchmarkOpen = true }
+                        .buttonStyle(.borderedProminent)
+                        .fixedSize()
                     Menu("Export") {
                         Button("Trajectories JSONL") { export(format: "trajectories", benchmarkID: nil) }
                         Button("Preferences JSONL") { export(format: "preferences", benchmarkID: nil) }
@@ -100,9 +98,6 @@ struct BenchmarksScreen: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    Button("New benchmark") { newBenchmarkOpen = true }
-                        .buttonStyle(.borderedProminent)
-                        .padding(.top, 6)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 48)

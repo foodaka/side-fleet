@@ -1,6 +1,6 @@
 /*
- * The homepage's little stories: the hero task routed to a machine, the setup steps,
- * the live fleet, the phone thread, failover, restore/fork and the screenshots.
+ * The homepage's little stories: the hero task routed to a machine, the live fleet,
+ * the phone thread, failover, restore/fork and the screenshots.
  * Every loop only advances while its section is on screen.
  */
 (() => {
@@ -155,41 +155,6 @@
 		}
 	}
 	heroLoop();
-
-	/* ───────── Steps ───────── */
-	const term = $('[data-type-on-view]');
-	onScreen(term).then(async () => {
-		await sleep(500);
-		const el = $('[data-type]', term);
-		for (const ch of el.dataset.type) {
-			el.textContent += ch;
-			await sleep(70);
-		}
-		await sleep(300);
-		term.classList.add('done');
-	});
-
-	const checks = $('[data-checks]');
-	onScreen(checks).then(async () => {
-		await sleep(700);
-		for (const c of $$('.ck', checks)) {
-			c.classList.add('on');
-			await sleep(420);
-		}
-	});
-
-	const claim = $('.claim');
-	(async () => {
-		for (;;) {
-			await onScreen(claim);
-			await sleep(900);
-			claim.classList.add('go');
-			await sleep(900);
-			claim.classList.add('got');
-			await sleep(3200);
-			claim.classList.remove('go', 'got');
-		}
-	})();
 
 	/* ───────── Fleet ───────── */
 	const fleet = $('#fleet-panel');

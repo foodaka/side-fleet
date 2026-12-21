@@ -45,6 +45,8 @@
 			<symbol id="i-codex" viewBox="0 0 24 24"><rect x="1" y="1" width="22" height="22" rx="7" fill="url(#codex-g)" /><path d="m7 9 3 3-3 3M12.5 15.5h4.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" /></symbol>
 			<linearGradient id="codex-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7aa7ff" /><stop offset="1" stop-color="#6a4cf0" /></linearGradient>
 			<symbol id="i-opencode" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="#1b1b1a" stroke="#4a4a47" /><rect x="7" y="6.5" width="10" height="11" rx="1.2" fill="none" stroke="#fff" stroke-width="2" /><rect x="9.5" y="9.5" width="5" height="5" fill="#8f8e88" /></symbol>
+			<symbol id="i-agy" viewBox="0 0 24 24"><path d="M12 1.5c.6 5.6 4.9 9.9 10.5 10.5-5.6.6-9.9 4.9-10.5 10.5C11.4 16.9 7.1 12.6 1.5 12 7.1 11.4 11.4 7.1 12 1.5Z" fill="url(#agy-g)" /></symbol>
+			<linearGradient id="agy-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f8cff" /><stop offset="1" stop-color="#8b5cf6" /></linearGradient>
 			<symbol id="i-desktop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></symbol>
 			<symbol id="i-laptop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.6" /><path d="M2 19h20" /></symbol>
 			<symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="7" rx="1.6" /><rect x="3" y="13.5" width="18" height="7" rx="1.6" /><path d="M7 7h.01M7 17h.01" /></symbol>
@@ -63,9 +65,10 @@
 			<nav class="nav-links" aria-label="Sections">
 				<a href="#how">How it works</a>
 				<a href="#fleet">Fleet</a>
+				<a href="/benchmarks">Benchmarks</a>
 				<a href="/guardrails">Guardrails</a>
 				<a href="#security">Security</a>
-				<a href="#hosted">Hosted</a>
+				<a href="/pricing">Pricing</a>
 				<a href="#faq">Questions</a>
 			</nav>
 			<div class="nav-end">
@@ -93,6 +96,7 @@
 			</div>
 
 			<div class="hero-copy">
+				<a class="new-pill" href="/benchmarks"><span class="badge run">New</span>Benchmark Claude, Codex, Gemini and open models on your repo</a>
 				<h1 id="hero-title">One control plane for every agent, on machines you own.</h1>
 				<p class="lede">Type a task on any device. One of your machines picks it up and runs <span class="chip"><svg><use href="#i-claude" /></svg>Claude&nbsp;Code</span>, <span class="chip"><svg><use href="#i-codex" /></svg>Codex</span> or <span class="chip"><svg><use href="#i-opencode" /></svg>opencode</span> in its own worktree, streaming every step back live.</p>
 				<div class="ctas">
@@ -218,6 +222,49 @@ Opening the page, <u>signed in</u>.</span></pre>
 						<li><b>Repos match by git remote</b>, whatever the folder is called on each machine.</li>
 						<li><b>Run several at once.</b> Set how many tasks each machine takes in parallel.</li>
 					</ul>
+				</div>
+			</section>
+
+			<div class="gap"></div>
+
+			<!-- ───────────────────────── Benchmarks ───────────────────────── -->
+			<section class="cell split flip home-bm reveal" id="benchmarks" aria-labelledby="bm-title">
+				<div class="split-copy">
+					<span class="eyebrow">New · Model benchmarks</span>
+					<h2 id="bm-title">Stop guessing which coding model to pay for</h2>
+					<p>Benchmark Claude, Codex, Gemini and open models on your own repo, on your own machines. Replay a past task or race a new one across up to 6 models, each in its own worktree.</p>
+					<ul class="ticks">
+						<li><b>One judge for every entry</b>: a ship, fix or start over verdict, beside your repo's own check results.</li>
+						<li><b>Cost, time, tokens and diff size</b> side by side, with savings against the baseline run.</li>
+						<li><b>Local models with no setup.</b> Ollama shows up in opencode on its own.</li>
+					</ul>
+					<a class="btn btn-dark" href="/benchmarks">See how benchmarks work</a>
+				</div>
+				<div class="split-art tinted">
+					<figure class="sc" role="group" aria-labelledby="sc-home">
+						<figcaption id="sc-home"><span><b>Add a CSV export to reports</b><small>Replayed from the task's git snapshot · judged by one reviewer</small></span><span class="badge off">Illustrative</span></figcaption>
+						<div class="sc-r base">
+							<div class="sc-n"><svg><use href="#i-claude" /></svg><b>Claude Code</b><em>baseline</em></div>
+							<div class="sc-v"><span class="badge ok">Ship</span><span class="badge ok">Checks pass</span></div>
+							<div class="sc-m"><span>$1.84</span><span>6m 12s</span><span>+86 −12</span></div>
+						</div>
+						<div class="sc-r">
+							<div class="sc-n"><svg><use href="#i-codex" /></svg><b>Codex</b></div>
+							<div class="sc-v"><span class="badge ok">Ship</span><span class="badge ok">Checks pass</span></div>
+							<div class="sc-m"><span>$0.97 <i>−47%</i></span><span>4m 40s</span><span>+74 −9</span></div>
+						</div>
+						<div class="sc-r">
+							<div class="sc-n"><svg><use href="#i-agy" /></svg><b>Antigravity</b></div>
+							<div class="sc-v"><span class="badge limit">Fix</span><span class="badge err">1 check fails</span></div>
+							<div class="sc-m"><span>$0.41 <i>−78%</i></span><span>3m 05s</span><span>+61 −4</span></div>
+						</div>
+						<div class="sc-r">
+							<div class="sc-n"><svg><use href="#i-opencode" /></svg><b>opencode</b><em>local Ollama</em></div>
+							<div class="sc-v"><span class="badge err">Start over</span><span class="badge err">2 checks fail</span></div>
+							<div class="sc-m"><span>local</span><span>9m 30s</span><span>+142 −60</span></div>
+						</div>
+						<p class="sc-note">Example layout with made-up numbers. These are not results from a real benchmark.</p>
+					</figure>
 				</div>
 			</section>
 
@@ -539,6 +586,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 			<section class="cell faq reveal" id="faq" aria-labelledby="faq-title">
 				<h2 id="faq-title">Questions</h2>
 				<div class="qs">
+					<details><summary>What does it cost?</summary><p>Hosted is free for 2 machines, and self-hosting is free for your own use. Teams that want saved benchmark suites and more machines pay $49 a month per org (a $39 founder rate for the first 20 teams), and Scale is $199 a month. See <a href="/pricing">pricing</a>.</p></details>
 					<details><summary>Does it need API keys?</summary><p>Not for Claude Code or Codex: Sidefleet uses the login already on each machine, so usage counts against that account's plan. opencode brings any other model through its own providers, like OpenRouter or a local Ollama.</p></details>
 					<details><summary>Where does my code go?</summary><p>Nowhere new. Agents run on your machines, in worktrees of checkouts that are already there. The control plane, yours or the hosted one, sees the agent's messages, its tool calls, up to 2&nbsp;KB of each tool result (which can include parts of files it read) and the diffs of the changes it makes, with secrets redacted.</p></details>
 					<details><summary>Can I use it from my phone?</summary><p>Yes. The page works on any browser that can reach your control plane. Put it on Tailscale and it's reachable from your phone anywhere, without exposing it to the internet.</p></details>
@@ -552,6 +600,44 @@ Opening the page, <u>signed in</u>.</span></pre>
 					<details><summary>How does it know a command touches production?</summary><p>By matching patterns, such as database clients like <code>psql</code> and <code>mysql</code>, and deploy commands. A command hidden inside a script, or an <code>ssh</code> to a server, can get past it, so treat policies as guardrails rather than a sandbox.</p></details>
 					<details><summary>Is it OK to run my subscription this way?</summary><p>Sidefleet drives your own sign-ins, headless. Check the terms of your subscriptions for automated or unattended use, and never share or resell access to an account through it.</p></details>
 				</div>
+			</section>
+
+			<div class="gap"></div>
+
+			<!-- ───────────────────────── Pricing ───────────────────────── -->
+			<section class="pricing-block home-pricing" id="pricing" aria-labelledby="pricing-title">
+				<div class="cell head-row reveal">
+					<div>
+						<span class="eyebrow">Pricing</span>
+						<h2 id="pricing-title">Free to start. One flat price per org.</h2>
+					</div>
+					<div class="head-copy">
+						<p>Benchmarks are free for 2 machines. Teams that rely on them pay per org, not per seat or per run.</p>
+						<a class="more" href="/pricing">Compare every plan</a>
+					</div>
+				</div>
+				<div class="plans compact">
+					<article class="plan" aria-labelledby="h-free">
+						<header><h3 id="h-free">Free</h3></header>
+						<p class="price"><b>$0</b><span>forever</span></p>
+						<a class="btn btn-light" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free</a>
+						<ul class="plan-list"><li>Ad-hoc benchmarks, up to 3 models each</li><li>Up to 2 machines</li><li>14 days of history</li></ul>
+					</article>
+					<article class="plan featured" aria-labelledby="h-team">
+						<header><h3 id="h-team">Team</h3><span class="badge run">Recommended</span></header>
+						<p class="price"><b>$49</b><span>per month, per org</span></p>
+						<p class="founder"><b>Founder rate: $39/mo</b> for the first 20 teams</p>
+						<a class="btn btn-dark" href="mailto:mark@sidefleet.xyz?subject=Sidefleet%20Team%20founder%20rate" data-plan="team">Reserve founder rate</a>
+						<ul class="plan-list"><li>Up to 10 machines</li><li>Saved suites and a ship-rate leaderboard <span class="soon">Soon</span></li><li>Unlimited history, JSONL export, audit log</li></ul>
+					</article>
+					<article class="plan" aria-labelledby="h-scale">
+						<header><h3 id="h-scale">Scale</h3></header>
+						<p class="price"><b>$199</b><span>per month, flat</span></p>
+						<a class="btn btn-light" href="mailto:mark@sidefleet.xyz?subject=Sidefleet%20Scale" data-plan="scale">Contact us</a>
+						<ul class="plan-list"><li>SSO and nightly regression runs <span class="soon">Soon</span></li><li>Executive model-switch reports <span class="soon">Soon</span></li><li>Priority support</li></ul>
+					</article>
+				</div>
+				<p class="plans-note">Want the answer this week? The <a href="/pricing#concierge">Model Switch Report</a> is $500: send 1 repo and 5 real tasks, get a scorecard in 3 days.</p>
 			</section>
 
 			<div class="gap"></div>
@@ -610,7 +696,7 @@ Opening the page, <u>signed in</u>.</span></pre>
 					<a class="foot-gh" href="https://github.com/foodaka/side-fleet"><svg><use href="#i-github" /></svg>Star on GitHub</a>
 				</div>
 				<div class="foot-cols">
-					<div><h3>Product</h3><a href="#how">How it works</a><a href="#fleet">Fleet</a><a href="/guardrails">Guardrails</a><a href="#security">Security</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="#faq">Questions</a></div>
+					<div><h3>Product</h3><a href="#how">How it works</a><a href="#fleet">Fleet</a><a href="/benchmarks">Benchmarks</a><a href="/guardrails">Guardrails</a><a href="#security">Security</a><a href="/pricing">Pricing</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="#faq">Questions</a></div>
 					<div><h3>Docs</h3><a href="/blog">Blog</a><a href="https://github.com/foodaka/side-fleet#readme">README</a><a href="https://github.com/foodaka/side-fleet/blob/main/HOSTING.md">Hosting</a><a href="https://github.com/foodaka/side-fleet/blob/main/docs/API.md">API</a></div>
 					<div><h3>Project</h3><a href="#demo">Book a demo</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">License</a></div>
 				</div>

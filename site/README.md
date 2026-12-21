@@ -2,7 +2,11 @@
 
 The marketing site: static pages, no build step. `index.html` is the homepage and
 `guardrails.html` (served at `/guardrails`) covers policies, approvals and the audit log for team
-leads. Both use `styles.css` and `common.js` (the nav, sections fading in, analytics events and the
+leads. `benchmarks.html` (`/benchmarks`) pitches the model benchmarks to engineering leads, and
+`pricing.html` (`/pricing`) lists the plans. The plan cards are repeated, shorter, in the homepage's
+pricing section, so change prices in all three places (and in `llms.txt`) together. The scorecard
+on the benchmarks page and the homepage is an illustration with made-up numbers, and says so. All
+of them use `styles.css` and `common.js` (the nav, sections fading in, analytics events and the
 copy buttons). The homepage also loads `fibres.js` (the canvas strands and their travelling pulses)
 and `page.js` (the animated stories in each section). The guardrails page's table and FAQ repeat
 the default policies in `crates/server/src/control/policies.rs`, so change them together. Screenshots in `img/` are copies of

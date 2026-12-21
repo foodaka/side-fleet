@@ -27,8 +27,9 @@
 		const el = e.target.closest('a, [data-copy]');
 		if (!el) return;
 		const href = el.getAttribute('href');
-		const where = el.closest('header') ? 'nav' : el.closest('.hero, .g-hero') ? 'hero' : el.closest('.hosted') ? 'hosted' : el.closest('.closing') ? 'closing' : el.closest('footer') ? 'footer' : 'page';
+		const where = el.closest('header') ? 'nav' : el.closest('.hero, .g-hero, .p-hero') ? 'hero' : el.closest('.hosted') ? 'hosted' : el.closest('.plans, .concierge') ? 'pricing' : el.closest('.closing') ? 'closing' : el.closest('footer') ? 'footer' : 'page';
 		if (el.dataset.copy) window.va('event', { name: 'Copy command', data: { command: el.dataset.copy.split(' ')[0] === 'curl' ? 'install' : el.dataset.copy.split(' ')[1] } });
+		else if (href && href.startsWith('mailto:')) window.va('event', { name: 'Contact click', data: { where, plan: el.dataset.plan || 'other' } });
 		else if (href === '#install') window.va('event', { name: 'Install click', data: { where } });
 		else if (href === '#demo' || href === '/#demo') window.va('event', { name: 'Demo click', data: { where } });
 		else if (el.hostname === 'app.sidefleet.xyz') window.va('event', { name: 'Sign in click', data: { where } });

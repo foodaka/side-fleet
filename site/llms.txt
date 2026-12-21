@@ -31,6 +31,8 @@ Key facts:
 
 ## Guides
 
+- [Model benchmarks](https://www.sidefleet.xyz/benchmarks): replay a past task or race a new one across up to 6 models on your own repo, with one reviewer, repo checks, cost, time and diff size
+- [Pricing](https://www.sidefleet.xyz/pricing): free for 2 machines, Team at $49 a month per org ($39 founder rate for the first 20 teams), Scale at $199 a month, and a $500 Model Switch Report. Saved suites, the ship-rate leaderboard, shareable reports, SSO and nightly runs are still being built
 - [Guardrails](https://www.sidefleet.xyz/guardrails): how each Claude Code command is checked, what Watch only, Balanced and Strict do, approvals and the audit log
 - [Blog](https://www.sidefleet.xyz/blog): practical guides to running coding agents on your own machines
 - [How to run Claude Code on multiple machines at once](https://www.sidefleet.xyz/blog/run-claude-code-on-multiple-machines): Run Claude Code, Codex and opencode on a laptop, a Mac mini and a VPS from one page. Each task goes to the least busy machine that has the repo and the agent

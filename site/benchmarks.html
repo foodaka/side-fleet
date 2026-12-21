@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+	<meta name="color-scheme" content="light dark" />
+	<meta name="theme-color" content="#fbfbfa" media="(prefers-color-scheme: light)" />
+	<meta name="theme-color" content="#121211" media="(prefers-color-scheme: dark)" />
+	<title>Benchmark Claude, Codex, Gemini and open models on your own repo | Sidefleet</title>
+	<meta name="description" content="Replay a past task or race a new one across up to 6 coding models in isolated worktrees on your own machines. One judge, real repo checks, cost, time and diff size side by side." />
+	<link rel="canonical" href="https://www.sidefleet.xyz/benchmarks" />
+	<meta property="og:type" content="website" />
+	<meta property="og:site_name" content="Sidefleet" />
+	<meta property="og:title" content="Stop guessing which coding model to pay for" />
+	<meta property="og:description" content="Benchmark Claude, Codex, Gemini and open models on your own repo, on your own machines. Ship verdicts, repo checks, cost and time side by side." />
+	<meta property="og:url" content="https://www.sidefleet.xyz/benchmarks" />
+	<meta property="og:image" content="https://www.sidefleet.xyz/brand/og.png" />
+	<meta property="og:image:width" content="1200" />
+	<meta property="og:image:height" content="630" />
+	<meta property="og:image:alt" content="The Sidefleet mark beside the line: One control plane for every agent, on machines you own." />
+	<meta name="twitter:card" content="summary_large_image" />
+	<meta name="twitter:title" content="Stop guessing which coding model to pay for" />
+	<meta name="twitter:description" content="Benchmark Claude, Codex, Gemini and open models on your own repo, on your own machines. Ship verdicts, repo checks, cost and time side by side." />
+	<meta name="twitter:image" content="https://www.sidefleet.xyz/brand/og.png" />
+	<link rel="icon" href="brand/favicon.ico" sizes="48x48" />
+	<link rel="icon" type="image/svg+xml" href="brand/mark-small.svg" />
+	<link rel="apple-touch-icon" href="brand/apple-touch-icon.png" />
+	<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
+	<link rel="stylesheet" href="styles.css" />
+	<!-- Vercel Web Analytics: no cookies; the script is served by Vercel, so it 404s on a local preview. -->
+	<script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>
+	<script defer src="/_vercel/insights/script.js"></script>
+	<script defer src="common.js"></script>
+</head>
+<body>
+	<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+		<defs>
+			<symbol id="logo" viewBox="0 0 32 32"><g fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".95"><path d="M6.00 16.00 L6.79 15.73 L7.52 15.49 L8.19 15.23 L8.80 14.96 L9.35 14.69 L9.86 14.40 L10.31 14.11 L10.73 13.81 L11.11 13.52 L11.46 13.22 L11.79 12.92 L12.10 12.62 L12.39 12.32 L12.68 12.02 L12.97 11.71 L13.25 11.41 L13.55 11.10 L13.85 10.78 L14.16 10.47 L14.49 10.15 L14.84 9.83 L15.20 9.51 L15.59 9.20 L16.01 8.89 L16.44 8.59 L16.91 8.31 L17.40 8.04 L17.91 7.79 L18.46 7.57 L19.03 7.37 L19.62 7.21 L20.24 7.08 L20.87 6.99 L21.54 6.93 L22.22 6.92 L22.92 6.94 L23.65 7.00 L24.41 7.11 L25.19 7.26 L26.00 7.50" stroke="#3fb8c9"/><path d="M6.00 16.00 L6.80 15.98 L7.56 15.94 L8.27 15.86 L8.94 15.76 L9.57 15.63 L10.16 15.48 L10.72 15.31 L11.25 15.12 L11.75 14.90 L12.22 14.67 L12.67 14.43 L13.09 14.16 L13.50 13.89 L13.89 13.61 L14.26 13.31 L14.62 13.01 L14.98 12.70 L15.32 12.39 L15.66 12.07 L16.00 11.75 L16.34 11.43 L16.68 11.11 L17.02 10.80 L17.38 10.49 L17.74 10.19 L18.11 9.89 L18.50 9.61 L18.91 9.34 L19.33 9.07 L19.78 8.83 L20.25 8.60 L20.75 8.38 L21.28 8.19 L21.84 8.02 L22.43 7.87 L23.06 7.74 L23.73 7.64 L24.44 7.56 L25.20 7.52 L26.00 7.50" stroke="#5c98ff"/><path d="M6.00 16.00 L6.81 16.24 L7.59 16.39 L8.35 16.50 L9.08 16.56 L9.78 16.58 L10.46 16.57 L11.13 16.51 L11.76 16.42 L12.38 16.29 L12.97 16.13 L13.54 15.93 L14.09 15.71 L14.60 15.46 L15.09 15.19 L15.56 14.91 L15.99 14.61 L16.41 14.30 L16.80 13.99 L17.16 13.67 L17.51 13.35 L17.84 13.03 L18.15 12.72 L18.45 12.40 L18.75 12.09 L19.03 11.79 L19.32 11.48 L19.61 11.18 L19.90 10.88 L20.21 10.58 L20.54 10.28 L20.89 9.98 L21.27 9.69 L21.69 9.39 L22.14 9.10 L22.65 8.81 L23.20 8.54 L23.81 8.27 L24.48 8.01 L25.21 7.77 L26.00 7.50" stroke="#6f7cff"/><path d="M6.00 16.00 L6.81 15.76 L7.59 15.61 L8.35 15.50 L9.08 15.44 L9.78 15.42 L10.46 15.43 L11.13 15.49 L11.76 15.58 L12.38 15.71 L12.97 15.87 L13.54 16.07 L14.09 16.29 L14.60 16.54 L15.09 16.81 L15.56 17.09 L15.99 17.39 L16.41 17.70 L16.80 18.01 L17.16 18.33 L17.51 18.65 L17.84 18.97 L18.15 19.28 L18.45 19.60 L18.75 19.91 L19.03 20.21 L19.32 20.52 L19.61 20.82 L19.90 21.12 L20.21 21.42 L20.54 21.72 L20.89 22.02 L21.27 22.31 L21.69 22.61 L22.14 22.90 L22.65 23.19 L23.20 23.46 L23.81 23.73 L24.48 23.99 L25.21 24.23 L26.00 24.50" stroke="#ff6fae"/><path d="M6.00 16.00 L6.80 16.02 L7.56 16.06 L8.27 16.14 L8.94 16.24 L9.57 16.37 L10.16 16.52 L10.72 16.69 L11.25 16.88 L11.75 17.10 L12.22 17.33 L12.67 17.57 L13.09 17.84 L13.50 18.11 L13.89 18.39 L14.26 18.69 L14.62 18.99 L14.98 19.30 L15.32 19.61 L15.66 19.93 L16.00 20.25 L16.34 20.57 L16.68 20.89 L17.02 21.20 L17.38 21.51 L17.74 21.81 L18.11 22.11 L18.50 22.39 L18.91 22.66 L19.33 22.93 L19.78 23.17 L20.25 23.40 L20.75 23.62 L21.28 23.81 L21.84 23.98 L22.43 24.13 L23.06 24.26 L23.73 24.36 L24.44 24.44 L25.20 24.48 L26.00 24.50" stroke="#f7797d"/><path d="M6.00 16.00 L6.79 16.27 L7.52 16.51 L8.19 16.77 L8.80 17.04 L9.35 17.31 L9.86 17.60 L10.31 17.89 L10.73 18.19 L11.11 18.48 L11.46 18.78 L11.79 19.08 L12.10 19.38 L12.39 19.68 L12.68 19.98 L12.97 20.29 L13.25 20.59 L13.55 20.90 L13.85 21.22 L14.16 21.53 L14.49 21.85 L14.84 22.17 L15.20 22.49 L15.59 22.80 L16.01 23.11 L16.44 23.41 L16.91 23.69 L17.40 23.96 L17.91 24.21 L18.46 24.43 L19.03 24.63 L19.62 24.79 L20.24 24.92 L20.87 25.01 L21.54 25.07 L22.22 25.08 L22.92 25.06 L23.65 25.00 L24.41 24.89 L25.19 24.74 L26.00 24.50" stroke="#f08a2e"/></g><g fill="currentColor"><circle cx="6.0" cy="16.0" r="3.2"/><circle cx="26.0" cy="7.5" r="3.2"/><circle cx="26.0" cy="24.5" r="3.2"/></g></symbol>
+			<symbol id="i-claude" viewBox="0 0 24 24"><g stroke="#d97757" stroke-width="2.4" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4M8.5 3.6l7 16.8M15.5 3.6l-7 16.8" /></g></symbol>
+			<symbol id="i-codex" viewBox="0 0 24 24"><rect x="1" y="1" width="22" height="22" rx="7" fill="url(#codex-g)" /><path d="m7 9 3 3-3 3M12.5 15.5h4.5" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" /></symbol>
+			<linearGradient id="codex-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7aa7ff" /><stop offset="1" stop-color="#6a4cf0" /></linearGradient>
+			<symbol id="i-opencode" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="#1b1b1a" stroke="#4a4a47" /><rect x="7" y="6.5" width="10" height="11" rx="1.2" fill="none" stroke="#fff" stroke-width="2" /><rect x="9.5" y="9.5" width="5" height="5" fill="#8f8e88" /></symbol>
+			<symbol id="i-agy" viewBox="0 0 24 24"><path d="M12 1.5c.6 5.6 4.9 9.9 10.5 10.5-5.6.6-9.9 4.9-10.5 10.5C11.4 16.9 7.1 12.6 1.5 12 7.1 11.4 11.4 7.1 12 1.5Z" fill="url(#agy-g)" /></symbol>
+			<linearGradient id="agy-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f8cff" /><stop offset="1" stop-color="#8b5cf6" /></linearGradient>
+			<symbol id="i-desktop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></symbol>
+			<symbol id="i-laptop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.6" /><path d="M2 19h20" /></symbol>
+			<symbol id="i-server" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="7" rx="1.6" /><rect x="3" y="13.5" width="18" height="7" rx="1.6" /><path d="M7 7h.01M7 17h.01" /></symbol>
+			<symbol id="i-mini" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="8" rx="2.4" /><path d="M7 12h3" /></symbol>
+			<symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></symbol>
+			<symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5" /></symbol>
+			<symbol id="i-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6" /></symbol>
+			<symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14" /></symbol>
+			<symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" d="M12 1.5a10.5 10.5 0 0 0-3.32 20.46c.53.1.72-.23.72-.5v-1.8c-2.92.63-3.54-1.25-3.54-1.25-.48-1.22-1.17-1.54-1.17-1.54-.95-.65.08-.64.08-.64 1.05.08 1.6 1.08 1.6 1.08.94 1.6 2.46 1.14 3.06.87.1-.68.37-1.14.66-1.4-2.33-.27-4.78-1.17-4.78-5.18 0-1.15.41-2.08 1.08-2.82-.1-.26-.47-1.33.1-2.78 0 0 .88-.28 2.88 1.07a10 10 0 0 1 5.24 0c2-1.35 2.88-1.07 2.88-1.07.57 1.45.21 2.52.1 2.78.68.74 1.08 1.67 1.08 2.82 0 4.02-2.45 4.9-4.79 5.16.38.33.71.97.71 1.96v2.9c0 .28.19.61.73.5A10.5 10.5 0 0 0 12 1.5Z" /></symbol>
+		</defs>
+	</svg>
+
+	<header class="nav">
+		<div class="nav-in">
+			<a class="brand" href="/" aria-label="Sidefleet home"><svg><use href="#logo" /></svg>Sidefleet</a>
+			<nav class="nav-links" aria-label="Sections">
+				<a href="/#how">How it works</a>
+				<a href="/#fleet">Fleet</a>
+				<a href="/benchmarks" aria-current="page">Benchmarks</a>
+				<a href="/guardrails">Guardrails</a>
+				<a href="/#security">Security</a>
+				<a href="/pricing">Pricing</a>
+				<a href="/#faq">Questions</a>
+			</nav>
+			<div class="nav-end">
+				<a class="nav-gh" href="https://github.com/foodaka/side-fleet"><svg><use href="#i-github" /></svg><span>GitHub</span></a>
+				<a class="btn btn-light btn-sm nav-demo" href="/#demo">Book a demo</a>
+				<a class="btn btn-dark btn-sm" href="https://app.sidefleet.xyz/auth/github/login">Start free</a>
+			</div>
+		</div>
+	</header>
+
+	<main id="top">
+		<section class="g-hero b-hero" aria-labelledby="b-title">
+			<div class="g-hero-copy">
+				<span class="eyebrow">Model benchmarks for engineering teams</span>
+				<h1 id="b-title">Stop guessing which coding model to pay for.</h1>
+				<p class="lede">Benchmark <span class="chip"><svg><use href="#i-claude" /></svg>Claude</span>, <span class="chip"><svg><use href="#i-codex" /></svg>Codex</span>, Gemini and open models on your own repo, on your own machines. See which one ships your PRs, and what it costs.</p>
+				<div class="ctas">
+					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>
+					<a class="btn btn-light" href="/pricing">See pricing</a>
+				</div>
+				<p class="fine">Free for 2 machines · Uses the sign-ins already on your machines · Your repo stays on your machines · <a href="#concierge-title">Want it done for you?</a></p>
+			</div>
+			<div class="g-hero-art">
+					<figure class="sc" role="group" aria-labelledby="sc-hero">
+						<figcaption id="sc-hero"><span><b>Add a CSV export to reports</b><small>Replayed from the task's git snapshot · judged by one reviewer</small></span><span class="badge off">Illustrative</span></figcaption>
+						<div class="sc-r base">
+							<div class="sc-n"><svg><use href="#i-claude" /></svg><b>Claude Code</b><em>baseline</em></div>
+							<div class="sc-v"><span class="badge ok">Ship</span><span class="badge ok">Checks pass</span></div>
+							<div class="sc-m"><span>$1.84</span><span>6m 12s</span><span>+86 −12</span></div>
+						</div>
+						<div class="sc-r">
+							<div class="sc-n"><svg><use href="#i-codex" /></svg><b>Codex</b></div>
+							<div class="sc-v"><span class="badge ok">Ship</span><span class="badge ok">Checks pass</span></div>
+							<div class="sc-m"><span>$0.97 <i>−47%</i></span><span>4m 40s</span><span>+74 −9</span></div>
+						</div>
+						<div class="sc-r">
+							<div class="sc-n"><svg><use href="#i-agy" /></svg><b>Antigravity</b></div>
+							<div class="sc-v"><span class="badge limit">Fix</span><span class="badge err">1 check fails</span></div>
+							<div class="sc-m"><span>$0.41 <i>−78%</i></span><span>3m 05s</span><span>+61 −4</span></div>
+						</div>
+						<div class="sc-r">
+							<div class="sc-n"><svg><use href="#i-opencode" /></svg><b>opencode</b><em>local Ollama</em></div>
+							<div class="sc-v"><span class="badge err">Start over</span><span class="badge err">2 checks fail</span></div>
+							<div class="sc-m"><span>local</span><span>9m 30s</span><span>+142 −60</span></div>
+						</div>
+						<p class="sc-note">Example layout with made-up numbers. These are not results from a real benchmark.</p>
+					</figure>
+			</div>
+		</section>
+
+		<div class="rail">
+			<section class="cell strip reveal" aria-label="Models you can race">
+				<div class="strip-a">
+					<span class="eyebrow">Race</span>
+					<div class="agents">
+						<span class="agent"><svg><use href="#i-claude" /></svg>Claude Code</span>
+						<span class="agent"><svg><use href="#i-codex" /></svg>Codex</span>
+						<span class="agent"><svg><use href="#i-agy" /></svg>Antigravity</span>
+						<span class="agent"><svg><use href="#i-opencode" /></svg>opencode</span>
+					</div>
+				</div>
+				<div class="strip-b">
+					<span class="eyebrow">Open-weight and local, through opencode</span>
+					<div class="strip-tags"><span>Ollama</span><span>Qwen</span><span>DeepSeek</span><span>Kimi K2</span><span>GLM</span><span>OpenRouter</span></div>
+				</div>
+			</section>
+
+			<div class="gap"></div>
+
+			<section class="cell head-row reveal" id="how" aria-labelledby="how-title">
+				<div>
+					<span class="eyebrow">Replay or race</span>
+					<h2 id="how-title">Find out which model ships on your code, not on a leaderboard</h2>
+				</div>
+				<p>Public benchmarks measure other people's repos. Sidefleet runs the same task through each model on yours, then judges every result the same way.</p>
+			</section>
+			<section class="cell steps reveal" aria-label="How a benchmark works">
+				<article class="step">
+					<div class="art bm-art">
+						<div class="bm-opt on"><b>Replay a finished task</b><small>Starts from that task's exact git snapshot</small></div>
+						<div class="bm-opt"><b>Start from a new task</b><small>Write it once, run it on every model</small></div>
+					</div>
+					<h3><span class="n">1</span>Pick the task</h3>
+					<p>Replay any past task from the exact commit it started on, or race a brand-new one. Real work from your repo, not a toy prompt.</p>
+				</article>
+				<article class="step">
+					<div class="art bm-art">
+						<div class="bm-chips"><span class="pill"><svg><use href="#i-claude" /></svg><b>Claude Code</b></span><span class="pill"><svg><use href="#i-codex" /></svg><b>Codex</b></span><span class="pill"><svg><use href="#i-agy" /></svg><b>Antigravity</b></span><span class="pill"><svg><use href="#i-opencode" /></svg><b>opencode</b><em>Ollama</em></span></div>
+						<div class="bm-opt"><b>Up to 6 models, one reviewer</b><small>Each in its own isolated worktree</small></div>
+					</div>
+					<h3><span class="n">2</span>Choose up to 6 models</h3>
+					<p>Mix Claude Code, Codex, Antigravity and open-weight models. They run side by side on your machines, each in its own git worktree.</p>
+				</article>
+				<article class="step">
+					<div class="art bm-art">
+						<div class="bm-line"><span class="badge ok">Ship</span><span class="badge limit">Fix</span><span class="badge err">Start over</span></div>
+						<div class="bm-line"><span class="badge ok">Checks pass</span><span class="badge err">Checks fail</span></div>
+						<div class="bm-opt"><b>Cost, time, tokens, diff size</b><small>Plus savings against the baseline run</small></div>
+					</div>
+					<h3><span class="n">3</span>Read the scorecard</h3>
+					<p>A second agent judges each result with the same reviewer. Your repo's own checks pass or fail beside it. Then decide what to move to a cheaper model.</p>
+				</article>
+			</section>
+
+			<div class="gap"></div>
+
+			<section class="cell cp-grid reveal" aria-label="What a benchmark gives you">
+				<article>
+					<h3>Replay any task, or race a new one</h3>
+					<p>Compare 1 to 6 models on a past task's exact git snapshot or on a task you write fresh. Every candidate gets an isolated worktree, so none of them touch your checkout or each other.</p>
+				</article>
+				<article>
+					<h3>One judge for every entry</h3>
+					<p>A second agent reads each result and returns <code>ship</code>, <code>fix</code> or <code>start_over</code>. The same reviewer judges every entry in a benchmark, so no model is graded by a different reviewer than its rivals.</p>
+				</article>
+				<article>
+					<h3>Real repo checks, not just opinions</h3>
+					<p>Each run shows whether your repo's own tests and checks passed, as a pass or fail pill next to the verdict. A confident answer that breaks the build shows up as one.</p>
+				</article>
+				<article>
+					<h3>Cost, time and size side by side</h3>
+					<p>See the API-equivalent cost in USD, the savings against the baseline run, tokens, duration and diff size for every model. Cost is an estimate at API prices, not your invoice.</p>
+				</article>
+				<article>
+					<h3>Local models with no setup</h3>
+					<p>Ollama models on the machine or on another one show up in opencode on their own, so you can test an open-weight model beside Claude Code, Codex and Antigravity.</p>
+				</article>
+				<article>
+					<h3>Export the trajectories</h3>
+					<p>Download redacted JSONL of the runs, human corrections and review verdicts, as trajectories or as preference pairs, for your own eval harness or fine-tuning.</p>
+				</article>
+			</section>
+
+			<div class="gap"></div>
+
+			<section class="cell split reveal" aria-labelledby="own-title">
+				<div class="split-art tinted">
+					<div class="own">
+						<div class="own-row"><svg><use href="#i-mini" /></svg><span><b>Your machines</b><small>Mac mini, VPS, laptop</small></span></div>
+						<div class="own-row"><svg><use href="#i-check" /></svg><span><b>Your sign-ins</b><small>Claude Code, Codex and Antigravity use the login already there</small></span></div>
+						<div class="own-row"><svg><use href="#i-desktop" /></svg><span><b>Your repo</b><small>Stays in its checkout on your machines</small></span></div>
+					</div>
+				</div>
+				<div class="split-copy">
+					<h2 id="own-title">Runs on your machines, with your logins</h2>
+					<p>Sidefleet doesn't resell model access or ask for API keys. Each benchmark runs on machines you own, so you test the models you'd actually use, at the prices you'd actually pay.</p>
+					<ul class="ticks">
+						<li><b>No new place for your code to live.</b> Agents work in worktrees of checkouts that are already on your machines.</li>
+						<li><b>Secrets are redacted</b> on the worker and again on the control plane before anything is stored.</li>
+						<li><b>Self-host if you need to.</b> The control plane is free to self-host for your own use, and the worker is MIT.</li>
+					</ul>
+				</div>
+			</section>
+
+			<div class="gap"></div>
+
+			<section class="cell head-row reveal" aria-labelledby="who-title">
+				<div>
+					<span class="eyebrow">For the person who signs off on the spend</span>
+					<h2 id="who-title">Questions a benchmark answers</h2>
+				</div>
+				<p>Written for engineering leads, CTOs and platform or DevEx teams who pick which model the team runs.</p>
+			</section>
+			<section class="cell asks reveal" aria-label="Questions a benchmark answers">
+				<article><h3>Which tasks can move to a cheaper model?</h3><p>Replay last month's tasks on a cheaper model and see which still earn a Ship verdict and pass your checks.</p></article>
+				<article><h3>Is the new model worth switching to?</h3><p>When a model drops, race it against what you use today on your own repo before you change anyone's defaults.</p></article>
+				<article><h3>Can a local model do the job?</h3><p>Put an Ollama model in the same benchmark and see where open-weight models hold up, and where they need a fix or a restart.</p></article>
+			</section>
+
+			<div class="gap"></div>
+
+			<section class="pricing-block" id="pricing" aria-labelledby="pricing-title">
+				<div class="cell head-row">
+					<div>
+						<span class="eyebrow">Pricing</span>
+						<h2 id="pricing-title">Free to try. A flat price per org when your team relies on it.</h2>
+					</div>
+					<p>One price per org, not per seat or per run. You bring the machines and the model logins, so there's no metering on top.</p>
+				</div>
+				
+				<div class="plans" id="b-plans">
+					<article class="plan" aria-labelledby="b-p-free">
+						<header><h3 id="b-p-free">Free</h3><p class="plan-for">Try it on one repo, open source or hosted.</p></header>
+						<p class="price"><b>$0</b><span>forever</span></p>
+						<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>
+						<p class="plan-alt">or <a href="https://github.com/foodaka/side-fleet">self-host from GitHub</a></p>
+						<ul class="plan-list">
+							<li>Unlimited ad-hoc benchmarks, up to <b>3 models</b> each</li>
+							<li>Up to <b>2 machines</b></li>
+							<li><b>14 days</b> of benchmark history</li>
+							<li>Claude Code, Codex, Antigravity and opencode, on the sign-ins already on your machines</li>
+							<li>Local and remote Ollama models, detected automatically</li>
+							<li>MIT open-source worker. Self-hosting the control plane is free for your own use</li>
+						</ul>
+					</article>
+					<article class="plan featured" aria-labelledby="b-p-team">
+						<header><h3 id="b-p-team">Team</h3><span class="badge run">Recommended</span><p class="plan-for">For engineering teams choosing which model to pay for.</p></header>
+						<p class="price"><b>$49</b><span>per month, per org</span></p>
+						<p class="founder"><b>Founder rate: $39/mo</b> for the first 20 teams</p>
+						<a class="btn btn-dark" href="mailto:mark@sidefleet.xyz?subject=Sidefleet%20Team%20founder%20rate" data-plan="team">Reserve founder rate</a>
+						<p class="plan-alt">Billing isn't switched on yet. Email us and we'll set you up.</p>
+						<ul class="plan-list">
+							<li class="lead">Everything in Free, plus:</li>
+							<li>Up to <b>10 machines</b> and up to 6 models per benchmark</li>
+							<li><b>Saved benchmark suites</b>: 5 to 20 real tasks from your repo, re-run when a new model drops <span class="soon">Soon</span></li>
+							<li><b>Per-repo ship-rate leaderboard</b>: models ranked by ship rate, average cost and speed <span class="soon">Soon</span></li>
+							<li><b>Shareable report links</b> <span class="soon">Soon</span></li>
+							<li>Unlimited history</li>
+							<li>JSONL trajectory and preference export</li>
+							<li>Policies and audit log</li>
+						</ul>
+					</article>
+					<article class="plan" aria-labelledby="b-p-scale">
+						<header><h3 id="b-p-scale">Scale</h3><p class="plan-for">For platform teams that re-check the model choice on a schedule.</p></header>
+						<p class="price"><b>$199</b><span>per month, flat</span></p>
+						<a class="btn btn-light" href="mailto:mark@sidefleet.xyz?subject=Sidefleet%20Scale" data-plan="scale">Contact us</a>
+						<p class="plan-alt">Flat per org, not per seat or per run.</p>
+						<ul class="plan-list">
+							<li class="lead">Everything in Team, plus:</li>
+							<li><b>SSO</b> <span class="soon">Soon</span></li>
+							<li><b>Scheduled nightly regression runs</b> on your saved suites <span class="soon">Soon</span></li>
+							<li><b>Executive model-switch reports</b> <span class="soon">Soon</span></li>
+							<li>Priority support</li>
+						</ul>
+					</article>
+				</div>
+				<p class="plans-note"><span class="soon">Soon</span> marks features we're still building. Free and Team already include everything unmarked. The machine limits are enforced today. The model and history limits will be once billing is on.</p>
+			</section>
+			<div class="gap"></div>
+			
+			<section class="cell concierge reveal" id="concierge" aria-labelledby="concierge-title">
+				<div class="cc-copy">
+					<span class="eyebrow">Done for you · No setup</span>
+					<h2 id="concierge-title">Model Switch Report</h2>
+					<p>Want the answer this week without setup? Send us 1 repo and 5 real tasks. In 3 days you get a full Claude vs Codex vs Gemini vs open-model scorecard on your codebase.</p>
+				</div>
+				<div class="cc-side">
+					<p class="price"><b>$500</b><span>one-off, per repo</span></p>
+					<a class="btn btn-dark" href="mailto:mark@sidefleet.xyz?subject=Model%20Switch%20Report" data-plan="report">Request a report</a>
+				</div>
+			</section>
+
+			<div class="gap"></div>
+
+			<section class="cell faq reveal" aria-labelledby="faq-title">
+				<h2 id="faq-title">Questions</h2>
+				<div class="qs">
+					<details><summary>Does my code leave my machines?</summary><p>Agents run on your machines, in worktrees of checkouts that are already there. The control plane, hosted or self-hosted, sees each agent's messages, its tool calls, up to 2&nbsp;KB of each tool result and the diff of each turn, with secrets redacted on the worker and again on the control plane. Self-host it if that data has to stay on your servers.</p></details>
+					<details><summary>Does it need API keys?</summary><p>Not for Claude Code, Codex or Antigravity: Sidefleet uses the sign-in already on each machine, so usage counts against that account's plan. opencode brings other models through its own providers, such as OpenRouter or a local Ollama.</p></details>
+					<details><summary>How is the cost worked out?</summary><p>It's the API-equivalent cost in USD, estimated from each run's token usage at API prices. On a subscription plan your invoice won't match it, but it still ranks the models fairly and shows the savings against the baseline run.</p></details>
+					<details><summary>Who judges the results?</summary><p>A second agent reviews every run and returns <code>ship</code>, <code>fix</code> or <code>start_over</code>. One reviewer is used for every entry in a benchmark, so no model gets an easier judge. Your repo's own checks pass or fail beside the verdict.</p></details>
+					<details><summary>Can I run a whole suite on a schedule?</summary><p>Not yet. A benchmark is one task today. Saved suites of 5 to 20 tasks, a per-repo ship-rate leaderboard, shareable reports and nightly runs are on the Team and Scale plans and are still being built. The <a href="#concierge">Model Switch Report</a> gets you a multi-task answer this week.</p></details>
+					<details><summary>What does it cost?</summary><p>Benchmarks are free for up to 2 machines. Team is $49 a month per org, with a $39 founder rate for the first 20 teams, and Scale is $199 a month flat. See <a href="/pricing">pricing</a> for what each includes.</p></details>
+				</div>
+			</section>
+
+			<div class="gap"></div>
+
+			<section class="cell closing reveal" aria-labelledby="closing-title">
+				<img class="closing-mark" src="brand/mark-animated.svg" width="112" height="112" alt="" />
+				<h2 id="closing-title">Know which model to pay for</h2>
+				<p>Run your first benchmark on a repo you already have. Free for 2 machines.</p>
+				<div class="ctas center">
+					<a class="btn btn-dark" href="https://app.sidefleet.xyz/auth/github/login"><svg><use href="#i-github" /></svg>Start free with GitHub</a>
+					<a class="btn btn-light" href="/#demo">Book a demo</a>
+				</div>
+			</section>
+
+			<footer class="cell foot">
+				<div class="foot-brand">
+					<a class="brand" href="/"><svg><use href="#logo" /></svg>Sidefleet</a>
+					<p>One control plane for every agent, on machines you own.</p>
+					<a class="foot-gh" href="https://github.com/foodaka/side-fleet"><svg><use href="#i-github" /></svg>Star on GitHub</a>
+				</div>
+				<div class="foot-cols">
+					<div><h3>Product</h3><a href="/#how">How it works</a><a href="/#fleet">Fleet</a><a href="/benchmarks">Benchmarks</a><a href="/guardrails">Guardrails</a><a href="/#security">Security</a><a href="/pricing">Pricing</a><a href="https://github.com/foodaka/side-fleet/releases/latest/download/Sidefleet.dmg">Mac app</a><a href="/#faq">Questions</a></div>
+					<div><h3>Docs</h3><a href="/blog">Blog</a><a href="https://github.com/foodaka/side-fleet#readme">README</a><a href="https://github.com/foodaka/side-fleet/blob/main/HOSTING.md">Hosting</a><a href="https://github.com/foodaka/side-fleet/blob/main/docs/API.md">API</a></div>
+					<div><h3>Project</h3><a href="/#demo">Book a demo</a><a href="https://github.com/foodaka/side-fleet">GitHub</a><a href="https://github.com/foodaka/side-fleet/blob/main/LICENSE">License</a></div>
+				</div>
+				<p class="copyright"><span>© 2026 Mark Hinschberger</span><span>Made by <a href="https://openagenticlabs.xyz">OpenAgenticLabs</a></span></p>
+			</footer>
+		</div>
+	</main>
+</body>
+</html>

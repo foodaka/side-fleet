@@ -49,7 +49,7 @@ struct BenchmarksScreen: View {
                 Spacer()
                 HStack(spacing: 8) {
                     Button("New benchmark", systemImage: "plus") { newBenchmarkOpen = true }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(PrimaryButtonStyle())
                         .fixedSize()
                     Menu("Export") {
                         Button("Trajectories JSONL") { export(format: "trajectories", benchmarkID: nil) }

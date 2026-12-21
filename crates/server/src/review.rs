@@ -248,6 +248,68 @@ pub fn pick_reviewer(
     PickOutcome::NoOtherAgent { wanted }
 }
 
+/// The agent that judges every entry in a benchmark when the reviewer is "auto".
+///
+/// Verdicts only compare when one reviewer gives them all, so the judge has to
+/// run on every machine the entries might use (`machines` holds each machine's
+/// runnable agents). After that it prefers an agent none of the entries use, so
+/// no harness grades its own work, then the usual fallback order.
+pub fn choose_judge(entry_agents: &[Agent], machines: &[Vec<Agent>]) -> Agent {
+    FALLBACK_ORDER
+        .iter()
+        .copied()
+        .enumerate()
+        .min_by_key(|(i, a)| {
+            let missing = machines.iter().filter(|m| !m.contains(a)).count();
+            (missing, entry_agents.contains(a), *i)
+        })
+        .map(|(_, a)| a)
+        .unwrap_or(Agent::Codex)
+}
+
+/// Reviewer for one benchmark entry: the benchmark's judge whenever the machine
+/// can run it, even when the entry used the same agent, so every verdict comes
+/// from the same reviewer. Falls back like [`pick_reviewer`] otherwise, and the
+/// benchmark page flags the entry.
+pub fn pick_judge(
+    work_agent: Agent,
+    judge: &ReviewSetting,
+    pairing: Option<&BTreeMap<String, String>>,
+    available: &[Agent],
+) -> PickOutcome {
+    if let ReviewSetting::Agent { agent, model, effort } = judge {
+        if available.contains(agent) {
+            let model = if model.is_empty() { db::default_model(*agent).to_string() } else { model.clone() };
+            return PickOutcome::Picked(PickedReviewer {
+                agent: *agent,
+                model,
+                effort: effort.clone(),
+                wanted: *agent,
+                fell_back: false,
+            });
+        }
+    }
+    pick_reviewer(work_agent, judge, pairing, available)
+}
+
+/// The judge of the benchmark `run_id` is an entry in, when that benchmark has a
+/// fixed judge. Benchmarks made before judges were fixed store "auto" and get None.
+pub async fn benchmark_judge(pool: &PgPool, org: Uuid, run_id: Uuid) -> sqlx::Result<Option<ReviewSetting>> {
+    let stored: Option<Option<Value>> = sqlx::query_scalar(
+        "SELECT b.reviewer FROM benchmark_runs br JOIN benchmarks b ON b.id = br.benchmark_id
+         WHERE br.run_id = $1 AND b.org_id = $2
+         ORDER BY b.created_at DESC LIMIT 1",
+    )
+    .bind(run_id)
+    .bind(org)
+    .fetch_optional(pool)
+    .await?;
+    Ok(stored
+        .flatten()
+        .map(|v| ReviewSetting::from_stored(Some(&v)))
+        .filter(|s| matches!(s, ReviewSetting::Agent { .. })))
+}
+
 /// Effective permission mode for a review run: inherits the thread's latest work
 /// mode, except `ask` becomes `plan` when the reviewer doesn't support `ask`.
 pub fn effective_permission_mode(latest_mode: Option<&str>, reviewer: Agent) -> Option<&str> {
@@ -702,7 +764,11 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
     }
 
     let (available, _, _) = runnable_reviewers(&state.pool, org, worker_id, &caps).await?;
-    let picked = match pick_reviewer(run.agent, &setting, pairing.as_ref(), &available) {
+    let pick = match benchmark_judge(&state.pool, org, run.id).await? {
+        Some(judge) => pick_judge(run.agent, &judge, pairing.as_ref(), &available),
+        None => pick_reviewer(run.agent, &setting, pairing.as_ref(), &available),
+    };
+    let picked = match pick {
         PickOutcome::Picked(p) => p,
         PickOutcome::NoOtherAgent { wanted } => {
             let payload = json!({
@@ -798,6 +864,47 @@ mod tests {
         assert_eq!(default_pairing(Agent::Antigravity), Agent::Codex);
         assert_eq!(default_pairing(Agent::Codex), Agent::Claude);
         assert_eq!(default_pairing(Agent::Opencode), Agent::Claude);
+    }
+
+    #[test]
+    fn choose_judge_prefers_an_independent_agent_every_machine_has() {
+        let all = vec![Agent::Claude, Agent::Codex, Agent::Antigravity, Agent::Opencode];
+        // Claude Code vs Antigravity with Codex everywhere: Codex judges both.
+        assert_eq!(choose_judge(&[Agent::Claude, Agent::Antigravity], std::slice::from_ref(&all)), Agent::Codex);
+        // Codex is an entry: the next independent agent in the fallback order.
+        assert_eq!(choose_judge(&[Agent::Claude, Agent::Codex], std::slice::from_ref(&all)), Agent::Antigravity);
+        // No Codex on the machine and both other agents are entries: one of the
+        // entries' agents judges both, instead of each falling back to the other.
+        let no_codex = vec![Agent::Claude, Agent::Antigravity];
+        assert_eq!(choose_judge(&[Agent::Claude, Agent::Antigravity], &[no_codex]), Agent::Claude);
+        // An independent agent that one machine lacks loses to an entry's agent all machines have.
+        let box_a = vec![Agent::Claude, Agent::Codex, Agent::Opencode];
+        let box_b = vec![Agent::Claude, Agent::Opencode];
+        assert_eq!(choose_judge(&[Agent::Claude, Agent::Opencode], &[box_a, box_b]), Agent::Claude);
+        // Unknown machines: an independent agent, in fallback order.
+        assert_eq!(choose_judge(&[Agent::Claude], &[]), Agent::Codex);
+    }
+
+    #[test]
+    fn pick_judge_keeps_the_judge_even_for_its_own_agent() {
+        let judge = ReviewSetting::Agent { agent: Agent::Claude, model: String::new(), effort: None };
+        let both = [Agent::Claude, Agent::Antigravity];
+        // The judge reviews Claude Code's own entry rather than handing it to another agent.
+        assert_eq!(
+            pick_judge(Agent::Claude, &judge, None, &both),
+            PickOutcome::Picked(PickedReviewer {
+                agent: Agent::Claude,
+                model: "sonnet".into(),
+                effort: None,
+                wanted: Agent::Claude,
+                fell_back: false,
+            })
+        );
+        // A machine without the judge falls back the usual way.
+        match pick_judge(Agent::Antigravity, &judge, None, &[Agent::Antigravity, Agent::Codex]) {
+            PickOutcome::Picked(p) => assert_eq!(p.agent, Agent::Codex),
+            other => panic!("expected a fallback reviewer, got {other:?}"),
+        }
     }
 
     #[test]

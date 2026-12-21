@@ -69,6 +69,12 @@ public struct BenchmarkEntry: Sendable, Hashable, Decodable, Identifiable {
     public var diffAdded: Int64
     public var diffRemoved: Int64
     public var usedSnapshot: Bool
+    /// Whether the review came from the benchmark's judge; nil without a fixed judge or a review.
+    public var judgeMatches: Bool?
+    /// The reviewer was the same agent and model that did the work.
+    public var selfJudged: Bool?
+    /// Whether the entry started from the baseline's files; nil when unknown.
+    public var sameStart: Bool?
 
     public var totalTokens: Int64 {
         inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens + reasoningTokens
@@ -101,7 +107,45 @@ public struct BenchmarkEntry: Sendable, Hashable, Decodable, Identifiable {
         case diffAdded = "diff_added"
         case diffRemoved = "diff_removed"
         case usedSnapshot = "used_snapshot"
+        case judgeMatches = "judge_matches"
+        case selfJudged = "self_judged"
+        case sameStart = "same_start"
     }
+
+    /// Why this entry's verdict might not compare with the others, or nil when it does: it
+    /// started from different files than the baseline, a reviewer other than the judge reviewed
+    /// it (its machine couldn't run the judge), or the judge graded its own work.
+    public func caveat(judge: BenchmarkJudge?) -> BenchmarkCaveat? {
+        if sameStart == false && !isBaseline {
+            return BenchmarkCaveat(label: "Different start", detail: "Started from different files than the baseline, so it didn't face the same code.")
+        }
+        if judgeMatches == false, let judge {
+            let reviewer = Format.agentModel(reviewAgent, reviewModel ?? "")
+            let wanted = Format.agentModel(judge.agent, judge.model)
+            return BenchmarkCaveat(
+                label: "Other reviewer",
+                detail: "Reviewed by \(reviewer), not the judge (\(wanted)), because its machine couldn't run the judge."
+            )
+        }
+        if selfJudged == true {
+            return BenchmarkCaveat(label: "Reviewed itself", detail: "The judge is the same agent and model that did this work.")
+        }
+        return nil
+    }
+}
+
+/// A short label and the whole reason an entry doesn't compare cleanly.
+public struct BenchmarkCaveat: Sendable, Hashable {
+    public var label: String
+    public var detail: String
+}
+
+/// The one reviewer that judges every entry in a benchmark.
+public struct BenchmarkJudge: Sendable, Hashable, Decodable {
+    public var agent: AgentID
+    /// Empty means the agent's default model.
+    public var model: String
+    public var effort: String?
 }
 
 public struct BenchmarkDetail: Sendable, Hashable, Decodable, Identifiable {
@@ -111,6 +155,10 @@ public struct BenchmarkDetail: Sendable, Hashable, Decodable, Identifiable {
     public var task: String
     public var title: String?
     public var reviewer: JSONValue?
+    /// The fixed judge, for benchmarks made since judges were fixed.
+    public var judge: BenchmarkJudge?
+    /// The finished reviews came from more than one agent or model.
+    public var judgesDiffer: Bool?
     public var createdAt: String
     public var entries: [BenchmarkEntry]
 
@@ -125,7 +173,8 @@ public struct BenchmarkDetail: Sendable, Hashable, Decodable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id
         case sourceRunId = "source_run_id"
-        case repo, task, title, reviewer
+        case repo, task, title, reviewer, judge
+        case judgesDiffer = "judges_differ"
         case createdAt = "created_at"
         case entries
     }

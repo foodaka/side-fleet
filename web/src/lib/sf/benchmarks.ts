@@ -1,4 +1,6 @@
 import { api, authHeaders } from './api';
+import { caveatFor } from './benchmarkCaveat';
+import { agentModel, agentName } from './format';
 import type { AgentId, RunStatus } from './types';
 
 export interface VerdictCheck {
@@ -41,6 +43,20 @@ export interface BenchmarkEntry {
 	diff_added: number;
 	diff_removed: number;
 	used_snapshot: boolean;
+	/** Whether the review came from the benchmark's judge; absent without a fixed judge or a review. */
+	judge_matches?: boolean;
+	/** The reviewer was the same agent and model that did the work. */
+	self_judged?: boolean;
+	/** Whether the entry started from the baseline's files; absent when unknown. */
+	same_start?: boolean;
+}
+
+/** The one reviewer that judges every entry in a benchmark. */
+export interface BenchmarkJudge {
+	agent: AgentId;
+	/** Empty means the agent's default model. */
+	model: string;
+	effort?: string;
 }
 
 export interface BenchmarkDetail {
@@ -50,6 +66,9 @@ export interface BenchmarkDetail {
 	task: string;
 	title?: string;
 	reviewer?: unknown;
+	judge?: BenchmarkJudge;
+	/** The finished reviews came from more than one agent or model. */
+	judges_differ?: boolean;
 	created_at: string;
 	entries: BenchmarkEntry[];
 }
@@ -181,3 +200,11 @@ export function verdictLabel(v?: string): string {
 	if (v === 'start_over') return 'Start over';
 	return v ? v : '—';
 }
+
+/** `Codex · default model`, `Claude Code · Sonnet 5.5`: who reviewed, as the benchmark page names it. */
+export function reviewerLabel(agent: AgentId | undefined, model?: string): string {
+	return model ? agentModel(agent, model) : `${agentName(agent)} · default model`;
+}
+
+/** Why an entry's verdict might not compare with the others; see {@link caveatFor}. */
+export const entryCaveat = (e: BenchmarkEntry, judge?: BenchmarkJudge) => caveatFor(e, judge, reviewerLabel);

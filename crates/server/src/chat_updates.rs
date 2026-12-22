@@ -35,7 +35,7 @@ pub fn run_finished(state: &AppState, org: Uuid, run: &Run) {
     tokio::spawn(async move {
         let root = run.parent_id.unwrap_or(run.id);
         let Ok(targets) = tenancy::chat_update_targets(&state.pool, org, root).await else { return };
-        if targets.is_empty() {
+        if targets.is_empty() || crate::benchmark_batches::is_batch_run(&state.pool, run.id).await.unwrap_or(false) {
             return;
         }
         // A queued follow-up carries the task on: wait for that one instead.

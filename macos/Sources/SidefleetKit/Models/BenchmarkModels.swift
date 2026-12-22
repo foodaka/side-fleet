@@ -159,6 +159,9 @@ public struct BenchmarkDetail: Sendable, Hashable, Decodable, Identifiable {
     public var judge: BenchmarkJudge?
     /// The finished reviews came from more than one agent or model.
     public var judgesDiffer: Bool?
+    /// The batch it was started in, when several tasks were replayed at once, and that batch's size.
+    public var batchId: String?
+    public var batchSize: Int?
     public var createdAt: String
     public var entries: [BenchmarkEntry]
 
@@ -175,6 +178,8 @@ public struct BenchmarkDetail: Sendable, Hashable, Decodable, Identifiable {
         case sourceRunId = "source_run_id"
         case repo, task, title, reviewer, judge
         case judgesDiffer = "judges_differ"
+        case batchId = "batch_id"
+        case batchSize = "batch_size"
         case createdAt = "created_at"
         case entries
     }

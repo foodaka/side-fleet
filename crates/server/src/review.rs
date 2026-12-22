@@ -364,10 +364,33 @@ pub fn clean_focus(raw: Option<&str>) -> Result<Option<String>, String> {
     Ok(Some(collapsed))
 }
 
+/// What a benchmark's judge is told instead of who did the work.
+#[derive(Debug, Clone, Default)]
+pub struct BenchmarkReview {
+    /// Snapshots from before and after the work. They say exactly what changed even
+    /// when the branch has since been merged, which leaves nothing to diff against main.
+    pub snapshots: Option<(String, String)>,
+}
+
+/// Whether `run_id` is an entry in a benchmark. Its reviews are blind: the judge isn't
+/// told which agent did the work and never continues that agent's session.
+pub(crate) async fn is_benchmark_entry(tx: &mut Transaction<'_, Postgres>, org: Uuid, run_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM benchmark_runs br JOIN benchmarks b ON b.id = br.benchmark_id
+                        WHERE br.run_id = $1 AND b.org_id = $2)",
+    )
+    .bind(run_id)
+    .bind(org)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 /// Inputs for building the reviewer's prompt.
 #[derive(Debug, Clone)]
 pub struct ReviewContext {
     pub work_agent: Agent,
+    /// Set when the work is an entry in a benchmark: the reviewer is its judge.
+    pub benchmark: Option<BenchmarkReview>,
     /// Optional base branch or commit the thread started from.
     pub base_ref: Option<String>,
     /// The user's original task and later work messages (clipped).
@@ -378,6 +401,7 @@ pub struct ReviewContext {
 
 /// Build the instructions sent to the reviewing agent.
 pub fn prompt(ctx: &ReviewContext) -> String {
+    let snapshots = ctx.benchmark.as_ref().and_then(|b| b.snapshots.as_ref());
     let base = ctx
         .base_ref
         .as_deref()
@@ -385,6 +409,18 @@ pub fn prompt(ctx: &ReviewContext) -> String {
         .filter(|s| !s.is_empty())
         .map(|b| format!("`git diff {b}...HEAD` (or `git merge-base HEAD origin/HEAD` if `{b}` is not available locally)"))
         .unwrap_or_else(|| "`git diff <base>` (the base commit the thread started from; if unsure, use `git merge-base HEAD origin/HEAD`)".into());
+
+    let inspect = match snapshots {
+        Some((before, after)) => format!("Inspect the changes with `git diff {before} {after}`. That is exactly what the work changed, new files included, whatever the branch looks like now."),
+        None => format!("Inspect the changes with `git status` and {base}, including any untracked files."),
+    };
+    let who = if ctx.benchmark.is_some() { "a coding agent" } else { ctx.work_agent.display_name() };
+    let attempt_block = if ctx.benchmark.is_some() {
+        "\n\nThis is one of several attempts at the same task, and you are the judge of all of them. Judge the change, not its author. \
+         Attempts are not allowed to push, open or merge pull requests, publish, deploy or message anyone, so ignore any part of the task that asks for that."
+    } else {
+        ""
+    };
 
     let task_block = if ctx.work_messages.is_empty() {
         String::new()
@@ -422,10 +458,10 @@ pub fn prompt(ctx: &ReviewContext) -> String {
     };
 
     format!(
-        "You are reviewing work {} just did in this worktree. Do not edit or change any files, do not commit, and do not push. Only read files and run checks.{task_block}{focus_block}\n\
+        "You are reviewing work {who} just did in this worktree. Do not edit or change any files, do not commit, and do not push. Only read files and run checks.{attempt_block}{task_block}{focus_block}\n\
          \n\
          1. Check the task's success criteria from the user's task above and any later messages in the thread. Quote the criteria you checked.\n\
-         2. Inspect the changes with `git status` and {base}, including any untracked files.\n\
+         2. {inspect}\n\
          3. Read `AGENTS.md`, `CLAUDE.md`, and `brain/taste.md` when they exist and check the change against them.\n\
          4. Run the repo's checks: the ones listed in `AGENTS.md` or `CLAUDE.md` (such as a `## Checks` section), else the obvious checks for the stack (`cargo test`, `pnpm test`, and so on). Say which checks you ran and what they printed. If you cannot run commands in this mode or environment, list each check you could not run in `checks` with `\"ok\": false` and a short `note` explaining why, and judge the change from the diff and files.\n\
          5. End with exactly one fenced `json` block in this format:\n\
@@ -439,8 +475,7 @@ pub fn prompt(ctx: &ReviewContext) -> String {
          }}\n\
          ```\n\
          \n\
-         Use `ship` when the criteria are met and the checks pass. Use `fix` when it is close, with specific changes needed (one change per reason). Use `start_over` when the approach is wrong, explaining why and what to do instead.",
-        ctx.work_agent.display_name()
+         Use `ship` when the criteria are met and the checks pass. Use `fix` when it is close, with specific changes needed (one change per reason). Use `start_over` when the approach is wrong, explaining why and what to do instead."
     )
 }
 
@@ -641,8 +676,16 @@ pub(crate) async fn start_review_tx(
     org: Uuid,
     req: StartReview,
 ) -> sqlx::Result<StartOutcome> {
+    let benchmark = if is_benchmark_entry(tx, org, req.work_run.id).await? {
+        let before = db::snapshot_commit(&mut **tx, req.work_run.id, "before").await?;
+        let after = db::snapshot_commit(&mut **tx, req.work_run.id, "after").await?;
+        Some(BenchmarkReview { snapshots: before.zip(after) })
+    } else {
+        None
+    };
     let task = prompt(&ReviewContext {
         work_agent: req.work_run.agent,
+        benchmark,
         base_ref: req.base_ref,
         work_messages: req.work_messages,
         focus: req.focus,
@@ -1081,9 +1124,30 @@ mod tests {
     }
 
     #[test]
+    fn a_benchmark_judge_is_not_told_who_did_the_work() {
+        let (before, after) = ("1".repeat(40), "2".repeat(40));
+        let ctx = |snapshots| ReviewContext {
+            work_agent: Agent::Claude,
+            benchmark: Some(BenchmarkReview { snapshots }),
+            base_ref: None,
+            work_messages: vec!["Add login and open a PR".into()],
+            focus: None,
+        };
+        let text = prompt(&ctx(Some((before.clone(), after.clone()))));
+        assert!(!text.contains("Claude Code"), "{text}");
+        assert!(text.contains("reviewing work a coding agent just did"));
+        assert!(text.contains(&format!("`git diff {before} {after}`")));
+        assert!(!text.contains("merge-base"), "a merged branch has nothing to diff against main");
+        assert!(text.contains("ignore any part of the task that asks for that"));
+        // Without snapshots it still says how to find the changes.
+        assert!(prompt(&ctx(None)).contains("git status"));
+    }
+
+    #[test]
     fn prompt_includes_all_required_instructions_and_task() {
         let text = prompt(&ReviewContext {
             work_agent: Agent::Claude,
+            benchmark: None,
             base_ref: Some("sidefleet/room-12345678".into()),
             work_messages: vec!["Add OAuth login".into(), "Also support PKCE".into()],
             focus: None,
@@ -1117,6 +1181,7 @@ mod tests {
     fn prompt_with_and_without_focus() {
         let base = ReviewContext {
             work_agent: Agent::Claude,
+            benchmark: None,
             base_ref: None,
             work_messages: vec!["Add login".into()],
             focus: None,

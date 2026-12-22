@@ -566,7 +566,13 @@ pub(crate) async fn create_follow_up_tx(
     }
     // Without one (another agent spoke since, or none ever started), the message starts its own
     // with a transcript, written when it is claimed.
-    let session = session_for(&thread, agent, None);
+    // A benchmark's judge always starts fresh: when it is the same agent as the author,
+    // continuing would have it grade its own session.
+    let blind = match review_of {
+        Some(work) => crate::review::is_benchmark_entry(tx, org, work).await?,
+        None => false,
+    };
+    let session = if blind { None } else { session_for(&thread, agent, None) };
     let machine = thread.iter().rev().find_map(|r| r.worker_id.clone());
     if agent != latest.agent || agent != work_latest.agent {
         if let Some(w) = &machine {
@@ -1058,12 +1064,12 @@ pub async fn prs_to_check(pool: &PgPool, org: Uuid, worker_id: &str) -> sqlx::Re
 }
 
 /// The commit (`before` or `after`) in a run's latest `snapshot` event, if it looks like one.
-pub(crate) async fn snapshot_commit(pool: &PgPool, run_id: Uuid, which: &str) -> sqlx::Result<Option<String>> {
+pub(crate) async fn snapshot_commit<'e>(ex: impl sqlx::PgExecutor<'e>, run_id: Uuid, which: &str) -> sqlx::Result<Option<String>> {
     let row = sqlx::query(
         "SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'snapshot' ORDER BY seq DESC LIMIT 1",
     )
     .bind(run_id)
-    .fetch_optional(pool)
+    .fetch_optional(ex)
     .await?;
     Ok(row
         .map(|r| r.get::<Value, _>("payload"))
@@ -1419,7 +1425,7 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
         "SELECT {cols},
                 (SELECT count(*) FROM runs f WHERE f.parent_id = r.id AND f.kind <> 'handoff') AS follow_ups,
                 (SELECT l.status FROM runs l WHERE l.id = r.id OR l.parent_id = r.id ORDER BY (l.status = 'running') DESC, l.created_at DESC LIMIT 1) AS thread_status,
-                (SELECT max(greatest(l.created_at, coalesce(l.finished_at, l.created_at))) FROM runs l WHERE l.id = r.id OR l.parent_id = r.id) AS last_activity_at,
+                (SELECT max(greatest(l.created_at, coalesce(l.finished_at, l.created_at))) FROM runs l WHERE (l.id = r.id OR l.parent_id = r.id) AND NOT {batch_review}) AS last_activity_at,
                 (SELECT count(*) FROM approvals a JOIN runs l ON l.id = a.run_id
                  WHERE (l.id = r.id OR l.parent_id = r.id) AND l.status = 'running' AND a.status = 'pending') AS pending_approvals,
                 coalesce(latest.agent, r.agent) AS latest_agent,
@@ -1434,7 +1440,7 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
          FROM runs r
          LEFT JOIN LATERAL (
              SELECT l.agent, l.model, l.effort FROM runs l
-             WHERE (l.id = r.id OR l.parent_id = r.id) AND l.kind = 'agent'
+             WHERE (l.id = r.id OR l.parent_id = r.id) AND l.kind = 'agent' AND NOT {batch_review}
              ORDER BY (l.status = 'running') DESC, l.created_at DESC LIMIT 1
          ) latest ON true
          LEFT JOIN LATERAL (
@@ -1443,7 +1449,15 @@ pub async fn list_runs(pool: &PgPool, org: Uuid, limit: i64, archived: bool) -> 
              ORDER BY rv.created_at DESC LIMIT 1
          ) rev ON true
          WHERE r.parent_id IS NULL AND r.org_id = $3 AND (r.archived_at IS NOT NULL) = $2
-         ORDER BY (r.pinned_at IS NOT NULL) DESC, last_activity_at DESC LIMIT $1"
+           AND NOT ({replay} AND r.pinned_at IS NULL AND NOT EXISTS (
+                SELECT 1 FROM runs l WHERE (l.id = r.id OR l.parent_id = r.id)
+                   AND (l.status = 'running' OR (l.parent_id = r.id AND l.review_of IS NULL))))
+         ORDER BY (r.pinned_at IS NOT NULL) DESC, last_activity_at DESC LIMIT $1",
+        // A batch's replays are listed on its own page. Here they show only while they
+        // run, or once someone has carried one on.
+        replay = crate::benchmark_batches::is_replay("r.id"),
+        // Judging an old task for a batch doesn't bring it back to the top of the list.
+        batch_review = format!("(l.review_of IS NOT NULL AND {})", crate::benchmark_batches::is_batch_work("l"))
     ))
     .bind(limit)
     .bind(archived)
@@ -2009,9 +2023,11 @@ pub async fn claim_run(
                        OR COALESCE(r.start_at, r.created_at) < now() - make_interval(secs => $6)
                        OR NOT EXISTS (SELECT 1 FROM workers w WHERE w.id <> $1 AND {CAN_RUN}
                                       AND w.slots_parallel - w.slots_active > $5))
-                ORDER BY COALESCE(r.start_at, r.created_at) LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+                ORDER BY {batch_replay}, COALESCE(r.start_at, r.created_at) LIMIT 1 FOR UPDATE OF r SKIP LOCKED
              )
-             RETURNING {RUN_COLS}"
+             RETURNING {RUN_COLS}",
+            // A batch replay queues dozens of runs: your own tasks go ahead of them.
+            batch_replay = crate::benchmark_batches::is_replay("r.id")
         ))
         .bind(worker_id)
         .bind(repos)
@@ -2041,7 +2057,12 @@ pub async fn claim_run(
                 .into_iter()
                 .filter(|r| r.id != run.id && (r.created_at < run.created_at || r.moved_from.is_some()))
                 .collect();
-            let fail = match session_for(&earlier, run.agent, Some(worker_id)) {
+            let blind = match run.review_of {
+                Some(work) => crate::review::is_benchmark_entry(&mut tx, org, work).await?,
+                None => false,
+            };
+            let session = if blind { None } else { session_for(&earlier, run.agent, Some(worker_id)) };
+            let fail = match session {
                 Some(sid) => {
                     sqlx::query("UPDATE runs SET resume_session_id = $2, pinned_worker_id = $3 WHERE id = $1")
                         .bind(run.id)
@@ -2063,7 +2084,8 @@ pub async fn claim_run(
                         let events = events_since(pool, r.id, 0).await?;
                         history.push((r, events));
                     }
-                    let context = crate::fork::transcript(&history, crate::fork::budget(&run.task));
+                    let budget = crate::fork::budget(&run.task);
+                    let context = if blind { crate::fork::blind_transcript(&history, budget) } else { crate::fork::transcript(&history, budget) };
                     sqlx::query("UPDATE runs SET context = $2, pinned_worker_id = $3 WHERE id = $1")
                         .bind(run.id)
                         .bind(&context)
@@ -2775,7 +2797,12 @@ pub async fn delete_worker(pool: &PgPool, org: Uuid, id: &str) -> sqlx::Result<b
 /// Queued plus running runs, for the plan's parallel limit. Tasks scheduled for
 /// later don't count until their time comes (claims still keep to the limit).
 pub async fn count_active_runs(pool: &PgPool, org: Uuid) -> sqlx::Result<i64> {
-    Ok(sqlx::query("SELECT count(*) AS n FROM runs WHERE org_id = $1 AND status IN ('queued', 'running') AND (start_at IS NULL OR start_at <= now())")
+    // Replays of a batch wait their turn behind everything else, so queued ones don't use up the plan's runs.
+    Ok(sqlx::query(&format!(
+        "SELECT count(*) AS n FROM runs r WHERE r.org_id = $1 AND (r.start_at IS NULL OR r.start_at <= now())
+           AND (r.status = 'running' OR (r.status = 'queued' AND NOT {}))",
+        crate::benchmark_batches::is_replay("r.id")
+    ))
         .bind(org)
         .fetch_one(pool)
         .await?

@@ -1,4 +1,5 @@
 import { api, authHeaders } from './api';
+import type { StandingFacts } from './benchmarkBatch';
 import { caveatFor } from './benchmarkCaveat';
 import { agentModel, agentName } from './format';
 import type { AgentId, RunStatus } from './types';
@@ -69,6 +70,9 @@ export interface BenchmarkDetail {
 	judge?: BenchmarkJudge;
 	/** The finished reviews came from more than one agent or model. */
 	judges_differ?: boolean;
+	/** The batch it was started in, when several tasks were replayed at once. */
+	batch_id?: string;
+	batch_size?: number;
 	created_at: string;
 	entries: BenchmarkEntry[];
 }
@@ -123,6 +127,44 @@ export function replayRun(
 		})
 	});
 }
+
+/** A past task that can be replayed from exactly where it started. */
+export interface ReplayableTask {
+	id: string;
+	title: string;
+	repo: string;
+	agent: AgentId;
+	model: string;
+	effort?: string;
+	created_at: string;
+	worker_id: string;
+	machine: string;
+	/** Agents its machine has; replays run there. */
+	agents: AgentId[];
+}
+
+/** One model's result over every task in a batch. */
+export type BatchStanding = StandingFacts & { agent: AgentId; model: string; effort?: string };
+
+export interface BenchmarkBatch {
+	id: string;
+	repos: string[];
+	created_at: string;
+	judge?: BenchmarkJudge;
+	active: boolean;
+	standings: BatchStanding[];
+	benchmarks: BenchmarkDetail[];
+}
+
+export const listReplayable = (repo: string, limit = 10) =>
+	api<ReplayableTask[]>(`/v1/benchmarks/replayable?${new URLSearchParams({ repo, limit: String(limit) })}`);
+
+export const createBatch = (runIds: string[], targets: ReplayTarget[], reviewer: unknown = 'auto') =>
+	api<BenchmarkBatch>('/v1/benchmarks/batches', { method: 'POST', body: JSON.stringify({ run_ids: runIds, targets, reviewer }) });
+
+export const getBatch = (id: string) => api<BenchmarkBatch>(`/v1/benchmarks/batches/${id}`);
+export const stopBatch = (id: string) => api<BenchmarkBatch>(`/v1/benchmarks/batches/${id}/stop`, { method: 'POST' });
+export const deleteBatch = (id: string) => api<null>(`/v1/benchmarks/batches/${id}`, { method: 'DELETE' });
 
 export function listBenchmarks(opts?: { repo?: string; limit?: number }): Promise<BenchmarkDetail[]> {
 	const q = new URLSearchParams();

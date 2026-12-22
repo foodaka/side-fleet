@@ -204,9 +204,11 @@ async fn replay_compare_and_export_trajectories_and_preferences() {
     )
     .await;
 
-    // 4) Claim and finish candidate 2 (codex) as failed, and the automatic review for opencode.
+    // 4) Claim and finish candidate 2 (codex) as failed, and the judge's reviews of the
+    // original (queued with the benchmark) and of opencode.
     let mut review_id = String::new();
-    for _ in 0..2 {
+    let mut original_reviewed = false;
+    for _ in 0..3 {
         let claimed_item = claim_next(&http, &env.base_url, "box-1").await;
         let rid = claimed_item["id"].as_str().unwrap().to_string();
         if rid == codex_run_id {
@@ -220,8 +222,12 @@ async fn replay_compare_and_export_trajectories_and_preferences() {
             )
             .await;
         } else {
-            assert_eq!(claimed_item["review_of"], opencode_run_id);
-            review_id = rid;
+            if claimed_item["review_of"] == baseline_id {
+                original_reviewed = true;
+            } else {
+                assert_eq!(claimed_item["review_of"], opencode_run_id);
+                review_id = rid.clone();
+            }
             let verdict_json = json!({
                 "verdict": "ship",
                 "summary": "Clean retry backoff, tests pass.",
@@ -232,15 +238,16 @@ async fn replay_compare_and_export_trajectories_and_preferences() {
                 &http,
                 &env.base_url,
                 "box-1",
-                &review_id,
+                &rid,
                 json!([
                     { "kind": "assistant_text", "payload": { "text": format!("```json\n{}\n```", verdict_json) } }
                 ]),
             )
             .await;
-            finish_run(&http, &env.base_url, "box-1", &review_id, "succeeded", json!({})).await;
+            finish_run(&http, &env.base_url, "box-1", &rid, "succeeded", json!({})).await;
         }
     }
+    assert!(original_reviewed, "the judge reviews the original too");
     assert!(!review_id.is_empty(), "expected automatic cross-model review for opencode run");
 
     // 5) Fetch benchmark detail and verify verdict, cost, and diff stats.
@@ -471,4 +478,150 @@ async fn new_task_benchmark_has_one_judge_for_every_entry() {
     assert_eq!(entries[0]["same_start"], true);
     assert_eq!(entries[1]["same_start"], true);
     assert_eq!(entries[2]["same_start"], false);
+}
+
+/// Create a task on box-1, run it and finish it with a snapshot and a one-file diff.
+async fn finished_task(http: &Client, base: &str, task: &str, extra: Value) -> String {
+    let mut body = json!({ "task": task, "agent": "claude", "model": "sonnet", "repo": "acme/app", "isolation": "worktree", "review": "off" });
+    body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let created: Value = http.post(format!("{base}/v1/runs")).bearer_auth(DEV_KEY).json(&body).send().await.unwrap().json().await.unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+    let claimed = claim_next(http, base, "box-1").await;
+    assert_eq!(claimed["id"], id);
+    let session = json!({ "kind": "init", "payload": { "session_id": format!("author-{id}") } });
+    post_events(http, base, "box-1", &id, json!([session])).await;
+    finish_work(http, base, &id).await;
+    id
+}
+
+async fn finish_work(http: &Client, base: &str, id: &str) {
+    post_events(
+        http,
+        base,
+        "box-1",
+        id,
+        json!([
+            { "kind": "assistant_text", "payload": { "text": "Done." } },
+            { "kind": "snapshot", "payload": { "before": "1".repeat(40), "after": "2".repeat(40), "before_tree": "a".repeat(40) } },
+            { "kind": "diff", "payload": { "total": { "file_count": 1, "additions": 2, "deletions": 1, "patch": "+x" } } }
+        ]),
+    )
+    .await;
+    finish_run(http, base, "box-1", id, "succeeded", json!({ "session_id": format!("author-{id}"), "total_cost_usd": 0.5 })).await;
+}
+
+async fn get_json(http: &Client, url: String) -> Value {
+    http.get(url).bearer_auth(DEV_KEY).send().await.unwrap().json().await.unwrap()
+}
+
+#[tokio::test]
+async fn a_batch_replays_past_tasks_with_one_blind_judge_and_adds_them_up() {
+    let env = TestEnv::start().await;
+    let (http, base) = (Client::new(), env.base_url.clone());
+    register_worker(&http, &base, "box-1").await;
+
+    let mut tasks = Vec::new();
+    for i in 0..5 {
+        tasks.push(finished_task(&http, &base, &format!("Fix bug {i} and open a PR"), json!({})).await);
+    }
+    // Not replayable: read-only, and one that worked in the checkout.
+    let plan = finished_task(&http, &base, "Explain the code", json!({ "permission_mode": "plan" })).await;
+    finished_task(&http, &base, "Edit in place", json!({ "isolation": "checkout" })).await;
+
+    let listed = get_json(&http, format!("{base}/v1/benchmarks/replayable?repo=acme/app")).await;
+    let ids: Vec<&str> = listed.as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, tasks.iter().rev().map(String::as_str).collect::<Vec<_>>(), "newest first, fair ones only");
+
+    let start = |body: Value| http.post(format!("{base}/v1/benchmarks/batches")).bearer_auth(DEV_KEY).json(&body).send();
+    let target = json!([{ "agent": "opencode", "model": "ollama/qwen3-coder:32b" }]);
+    for (why, body) in [
+        ("no tasks", json!({ "run_ids": [], "targets": target })),
+        ("a task that can't be replayed", json!({ "run_ids": [plan], "targets": target })),
+        ("no reviewer", json!({ "run_ids": tasks, "targets": target, "reviewer": "off" })),
+        ("an agent the machine lacks", json!({ "run_ids": tasks, "targets": [{ "agent": "antigravity", "model": "" }] })),
+    ] {
+        assert_eq!(start(body).await.unwrap().status(), StatusCode::BAD_REQUEST, "{why}");
+    }
+
+    // The judge is the originals' own agent: it must not continue their sessions.
+    let resp = start(json!({ "run_ids": tasks, "targets": target, "reviewer": { "agent": "claude", "model": "sonnet" } })).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let batch: Value = resp.json().await.unwrap();
+    let batch_id = batch["id"].as_str().unwrap();
+    assert_eq!(batch["benchmarks"].as_array().unwrap().len(), 5);
+    assert_eq!(batch["active"], true);
+    assert_eq!(batch["standings"][0]["outcome"], "running");
+
+    // Your own new task goes ahead of the replays queued before it.
+    let mine: Value = http
+        .post(format!("{base}/v1/runs"))
+        .bearer_auth(DEV_KEY)
+        .json(&json!({ "task": "Urgent", "agent": "codex", "repo": "acme/app", "review": "off" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let (mut replays, mut reviews, mut mine_at) = (0, 0, None);
+    for n in 0..16 {
+        let run = claim_next(&http, &base, "box-1").await;
+        let id = run["id"].as_str().expect("a queued run").to_string();
+        if run["id"] == mine["id"] {
+            mine_at = Some((n, replays));
+            finish_run(&http, &base, "box-1", &id, "succeeded", json!({})).await;
+        } else if run["review_of"].is_null() {
+            replays += 1;
+            assert_eq!(run["fork_commit"], "1".repeat(40));
+            assert!(run["context"].as_str().unwrap().contains("do not push"));
+            finish_work(&http, &base, &id).await;
+        } else {
+            reviews += 1;
+            assert_eq!(run["agent"], "claude");
+            assert!(run["resume_session_id"].is_null(), "the judge starts fresh: {run}");
+            for text in [run["task"].as_str().unwrap(), run["context"].as_str().unwrap()] {
+                assert!(!text.contains("Claude Code") && !text.contains("opencode"), "blind: {text}");
+            }
+            // The originals ship 4 of 5, the replays all 5.
+            let ship = run["review_of"] != tasks[0];
+            let verdict = json!({ "verdict": if ship { "ship" } else { "fix" }, "summary": "s", "reasons": [], "checks": [] });
+            post_events(&http, &base, "box-1", &id, json!([{ "kind": "assistant_text", "payload": { "text": format!("```json\n{verdict}\n```") } }])).await;
+            finish_run(&http, &base, "box-1", &id, "succeeded", json!({})).await;
+        }
+    }
+    assert_eq!((replays, reviews), (5, 10));
+    assert_eq!(mine_at.expect("my task ran").1, 0, "it ran before any replay");
+
+    let done = get_json(&http, format!("{base}/v1/benchmarks/batches/{batch_id}")).await;
+    let s = &done["standings"][0];
+    assert_eq!(done["active"], false);
+    assert_eq!((s["shipped"].as_i64(), s["paired"].as_i64(), s["original_shipped"].as_i64()), (Some(5), Some(5), Some(4)));
+    assert_eq!(s["outcome"], "holds_up");
+    let list = get_json(&http, format!("{base}/v1/benchmarks")).await;
+    assert_eq!(list[0]["batch_id"], batch_id);
+    assert_eq!(list[0]["batch_size"], 5);
+
+    // Finished replays stay out of the task list and the inbox.
+    let runs = get_json(&http, format!("{base}/v1/runs")).await;
+    assert!(runs.as_array().unwrap().iter().all(|r| r["forked_from"].is_null()), "{runs}");
+    // Judging an original doesn't move it up the list or change the agent shown on it.
+    for r in runs.as_array().unwrap() {
+        assert_eq!((&r["last_activity_at"], &r["latest_agent"]), (&r["finished_at"], &r["agent"]), "{r}");
+    }
+    let inbox = get_json(&http, format!("{base}/v1/inbox")).await.to_string();
+    let replay_id = done["benchmarks"][0]["entries"][1]["run_id"].as_str().unwrap();
+    assert!(!inbox.contains(replay_id) && !inbox.contains(&tasks[1]), "{inbox}");
+
+    // A second batch reuses the judge's verdicts on the originals, and stops on request.
+    let again: Value = start(json!({ "run_ids": tasks, "targets": target, "reviewer": { "agent": "claude", "model": "sonnet" } })).await.unwrap().json().await.unwrap();
+    assert!(again["benchmarks"].as_array().unwrap().iter().all(|b| b["entries"][0]["review_status"] == "succeeded"));
+    let url = format!("{base}/v1/benchmarks/batches/{}", again["id"].as_str().unwrap());
+    let stopped: Value = http.post(format!("{url}/stop")).bearer_auth(DEV_KEY).send().await.unwrap().json().await.unwrap();
+    assert_eq!(stopped["active"], false);
+    assert_eq!(stopped["standings"][0]["left_out"], 5);
+    assert_eq!(http.delete(&url).bearer_auth(DEV_KEY).send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(http.get(&url).bearer_auth(DEV_KEY).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let runs = get_json(&http, format!("{base}/v1/runs")).await;
+    assert!(runs.as_array().unwrap().iter().all(|r| r["forked_from"].is_null()), "a removed batch's replays are archived");
 }

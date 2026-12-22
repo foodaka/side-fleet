@@ -13,6 +13,7 @@ public final class BenchmarksStore {
     }
     public private(set) var items: [BenchmarkDetail] = []
     public private(set) var selected: BenchmarkDetail?
+    public private(set) var batch: BenchmarkBatch?
     public private(set) var loading = false
     public private(set) var error: String?
     @ObservationIgnored private var requestSeq = 0
@@ -47,6 +48,41 @@ public final class BenchmarksStore {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    /// The list with each batch as one item.
+    public var list: [BenchmarkListItem] { BenchmarkListItem.group(items) }
+
+    public func loadBatch(id: String) async {
+        loading = true
+        defer { loading = false }
+        do {
+            batch = try await api.benchmarkBatch(id: id)
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    public func replayable(repo: String) async throws -> [ReplayableTask] {
+        try await api.replayableTasks(repo: repo)
+    }
+
+    public func replayBatch(runIDs: [String], targets: [ReplayTarget]) async throws -> BenchmarkBatch {
+        let created = try await api.createBatch(runIDs: runIDs, targets: targets)
+        batch = created
+        items.insert(contentsOf: created.benchmarks, at: 0)
+        return created
+    }
+
+    public func stopBatch(id: String) async throws {
+        batch = try await api.stopBatch(id: id)
+    }
+
+    public func deleteBatch(id: String) async throws {
+        try await api.deleteBatch(id: id)
+        items.removeAll { $0.batchId == id }
+        if batch?.id == id { batch = nil }
     }
 
     public func create(

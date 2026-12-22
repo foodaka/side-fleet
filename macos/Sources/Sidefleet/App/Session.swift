@@ -10,6 +10,7 @@ enum Route: Hashable {
     case usage
     case benchmarks
     case benchmark(String)
+    case benchmarkBatch(String)
     case machines
     case pullRequests
     case rooms

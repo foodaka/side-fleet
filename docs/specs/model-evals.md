@@ -25,7 +25,11 @@ cross-model review with structured verdicts (`ship`, `fix`, `start_over`) and re
 2. On the **Benchmarks** page (and a benchmark's detail view), I see the original run and every
    candidate side by side: review verdict, checks passed, estimated USD cost, tokens, duration,
    diff stats, and a link to each thread's diff.
-3. I can export redacted runs, human corrections, diffs, and review verdicts as JSONL
+3. From **Benchmarks > Replay last 10**, I pick a repo, up to 10 of my past tasks in it and 1 to 3
+   models. Each task is replayed from where it started, and the batch page says how many of them each
+   model would have shipped compared with the originals. **Use for new tasks** makes a model my
+   default.
+4. I can export redacted runs, human corrections, diffs, and review verdicts as JSONL
    (`trajectories` or `preferences` pairs) for external eval harnesses or fine-tuning pipelines.
 
 ## Data model
@@ -35,6 +39,9 @@ Migration `0050_benchmarks.sql`:
 - `benchmarks`: `id`, `org_id`, `source_run_id`, `repo`, `task`, `title`, `reviewer` (JSONB, same
   shape as `runs.review`), `created_by`, `created_at`.
 - `benchmark_runs`: `(benchmark_id, run_id)` primary key, `is_baseline` boolean, `position` int.
+
+Migration `0051_benchmark_batches.sql` adds `benchmarks.batch_id`. A batch is ordinary benchmarks
+that share it, with the same candidates in the same positions and one judge.
 
 Each candidate run is a standard root `runs` row with:
 
@@ -47,6 +54,32 @@ Each candidate run is a standard root `runs` row with:
 
 No worker changes are required.
 
+## Fair judging
+
+- One judge reviews every entry. Replaying a task also queues that judge's review of the original,
+  unless it already reviewed it. The original isn't reviewed when it is archived, busy or was
+  carried on with a follow-up message, or when the judge isn't available on its machine.
+- The judge isn't told who did the work. Its prompt and transcript say "a coding agent", it doesn't
+  see earlier reviews, and it always starts a new session, so it never picks up the author's.
+- It reads the diff between the entry's own `before` and `after` snapshots, not the branch, so a
+  merged or moved branch doesn't change what it sees.
+- Commit trailers or text the agent wrote into files can still give the author away.
+
+## Batches
+
+- **What can be replayed:** the caller's own finished tasks that were a single message, worked in
+  their own worktree, changed files, and have a `before` snapshot. Plan mode, archived, forked and
+  room tasks, tasks with attachments, and replays themselves don't count.
+- **How the answer is counted:** only tasks judged on both sides are compared (`paired`). A replay
+  that failed to finish counts as not shipped. Stopped, unjudged or unfair ones are left out and the
+  page says how many. The `outcome` is `running`, `too_few` (under 5 paired tasks), `holds_up` (shipped
+  at least as many as the originals and at least half) or `falls_short`.
+- **Staying out of the way:** queued batch work is claimed after everything else and doesn't count
+  against the plan's active-run limit. It stays out of the inbox (unless an approval is waiting), chat
+  updates and the task list (unless running, pinned or carried on).
+- **Side effects:** replays are told not to push, open pull requests or deploy. That is an
+  instruction to the agent, not something Sidefleet enforces.
+
 ## HTTP API
 
 All routes live under the developer router and respect org tenancy and API token scopes.
@@ -57,6 +90,11 @@ All routes live under the developer router and respect org tenancy and API token
 | `GET /v1/benchmarks` | `Read` | List benchmarks in the org (`?repo=&limit=`), newest first |
 | `GET /v1/benchmarks/{id}` | `Read` | Full benchmark detail with baseline + candidate scorecards |
 | `DELETE /v1/benchmarks/{id}` | `Tasks` | Delete a benchmark record (keeps underlying runs) |
+| `GET /v1/benchmarks/replayable` | `Read` | The caller's past tasks that can be replayed fairly (`?repo=&limit=`), newest first |
+| `POST /v1/benchmarks/batches` | `Tasks` | Replay 1–10 tasks on 1–3 targets: `{run_ids, targets, reviewer?}` (`reviewer` can't be `"off"`) |
+| `GET /v1/benchmarks/batches/{id}` | `Read` | The batch: `judge`, `active`, one `standings` row per model, and its `benchmarks` |
+| `POST /v1/benchmarks/batches/{id}/stop` | `Tasks` | Stop what is queued or running. Whoever started it, or an org owner |
+| `DELETE /v1/benchmarks/batches/{id}` | `Tasks` | Stop and remove it, and archive replays nobody carried on. Same people |
 | `GET /v1/export/trajectories` | `Read` | Stream redacted JSONL (`?repo=&benchmark_id=&run_id=&verdict=&format=trajectories\|preferences&limit=`) |
 
 ### `POST /v1/runs/{id}/replay`
@@ -115,6 +153,9 @@ Returns `application/x-ndjson` with `Content-Disposition: attachment`.
   Usage. Shows recent benchmarks with pass/cost summary, a live side-by-side scorecard table
   (status, verdict, checks, cost, duration, diff stats, open thread), and a **Download JSONL**
   export action (`Trajectories` / `Preferences`).
+- **Replay last 10 (`/benchmarks/batches/[id]`):** a tab in the New benchmark dialog starts one. Its
+  page leads with one answer per model, then cost and time against the originals, then a
+  task-by-task table. The Benchmarks list shows a batch as one card.
 - **Mac app:** Matching `BenchmarkModels`, `BenchmarksAPI`, `BenchmarksStore`, `BenchmarksScreen`
   (list + scorecard + compare sheet + JSONL export), demo data in `DemoBenchmarks.swift`, and
   updated `macos/SPEC.md`.

@@ -33,14 +33,13 @@
 	import { isSignedOut } from '#lib/sf/signin.svelte';
 	import StepStrip from '#lib/sf/ui/StepStrip.svelte';
 	import { control } from '#lib/sf/control.svelte';
+	import { effortKey, modelKey } from '#lib/sf/composerModel';
 	import { MODES } from '#lib/sf/control';
 	import { TextMorph } from 'torph/svelte';
 
 	let task = $state('');
 	const savedAgent: AgentId = AGENTS.some((a) => a.id === load('sidefleet_agent')) ? (load('sidefleet_agent') as AgentId) : 'claude';
 	let agent = $state<AgentId>(savedAgent);
-	// One remembered model per agent; the Claude one keeps its old key.
-	const modelKey = (a: AgentId) => (a === 'claude' ? 'sidefleet_model' : `sidefleet_model_${a}`);
 	const initialModel = (a: AgentId) => {
 		const m = load(modelKey(a));
 		// A remembered full id (`claude-opus-5-5`, from before the aliases) becomes its alias.
@@ -49,7 +48,6 @@
 	};
 	let model = $state(initialModel(savedAgent));
 	// And one remembered reasoning effort per agent ('' is its default).
-	const effortKey = (a: AgentId) => `sidefleet_effort_${a}`;
 	const initialEffort = (a: AgentId) => (effortValid(a, load(effortKey(a))) ? load(effortKey(a)) : '');
 	let effort = $state(initialEffort(savedAgent));
 	let machine = $state(load('sidefleet_machine'));

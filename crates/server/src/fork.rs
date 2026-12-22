@@ -16,6 +16,8 @@ pub fn budget(task: &str) -> usize {
     MAX_CONTEXT_BYTES.min(120_000usize.saturating_sub(task.len()))
 }
 
+const BLIND_NAME: &str = "a coding agent";
+
 fn agent_name(a: Agent) -> &'static str {
     match a {
         Agent::Claude => "Claude Code",
@@ -28,6 +30,17 @@ fn agent_name(a: Agent) -> &'static str {
 /// `runs` are the thread's runs up to and including the fork point, in order,
 /// each with its events. The newest messages are kept when it is too long.
 pub fn transcript(runs: &[(Run, Vec<RunEvent>)], budget: usize) -> String {
+    write_transcript(runs, budget, false)
+}
+
+/// The same for a benchmark's judge: agents aren't named, and earlier reviews are left
+/// out so their verdicts don't sway this one.
+pub fn blind_transcript(runs: &[(Run, Vec<RunEvent>)], budget: usize) -> String {
+    let work: Vec<_> = runs.iter().filter(|(r, _)| r.review_of.is_none()).cloned().collect();
+    write_transcript(&work, budget, true)
+}
+
+fn write_transcript(runs: &[(Run, Vec<RunEvent>)], budget: usize, blind: bool) -> String {
     let Some((root, _)) = runs.first() else { return String::new() };
     // Every agent that took part, in order of first reply (a thread can switch agents).
     let mut agents = vec![root.agent];
@@ -36,7 +49,7 @@ pub fn transcript(runs: &[(Run, Vec<RunEvent>)], budget: usize) -> String {
             agents.push(r.agent);
         }
     }
-    let with: Vec<&str> = agents.iter().map(|a| agent_name(*a)).collect();
+    let with: Vec<&str> = if blind { vec![BLIND_NAME] } else { agents.iter().map(|a| agent_name(*a)).collect() };
     // The machine that runs it swaps the files sentence when the files did not come along.
     let header = format!(
         "This task continues a conversation that started in another session (with {}). \
@@ -45,7 +58,7 @@ pub fn transcript(runs: &[(Run, Vec<RunEvent>)], budget: usize) -> String {
         sidefleet_core::FORK_FILES_HERE,
     );
     let footer = "</transcript>\n\nNew message:";
-    let blocks: Vec<String> = runs.iter().map(|(run, events)| block(run, events)).filter(|b| !b.is_empty()).collect();
+    let blocks: Vec<String> = runs.iter().map(|(run, events)| block(run, events, blind)).filter(|b| !b.is_empty()).collect();
 
     let room = budget.saturating_sub(header.len() + footer.len() + 64);
     let mut kept: Vec<&str> = Vec::new();
@@ -80,7 +93,8 @@ pub fn transcript(runs: &[(Run, Vec<RunEvent>)], budget: usize) -> String {
     out
 }
 
-fn block(run: &Run, events: &[RunEvent]) -> String {
+fn block(run: &Run, events: &[RunEvent], blind: bool) -> String {
+    let name = if blind { BLIND_NAME } else { agent_name(run.agent) };
     if run.kind == "handoff" {
         // Machinery, not conversation: the files went to another fork.
         return String::new();
@@ -89,9 +103,9 @@ fn block(run: &Run, events: &[RunEvent]) -> String {
         return "[The files were restored to how they were before an earlier message.]\n\n".into();
     }
     let mut out = if run.review_of.is_some() {
-        format!("## Review by {}\n", agent_name(run.agent))
+        format!("## Review by {name}\n")
     } else {
-        format!("## User\n{}\n\n## {}\n", run.task.trim(), agent_name(run.agent))
+        format!("## User\n{}\n\n## {name}\n", run.task.trim())
     };
     let mut last_text = String::new();
     let mut said_anything = false;
@@ -204,6 +218,17 @@ mod tests {
         let t = transcript(&[(work, vec![]), (rev, e_rev)], MAX_CONTEXT_BYTES);
         assert!(t.contains("## Review by Codex\nMissing null check in auth.rs."), "{t}");
         assert!(!t.contains("Do not edit or change any files"), "review prompt must not appear as a user message: {t}");
+    }
+
+    #[test]
+    fn a_blind_transcript_names_no_agent_and_leaves_reviews_out() {
+        let work = run("fix the login bug", Agent::Claude, "agent");
+        let mut rev = run("You are reviewing work", Agent::Codex, "agent");
+        rev.review_of = Some(work.id);
+        let e_rev = vec![ev("assistant_text", json!({"text": "Missing null check in auth.rs."}))];
+        let t = blind_transcript(&[(work, vec![ev("assistant_text", json!({"text": "Done."}))]), (rev, e_rev)], MAX_CONTEXT_BYTES);
+        assert!(t.contains("## User\nfix the login bug\n\n## a coding agent\nDone."), "{t}");
+        assert!(!t.contains("Claude") && !t.contains("Codex") && !t.contains("null check"), "{t}");
     }
 
     #[test]

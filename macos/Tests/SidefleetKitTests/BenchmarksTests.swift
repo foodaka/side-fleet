@@ -12,7 +12,9 @@ struct BenchmarksTests {
         let store = BenchmarksStore(api: api)
 
         await store.loadList()
-        #expect(store.items.count == 2)
+        // Two on their own, and a batch of six shown as one.
+        #expect(store.items.count == 8)
+        #expect(store.list.count == 3)
         let first = try #require(store.items.first)
         #expect(first.entries.count == 2)
         #expect(first.baseline?.agent == .claude)
@@ -37,7 +39,7 @@ struct BenchmarksTests {
         #expect(fresh.entries.count == 2)
         #expect(fresh.entries[0].isBaseline == true)
         #expect(fresh.judge?.agent == .codex)
-        #expect(store.items.count == 3)
+        #expect(store.items.count == 9)
 
         let created = try await store.replay(
             runID: "demo-bench-base",
@@ -45,14 +47,42 @@ struct BenchmarksTests {
         )
         #expect(created.entries.count == 2)
         #expect(created.entries[1].agent == .opencode)
-        #expect(store.items.count == 4)
+        #expect(store.items.count == 10)
 
         let jsonl = try await store.exportJSONL(format: "trajectories", benchmarkID: created.id)
         #expect(jsonl.contains("sidefleet.trajectory.v1"))
 
         try await store.delete(id: created.id)
         try await store.delete(id: fresh.id)
-        #expect(store.items.count == 2)
+        #expect(store.items.count == 8)
+    }
+
+    @Test("A batch adds up per model, and can be started, stopped and removed")
+    @MainActor
+    func batchFlow() async throws {
+        let store = BenchmarksStore(api: API(backend: DemoBackend(speed: 100)))
+        await store.loadList()
+        await store.loadBatch(id: "demo-batch-1")
+        let ranked = BatchStanding.ranked(try #require(store.batch).standings)
+        #expect(ranked.map(\.outcome) == [.holdsUp, .fallsShort])
+        #expect(ranked[0].answer == "Would have shipped 5 of 6 tasks. Your originals shipped 5.")
+        #expect(ranked[0].costChange == "91% cheaper")
+        #expect(ranked[0].timeChange == "1.8x faster")
+        #expect(ranked[0].footnote == nil)
+
+        let tasks = try await store.replayable(repo: "github.com/acme/payments")
+        #expect(tasks.count == 6)
+        #expect(try await store.replayable(repo: "github.com/acme/docs").isEmpty)
+        let started = try await store.replayBatch(runIDs: tasks.prefix(2).map(\.id), targets: [ReplayTarget(agent: .codex)])
+        #expect(started.active)
+        #expect(started.standings[0].answer == "0 tasks judged so far, 2 still going.")
+        #expect(store.list.count == 4)
+        try await store.stopBatch(id: started.id)
+        #expect(store.batch?.active == false)
+        #expect(store.batch?.standings[0].outcome == .tooFew)
+        try await store.deleteBatch(id: started.id)
+        #expect(store.batch == nil)
+        #expect(store.list.count == 3)
     }
 
     @Test("An entry's caveat says why its verdict doesn't compare")

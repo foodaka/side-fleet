@@ -15,6 +15,8 @@
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import { Button } from '#lib/components/ui/button';
 	import AgentIcon from '#lib/sf/ui/AgentIcon.svelte';
+	import History from '@lucide/svelte/icons/history';
+	import { groupBatches } from '#lib/sf/benchmarkBatch';
 	import NewBenchmarkDialog from '#lib/sf/thread/NewBenchmarkDialog.svelte';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { agentName, ago, repoLabel } from '#lib/sf/format';
@@ -204,7 +206,7 @@
 			<Scale class="size-8 text-muted-foreground/50" />
 			<p class="text-sm font-medium">No benchmarks yet</p>
 			<p class="max-w-md text-xs text-muted-foreground">
-				Start a new task across multiple models or replay a finished one from its starting commit to compare review verdicts, repo checks, and cost.
+				Replay your last 10 tasks on another model to see how many it would have shipped, or race several models on one task.
 			</p>
 			<Button size="sm" class="mt-1 gap-1.5" onclick={() => (newOpen = true)}>
 				<Plus class="size-3.5" />New benchmark
@@ -212,7 +214,31 @@
 		</div>
 	{:else}
 		<div class="flex flex-col gap-3">
-			{#each benchmarks as b (b.id)}
+			{#each groupBatches(benchmarks) as item (item.key)}
+				{#if item.batch}
+					{@const first = item.batch[0]}
+					{@const size = first.batch_size ?? item.batch.length}
+					{@const running = item.batch.filter(benchmarkIsActive).length}
+					<a href="#/benchmarks/batches/{first.batch_id}" class="group flex flex-col gap-3 rounded-xl border bg-card p-4 transition-colors hover:border-foreground/30">
+						<div class="min-w-0">
+							<div class="flex items-center gap-2 text-sm font-medium group-hover:underline">
+								<History class="size-4 shrink-0 text-muted-foreground" />Replayed {size} past task{size === 1 ? '' : 's'}
+							</div>
+							<div class="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+								<span>{repoLabel(first.repo)}</span><span>·</span><span>{ago(first.created_at)}</span>
+								<span>·</span><span>{running ? `${running} still running` : 'Finished'}</span>
+							</div>
+						</div>
+						<div class="flex flex-wrap gap-2">
+							{#each first.entries.filter((e) => !e.is_baseline) as e (e.run_id)}
+								<div class="inline-flex items-center gap-1.5 rounded-md border bg-muted/60 px-2 py-1 text-xs">
+									<AgentIcon agent={e.agent} class="size-3.5" /><span class="font-medium">{e.model || agentName(e.agent)}</span>
+								</div>
+							{/each}
+						</div>
+					</a>
+				{:else}
+				{@const b = item.benchmark}
 				{@const saved = bestSavings(b)}
 				<a
 					href="#/benchmarks/{b.id}"
@@ -267,6 +293,7 @@
 						{/each}
 					</div>
 				</a>
+				{/if}
 			{/each}
 		</div>
 	{/if}

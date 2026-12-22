@@ -30,10 +30,11 @@
 	import AgentModelPicker from '../ui/AgentModelPicker.svelte';
 	import RepoMenu from '../ui/RepoMenu.svelte';
 	import { recentRepos } from '../repoMenu';
+	import BatchReplayForm from './BatchReplayForm.svelte';
 
 	let { open = $bindable(false) }: { open: boolean } = $props();
 
-	type Tab = 'new' | 'replay';
+	type Tab = 'new' | 'replay' | 'batch';
 	interface DraftTarget {
 		key: number;
 		agent: AgentId;
@@ -309,8 +310,8 @@
 			</Dialog.Description>
 		</Dialog.Header>
 
-		<!-- 2-tab segmented switcher -->
-		<div class="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1 text-xs font-medium">
+		<!-- Segmented switcher -->
+		<div class="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1 text-xs font-medium">
 			<button
 				type="button"
 				class="rounded-md py-1.5 transition-colors {tab === 'new'
@@ -329,9 +330,21 @@
 			>
 				Replay past task
 			</button>
+			<button
+				type="button"
+				class="rounded-md py-1.5 transition-colors {tab === 'batch'
+					? 'bg-background text-foreground shadow-xs'
+					: 'text-muted-foreground hover:text-foreground'}"
+				onclick={() => (tab = 'batch')}
+			>
+				Replay last 10
+			</button>
 		</div>
 
-		<form class="flex flex-col gap-4" onsubmit={submit}>
+		{#if tab === 'batch'}
+			<BatchReplayForm startRepo={repo} pick={pickNext} onclose={() => (open = false)} />
+		{:else}
+		<form class="flex min-w-0 flex-col gap-4" onsubmit={submit}>
 			{#if tab === 'new'}
 				<div class="flex flex-col gap-2.5">
 					<div class="flex flex-wrap items-center gap-2">
@@ -432,11 +445,11 @@
 										<div class="truncate text-sm font-medium">{r.title || r.task}</div>
 										<div class="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
 											<AgentIcon agent={r.agent} class="size-3" />
-											<span>{r.model || agentName(r.agent)}</span>
+											<span class="min-w-0 truncate">{r.model || agentName(r.agent)}</span>
 											<span>·</span>
-											<span>{repoLabel(r.repo)}</span>
+											<span class="shrink-0">{repoLabel(r.repo)}</span>
 											<span>·</span>
-											<span>{ago(r.created_at)}</span>
+											<span class="shrink-0">{ago(r.created_at)}</span>
 										</div>
 									</div>
 									<span class="shrink-0 text-xs font-medium text-muted-foreground">Select →</span>
@@ -559,5 +572,6 @@
 				</div>
 			{/if}
 		</form>
+		{/if}
 	</Dialog.Content>
 </Dialog.Root>

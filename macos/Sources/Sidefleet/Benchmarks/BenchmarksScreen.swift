@@ -8,8 +8,11 @@ struct BenchmarksScreen: View {
 
     @State private var exporting = false
     @State private var newBenchmarkOpen = false
+    @State private var replayOpen = false
 
     private var store: BenchmarksStore { stores.benchmarks }
+    /// The batch the open benchmark belongs to.
+    private var batchID: String? { store.selected.flatMap { $0.id == benchmarkID ? $0.batchId : nil } }
 
     var body: some View {
         ScrollView {
@@ -26,6 +29,9 @@ struct BenchmarksScreen: View {
         }
         .sheet(isPresented: $newBenchmarkOpen) {
             NewBenchmarkSheet()
+        }
+        .sheet(isPresented: $replayOpen) {
+            BatchReplaySheet()
         }
         .task(id: benchmarkID) {
             if let benchmarkID {
@@ -48,6 +54,9 @@ struct BenchmarksScreen: View {
                 }
                 Spacer()
                 HStack(spacing: 8) {
+                    Button("Replay last 10", systemImage: "clock.arrow.circlepath") { replayOpen = true }
+                        .fixedSize()
+                        .help("Run your last 10 tasks in a repo on another model")
                     Button("New benchmark", systemImage: "plus") { newBenchmarkOpen = true }
                         .buttonStyle(PrimaryButtonStyle())
                         .fixedSize()
@@ -94,7 +103,7 @@ struct BenchmarksScreen: View {
                         .foregroundStyle(.secondary)
                     Text("No benchmarks yet")
                         .font(.headline)
-                    Text("Start a new task across multiple models or replay a finished one to compare verdicts, checks, and cost.")
+                    Text("Replay your last 10 tasks on another model to see how many it would have shipped, or race several models on one task.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -102,41 +111,81 @@ struct BenchmarksScreen: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 48)
             } else {
-                ForEach(store.items) { bench in
-                    Button {
-                        stores.route = .benchmark(bench.id)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(bench.title ?? bench.task)
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Text("\(Format.repoLabel(bench.repo)) · \(bench.entries.count) models")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            HStack(spacing: 8) {
-                                ForEach(bench.entries) { entry in
-                                    entryPill(entry)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+                ForEach(store.list) { item in
+                    switch item {
+                    case .single(let bench): card(bench)
+                    case .batch(let id, let members): batchCard(id: id, members)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
+    }
+
+    private func card(_ bench: BenchmarkDetail) -> some View {
+        Button {
+            stores.route = .benchmark(bench.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(bench.title ?? bench.task)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text("\(Format.repoLabel(bench.repo)) · \(bench.entries.count) models")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    ForEach(bench.entries) { entry in
+                        entryPill(entry)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Several past tasks replayed at once, as one card.
+    private func batchCard(id: String, _ members: [BenchmarkDetail]) -> some View {
+        let first = members.first
+        let size = first?.batchSize ?? members.count
+        let running = members.filter(\.isActive).count
+        let models = (first?.entries ?? []).filter { !$0.isBaseline }.map { $0.model.isEmpty ? Format.agentName($0.agent) : $0.model }
+        return Button {
+            stores.route = .benchmarkBatch(id)
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Replayed \(size) past task\(size == 1 ? "" : "s")", systemImage: "clock.arrow.circlepath")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Text("\(Format.repoLabel(first?.repo)) · \(running > 0 ? "\(running) still running" : "Finished")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    ForEach(models, id: \.self) { model in
+                        Text(model)
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
     private func detailView(id: String) -> some View {
         HStack {
             Button {
-                stores.route = .benchmarks
+                stores.route = batchID.map(Route.benchmarkBatch) ?? .benchmarks
             } label: {
-                Label("All benchmarks", systemImage: "chevron.left")
+                Label(batchID == nil ? "All benchmarks" : "All replayed tasks", systemImage: "chevron.left")
             }
             .buttonStyle(.borderless)
             Spacer()
@@ -169,6 +218,7 @@ struct BenchmarksScreen: View {
                 if let judge = bench.judge {
                     Label {
                         Text("Every entry is reviewed by ") + Text(Format.agentModel(judge.agent, judge.model)).foregroundStyle(.primary)
+                            + Text(", which isn't told who did the work")
                     } icon: {
                         Image(systemName: "checkmark.seal")
                     }

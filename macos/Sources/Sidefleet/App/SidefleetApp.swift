@@ -154,6 +154,8 @@ private struct MainView: View {
                     BenchmarksScreen(benchmarkID: nil)
                 case .benchmark(let id):
                     BenchmarksScreen(benchmarkID: id).id(id)
+                case .benchmarkBatch(let id):
+                    BenchmarkBatchScreen(batchID: id).id(id)
                 case .machines:
                     MachinesScreen()
                 case .pullRequests:
@@ -199,7 +201,7 @@ private struct MainView: View {
         case .newTask: "New task"
         case .overview: "Overview"
         case .usage: "Usage"
-        case .benchmarks, .benchmark: "Benchmarks"
+        case .benchmarks, .benchmark, .benchmarkBatch: "Benchmarks"
         case .machines: "Machines"
         case .pullRequests: "Pull requests"
         case .rooms, .room: "Rooms"

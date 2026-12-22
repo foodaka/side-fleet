@@ -77,8 +77,7 @@ extension API {
 
     /// Past tasks in `repo` that can be compared fairly, newest first.
     public func replayableTasks(repo: String, limit: Int = 10) async throws -> [ReplayableTask] {
-        let r = repo.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? repo
-        return try await get("/v1/benchmarks/replayable?repo=\(r)&limit=\(limit)")
+        try await get("/v1/benchmarks/replayable?\(ControlLabels.queryString([("repo", repo), ("limit", String(limit))]))")
     }
 
     public func createBatch(runIDs: [String], targets: [ReplayTarget], reviewer: JSONValue = .string("auto")) async throws -> BenchmarkBatch {

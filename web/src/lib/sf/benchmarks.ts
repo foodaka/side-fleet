@@ -33,6 +33,8 @@ export interface BenchmarkEntry {
 	review_status?: RunStatus;
 	review_agent?: AgentId;
 	review_model?: string;
+	/** The reviewer wasn't told who did the work. Only these verdicts count in a batch. */
+	review_blind?: boolean;
 	verdict?: ReviewVerdict;
 	input_tokens: number;
 	output_tokens: number;

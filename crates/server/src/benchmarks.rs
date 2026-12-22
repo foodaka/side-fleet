@@ -109,6 +109,9 @@ pub struct BenchmarkEntry {
     pub review_agent: Option<Agent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_model: Option<String>,
+    /// The reviewer wasn't told who did the work.
+    #[serde(default)]
+    pub review_blind: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Value>,
     pub input_tokens: i64,
@@ -325,7 +328,7 @@ async fn replay_run(
     for ev in queued_events {
         state.events.publish(ev);
     }
-    judge_original(&state, &caller, &source, &judge).await;
+    judge_original(&state, &caller, &source, &judge, None).await;
 
     let detail = load_benchmark(&state, org, benchmark_id)
         .await?
@@ -421,16 +424,18 @@ pub(crate) async fn insert_replay(
     let mut events = Vec::with_capacity(plan.len());
     for (idx, p) in plan.iter().enumerate() {
         let run_id = Uuid::new_v4();
+        // "Ask me" only works with Claude Code, and nobody watches a batch to answer it. It accepts
+        // edits without asking, so that is what the others get; plan mode couldn't change a file.
         let mode = source.permission_mode.as_deref().map(|m| {
-            if m == sidefleet_core::ASK_MODE && p.target.agent != Agent::Claude {
-                "plan"
+            if m == sidefleet_core::ASK_MODE && (batch_id.is_some() || p.target.agent != Agent::Claude) {
+                "acceptEdits"
             } else {
                 m
             }
         });
         sqlx::query(
-            "INSERT INTO runs (id, task, title, model, repo, status, permission_mode, isolation, pinned_worker_id, agent, forked_from, fork_commit, org_id, effort, created_by, review, context)
-             VALUES ($1, $2, $3, $4, $5, 'queued', $6, 'worktree', $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+            "INSERT INTO runs (id, task, title, model, repo, status, permission_mode, isolation, pinned_worker_id, agent, forked_from, fork_commit, org_id, effort, created_by, review, context, batch_id)
+             VALUES ($1, $2, $3, $4, $5, 'queued', $6, 'worktree', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
         )
         .bind(run_id)
         .bind(&source.task)
@@ -447,6 +452,7 @@ pub(crate) async fn insert_replay(
         .bind(caller.user_id())
         .bind(&stored_reviewer)
         .bind(REPLAY_NOTE)
+        .bind(batch_id)
         .execute(&mut **tx)
         .await?;
         sqlx::query("INSERT INTO benchmark_runs (benchmark_id, run_id, is_baseline, position) VALUES ($1, $2, false, $3)")
@@ -469,8 +475,8 @@ pub(crate) async fn insert_replay(
 /// Have the judge review the original too, so "as good as the original" compares two
 /// verdicts instead of one verdict and a guess. The benchmark stands without it, so
 /// anything in the way is logged and the page offers "Review baseline" instead.
-pub(crate) async fn judge_original(state: &AppState, caller: &Caller, source: &Run, judge: &ReviewSetting) {
-    match judge_original_inner(state, caller, source, judge).await {
+pub(crate) async fn judge_original(state: &AppState, caller: &Caller, source: &Run, judge: &ReviewSetting, batch_id: Option<Uuid>) {
+    match judge_original_inner(state, caller, source, judge, batch_id).await {
         Ok(None) => tracing::info!(run_id = %source.id, "the benchmark's original was reviewed or queued for review"),
         Ok(Some(why)) => tracing::info!(run_id = %source.id, why, "the benchmark's original was not reviewed"),
         Err(e) => tracing::warn!(run_id = %source.id, error = %e, "queueing the original's review failed"),
@@ -478,7 +484,13 @@ pub(crate) async fn judge_original(state: &AppState, caller: &Caller, source: &R
 }
 
 /// Queues the review. Returns why not when it can't be done fairly.
-async fn judge_original_inner(state: &AppState, caller: &Caller, source: &Run, judge: &ReviewSetting) -> sqlx::Result<Option<&'static str>> {
+async fn judge_original_inner(
+    state: &AppState,
+    caller: &Caller,
+    source: &Run,
+    judge: &ReviewSetting,
+    batch_id: Option<Uuid>,
+) -> sqlx::Result<Option<&'static str>> {
     let ReviewSetting::Agent { agent, model, effort } = judge else { return Ok(Some("no fixed judge")) };
     let want = Judge { agent: *agent, model: model.clone(), effort: effort.clone() };
     let org = caller.org_id();
@@ -503,7 +515,8 @@ async fn judge_original_inner(state: &AppState, caller: &Caller, source: &Run, j
         return Ok(Some("it is archived"));
     }
     let thread = db::thread_runs_tx(&mut tx, org, root.id).await?;
-    if thread.iter().any(|r| !r.status.is_terminal()) {
+    // Another review is fine: this one waits behind it.
+    if thread.iter().any(|r| !r.status.is_terminal() && r.review_of.is_none()) {
         return Ok(Some("its thread is busy"));
     }
     // A later message changed the files the review would run its checks on.
@@ -511,7 +524,15 @@ async fn judge_original_inner(state: &AppState, caller: &Caller, source: &Run, j
         return Ok(Some("the task had more messages"));
     }
     let reviews: Vec<&Run> = thread.iter().filter(|r| r.review_of.is_some()).collect();
-    if reviews.iter().any(|r| r.status == RunStatus::Succeeded && judge_is(&want, r.agent, &r.model)) {
+    // This judge's verdict stands if it was a blind one. An ordinary review knew who did the work.
+    let blind: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM runs WHERE review_of = $1 AND org_id = $2 AND blind")
+        .bind(root.id)
+        .bind(org)
+        .fetch_all(&mut *tx)
+        .await?;
+    if reviews.iter().any(|r| {
+        (r.status == RunStatus::Succeeded || !r.status.is_terminal()) && blind.contains(&r.id) && judge_is(&want, r.agent, &r.model) && r.effort == want.effort
+    }) {
         return Ok(None);
     }
     if reviews.len() >= review::MAX_REVIEWS {
@@ -529,6 +550,8 @@ async fn judge_original_inner(state: &AppState, caller: &Caller, source: &Run, j
             machine_name,
             base_ref: None,
             focus: None,
+            blind: true,
+            batch_id,
         },
     )
     .await?;
@@ -622,7 +645,7 @@ async fn create_benchmark(
     for (idx, (t, run_id)) in targets.iter().zip(run_ids.iter().copied()).enumerate() {
         let mode = permission_mode.map(|m| {
             if m == sidefleet_core::ASK_MODE && t.agent != Agent::Claude {
-                "plan"
+                "acceptEdits"
             } else {
                 m
             }
@@ -707,27 +730,20 @@ async fn list_benchmarks(
     let limit = q.limit.unwrap_or(DEFAULT_BENCHMARKS_LIMIT).clamp(1, MAX_BENCHMARKS_LIMIT);
     let repo = q.repo.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
-    let ids: Vec<Uuid> = match repo {
-        Some(r) => {
-            sqlx::query_scalar(
-                "SELECT id FROM benchmarks WHERE org_id = $1 AND repo = $2 ORDER BY created_at DESC LIMIT $3",
-            )
-            .bind(org)
-            .bind(r)
-            .bind(limit)
-            .fetch_all(&state.pool)
-            .await?
-        }
-        None => {
-            sqlx::query_scalar(
-                "SELECT id FROM benchmarks WHERE org_id = $1 ORDER BY created_at DESC LIMIT $2",
-            )
-            .bind(org)
-            .bind(limit)
-            .fetch_all(&state.pool)
-            .await?
-        }
-    };
+    // A batch the limit cuts through comes whole, or its card would miss tasks that still run.
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "WITH latest AS (SELECT id, batch_id FROM benchmarks
+                          WHERE org_id = $1 AND ($2::text IS NULL OR repo = $2) ORDER BY created_at DESC, id LIMIT $3)
+         SELECT id FROM benchmarks
+          WHERE org_id = $1 AND ($2::text IS NULL OR repo = $2)
+            AND (id IN (SELECT id FROM latest) OR batch_id IN (SELECT batch_id FROM latest WHERE batch_id IS NOT NULL))
+          ORDER BY created_at DESC, id",
+    )
+    .bind(org)
+    .bind(repo)
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await?;
 
     let overrides = load_price_overrides(&state.pool, org).await?;
     let mut out = Vec::with_capacity(ids.len());
@@ -755,6 +771,14 @@ async fn delete_benchmark(
     Extension(caller): Extension<Caller>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
+    let batch: Option<Option<Uuid>> = sqlx::query_scalar("SELECT batch_id FROM benchmarks WHERE id = $1 AND org_id = $2")
+        .bind(id)
+        .bind(caller.org_id())
+        .fetch_optional(&state.pool)
+        .await?;
+    if batch.flatten().is_some() {
+        return Err(ApiError(StatusCode::CONFLICT, "this task is part of a batch replay; remove the whole batch instead".into()));
+    }
     let res = sqlx::query("DELETE FROM benchmarks WHERE id = $1 AND org_id = $2")
         .bind(id)
         .bind(caller.org_id())
@@ -807,7 +831,8 @@ pub(crate) async fn load_benchmark_with_overrides(
 ) -> sqlx::Result<Option<BenchmarkDetail>> {
     let Some(b) = sqlx::query(
         "SELECT id, source_run_id, repo, task, title, reviewer, created_at, batch_id,
-                (SELECT count(*) FROM benchmarks o WHERE o.batch_id = b.batch_id) AS batch_size
+                CASE WHEN b.batch_id IS NOT NULL
+                     THEN (SELECT count(*) FROM benchmarks o WHERE o.batch_id = b.batch_id AND o.org_id = b.org_id) END AS batch_size
          FROM benchmarks b WHERE id = $1 AND org_id = $2",
     )
     .bind(id)
@@ -862,20 +887,23 @@ pub(crate) async fn load_benchmark_with_overrides(
             _ => None,
         };
 
-        // The judge's latest review of this work run, else anyone's.
+        // The judge's latest review of this work run, a blind one first, else anyone's.
         let review_row = sqlx::query(
-            "SELECT id, status, agent, model, verdict
+            "SELECT id, status, agent, model, verdict, blind
              FROM runs
              WHERE org_id = $1 AND review_of = $2
-             ORDER BY COALESCE(agent = $3 AND model = $4, false) DESC, created_at DESC LIMIT 1",
+             ORDER BY COALESCE(blind AND agent = $3 AND model = $4 AND effort IS NOT DISTINCT FROM $5, false) DESC,
+                      COALESCE(agent = $3 AND model = $4, false) DESC, created_at DESC LIMIT 1",
         )
         .bind(org)
         .bind(run_id)
         .bind(judge_agent)
         .bind(judge_model)
+        .bind(judge.as_ref().and_then(|j| j.effort.as_deref()))
         .fetch_optional(&state.pool)
         .await?;
 
+        let review_blind = review_row.as_ref().is_some_and(|rv| rv.get("blind"));
         let (review_run_id, review_status, review_agent, review_model, verdict) = match review_row {
             Some(rv) => {
                 let rv_status: String = rv.get("status");
@@ -912,6 +940,7 @@ pub(crate) async fn load_benchmark_with_overrides(
             review_status,
             review_agent,
             review_model,
+            review_blind,
             verdict,
             input_tokens,
             output_tokens,
@@ -934,7 +963,8 @@ pub(crate) async fn load_benchmark_with_overrides(
     for (e, (tree, is_replay, forked)) in entries.iter_mut().zip(starts) {
         e.same_start = same_start(e.is_baseline, base_tree.as_deref(), tree.as_deref(), is_replay, forked);
         if let (Some(ra), Some(rm)) = (e.review_agent, e.review_model.as_deref()) {
-            e.self_judged = ra == e.agent && rm == e.model;
+            let own = if e.model.is_empty() { db::default_model(e.agent) } else { e.model.as_str() };
+            e.self_judged = ra == e.agent && rm == own;
             e.judge_matches = judge.as_ref().map(|j| judge_is(j, ra, rm));
         }
     }
@@ -957,7 +987,7 @@ pub(crate) async fn load_benchmark_with_overrides(
         judge,
         judges_differ,
         batch_id: b.get("batch_id"),
-        batch_size: b.get::<Option<Uuid>, _>("batch_id").map(|_| b.get("batch_size")),
+        batch_size: b.get("batch_size"),
         created_at: b.get("created_at"),
         entries,
     }))

@@ -163,7 +163,7 @@ struct BenchmarksScreen: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
-                    ForEach(models, id: \.self) { model in
+                    ForEach(Array(models.enumerated()), id: \.offset) { _, model in
                         Text(model)
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 8)
@@ -198,13 +198,16 @@ struct BenchmarksScreen: View {
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
-            Button(role: .destructive) {
-                Task {
-                    try? await store.delete(id: id)
-                    stores.route = .benchmarks
+            // A replayed batch is removed as a whole, from its own page.
+            if batchID == nil {
+                Button(role: .destructive) {
+                    Task {
+                        try? await store.delete(id: id)
+                        stores.route = .benchmarks
+                    }
+                } label: {
+                    Image(systemName: "trash")
                 }
-            } label: {
-                Image(systemName: "trash")
             }
         }
 

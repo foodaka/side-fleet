@@ -107,7 +107,7 @@
 			// Use the benchmark's judge, so the baseline's verdict compares with the others.
 			const judge = benchmark?.judge;
 			const body =
-				judge && judge.agent !== baseline.agent ? { agent: judge.agent, model: judge.model || undefined, effort: judge.effort } : {};
+				judge && judge.agent !== baseline.agent ? { agent: judge.agent, model: judge.model || undefined, effort: judge.effort, blind: true } : { blind: true };
 			await api(`/v1/runs/${baseline.run_id}/review`, { method: 'POST', body: JSON.stringify(body) });
 			toast.success('Review started on baseline');
 			await load();
@@ -195,9 +195,12 @@
 			<Button variant="ghost" size="icon" class="size-8" aria-label="Refresh" onclick={() => void load()}>
 				<RefreshCw class="size-4 {loading ? 'animate-spin' : ''}" />
 			</Button>
-			<Button variant="ghost" size="icon" class="size-8 text-muted-foreground hover:text-destructive" aria-label="Delete benchmark" disabled={deleting} onclick={remove}>
-				<Trash2 class="size-4" />
-			</Button>
+			<!-- A replayed batch is removed as a whole, from its own page. -->
+			{#if !benchmark?.batch_id}
+				<Button variant="ghost" size="icon" class="size-8 text-muted-foreground hover:text-destructive" aria-label="Delete benchmark" disabled={deleting} onclick={remove}>
+					<Trash2 class="size-4" />
+				</Button>
+			{/if}
 		</div>
 	</div>
 

@@ -41,7 +41,9 @@ Migration `0050_benchmarks.sql`:
 - `benchmark_runs`: `(benchmark_id, run_id)` primary key, `is_baseline` boolean, `position` int.
 
 Migration `0051_benchmark_batches.sql` adds `benchmarks.batch_id`. A batch is ordinary benchmarks
-that share it, with the same candidates in the same positions and one judge.
+that share it, with the same candidates in the same positions and one judge. The runs a batch queues
+(replays, their reviews, the reviews of the originals) carry the same `runs.batch_id`, and
+`runs.blind` marks reviews whose reviewer wasn't told who did the work.
 
 Each candidate run is a standard root `runs` row with:
 
@@ -57,21 +59,29 @@ No worker changes are required.
 ## Fair judging
 
 - One judge reviews every entry. Replaying a task also queues that judge's review of the original,
-  unless it already reviewed it. The original isn't reviewed when it is archived, busy or was
+  unless it already gave a blind verdict. An ordinary review isn't reused, because that reviewer knew
+  who did the work. The original isn't reviewed when it is archived, busy or was
   carried on with a follow-up message, or when the judge isn't available on its machine.
-- The judge isn't told who did the work. Its prompt and transcript say "a coding agent", it doesn't
-  see earlier reviews, and it always starts a new session, so it never picks up the author's.
+- The judge isn't told who did the work. It gets the task, the diff and the repo's checks. It doesn't
+  get the author's conversation or earlier reviews, and it always starts a new session.
 - It reads the diff between the entry's own `before` and `after` snapshots, not the branch, so a
   merged or moved branch doesn't change what it sees.
-- Commit trailers or text the agent wrote into files can still give the author away.
+- The judge works in the author's worktree. It is told to leave the git log alone, but commit trailers
+  or text the agent wrote into files can still give the author away.
+- A review someone starts from the task's own page is an ordinary one. **Review baseline** on the
+  benchmark page asks for a blind one (`blind: true` on `POST /v1/runs/{id}/review`).
 
 ## Batches
 
 - **What can be replayed:** the caller's own finished tasks that were a single message, worked in
   their own worktree, changed files, and have a `before` snapshot. Plan mode, archived, forked and
   room tasks, tasks with attachments, and replays themselves don't count.
-- **How the answer is counted:** only tasks judged on both sides are compared (`paired`). A replay
-  that failed to finish counts as not shipped. Stopped, unjudged or unfair ones are left out and the
+- **Before it starts:** every task's machine must have the models' agents and be able to run the judge,
+  or the request is refused. A task made in "Ask me" mode is replayed in `acceptEdits`, since nobody
+  is watching to answer.
+- **How the answer is counted:** only tasks with a blind verdict on both sides are compared
+  (`paired`). A replay that failed to finish counts as not shipped, and its cost and time are left
+  out. Stopped, unjudged or unfair ones are left out and the
   page says how many. The `outcome` is `running`, `too_few` (under 5 paired tasks), `holds_up` (shipped
   at least as many as the originals and at least half) or `falls_short`.
 - **Staying out of the way:** queued batch work is claimed after everything else and doesn't count
@@ -89,12 +99,12 @@ All routes live under the developer router and respect org tenancy and API token
 | `POST /v1/runs/{id}/replay` | `Tasks` | Create a benchmark from finished work run `{id}` and queue 1–6 candidate runs |
 | `GET /v1/benchmarks` | `Read` | List benchmarks in the org (`?repo=&limit=`), newest first |
 | `GET /v1/benchmarks/{id}` | `Read` | Full benchmark detail with baseline + candidate scorecards |
-| `DELETE /v1/benchmarks/{id}` | `Tasks` | Delete a benchmark record (keeps underlying runs) |
+| `DELETE /v1/benchmarks/{id}` | `Tasks` | Delete a benchmark record (keeps underlying runs). 409 for a task in a batch |
 | `GET /v1/benchmarks/replayable` | `Read` | The caller's past tasks that can be replayed fairly (`?repo=&limit=`), newest first |
 | `POST /v1/benchmarks/batches` | `Tasks` | Replay 1–10 tasks on 1–3 targets: `{run_ids, targets, reviewer?}` (`reviewer` can't be `"off"`) |
 | `GET /v1/benchmarks/batches/{id}` | `Read` | The batch: `judge`, `active`, one `standings` row per model, and its `benchmarks` |
 | `POST /v1/benchmarks/batches/{id}/stop` | `Tasks` | Stop what is queued or running. Whoever started it, or an org owner |
-| `DELETE /v1/benchmarks/batches/{id}` | `Tasks` | Stop and remove it, and archive replays nobody carried on. Same people |
+| `DELETE /v1/benchmarks/batches/{id}` | `Tasks` | Stop and remove it, and archive replays nobody pinned or carried on. Same people |
 | `GET /v1/export/trajectories` | `Read` | Stream redacted JSONL (`?repo=&benchmark_id=&run_id=&verdict=&format=trajectories\|preferences&limit=`) |
 
 ### `POST /v1/runs/{id}/replay`

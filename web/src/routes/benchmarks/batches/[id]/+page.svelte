@@ -14,7 +14,7 @@
 	import { fleet } from '#lib/sf/state.svelte';
 	import { agentName, ago, repoLabel } from '#lib/sf/format';
 	import { fmtUsd } from '#lib/sf/usageFormat';
-	import { OUTCOME_LABEL, answer, costChange, ranked, timeChange } from '#lib/sf/benchmarkBatch';
+	import { OUTCOME_LABEL, answer, costChange, footnote, leftOut, ranked, timeChange } from '#lib/sf/benchmarkBatch';
 	import { rememberForNewTasks } from '#lib/sf/composerModel';
 	import {
 		deleteBatch,
@@ -47,7 +47,13 @@
 	}
 	$effect(() => {
 		void fleet.orgId;
-		if (fleet.loaded && !fleet.needsSignIn && id) untrack(() => void load());
+		if (fleet.loaded && !fleet.needsSignIn && id)
+			untrack(() => {
+				// Another replay, or another organization: don't leave the last one on screen.
+				batch = null;
+				error = '';
+				void load();
+			});
 	});
 	$effect(() => {
 		if (!batch?.active) return;
@@ -67,10 +73,12 @@
 		falls_short: 'bg-amber-500/10 text-amber-700 dark:text-amber-400'
 	};
 
-	function verdict(e: BenchmarkEntry | undefined): { text: string; tone: string } {
+	function verdict(e: BenchmarkEntry | undefined): { text: string; tone: string; why?: string } {
 		const muted = 'text-muted-foreground';
 		if (!e) return { text: '—', tone: muted };
 		if (entryIsActive(e)) return { text: e.status === 'succeeded' ? 'Reviewing' : e.status === 'running' ? 'Running' : 'Queued', tone: muted };
+		const why = leftOut(e);
+		if (why) return { text: 'Left out', tone: muted, why };
 		const v = e.verdict?.verdict;
 		if (v === 'ship') return { text: verdictLabel(v), tone: 'text-emerald-600 dark:text-emerald-400' };
 		if (v === 'fix') return { text: verdictLabel(v), tone: 'text-amber-600 dark:text-amber-400' };
@@ -130,6 +138,9 @@
 	{:else if !batch}
 		<div class="h-40 animate-pulse rounded-xl bg-muted"></div>
 	{:else}
+		{#if error}
+			<div class="rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">Couldn't refresh: {error}</div>
+		{/if}
 		<header class="flex flex-col gap-2">
 			<h1 class="flex items-center gap-2 text-xl font-semibold tracking-tight">
 				<History class="size-5 shrink-0 text-muted-foreground" />{batch.benchmarks.length} past task{batch.benchmarks.length === 1 ? '' : 's'}, replayed
@@ -150,7 +161,8 @@
 		</header>
 
 		<div class="grid gap-3 {standings.length > 1 ? 'md:grid-cols-2' : ''}">
-			{#each standings as s (`${s.agent}:${s.model}:${s.effort ?? ''}`)}
+			{#each standings as s, i (i)}
+				{@const note = footnote(s)}
 				{@const cost = costChange(s)}
 				{@const time = timeChange(s)}
 				<section class="flex flex-col gap-3 rounded-xl border bg-card p-4" aria-label={name(s)}>
@@ -170,7 +182,7 @@
 							{#if cost}
 								<div>
 									<dt class="text-muted-foreground">Estimated cost</dt>
-									<dd class="tnum"><span class="font-medium">{cost}</span><br />{fmtUsd(s.cost_usd)} vs {fmtUsd(s.original_cost_usd)}{s.cost_tasks < s.paired ? ` on ${s.cost_tasks} tasks` : ''}</dd>
+									<dd class="tnum"><span class="font-medium">{cost}</span><br />{fmtUsd(s.cost_usd)} vs {fmtUsd(s.original_cost_usd)}</dd>
 								</div>
 							{/if}
 							{#if time}
@@ -181,12 +193,8 @@
 							{/if}
 						</dl>
 					{/if}
-					{#if s.failed || s.left_out || s.self_judged}
-						<p class="text-xs text-muted-foreground">
-							{#if s.failed}{s.failed} failed to finish and count as not shipped.{/if}
-							{#if s.left_out}{s.left_out} left out: stopped, not judged, or not a fair comparison.{/if}
-							{#if s.self_judged}The judge is this same model, so take its verdicts with care.{/if}
-						</p>
+					{#if note && s.outcome !== 'running'}
+						<p class="text-xs text-muted-foreground">{note}</p>
 					{/if}
 					{#if s.outcome !== 'running'}
 						<Button variant={s.outcome === 'holds_up' ? 'default' : 'outline'} size="sm" class="mt-auto w-fit" onclick={() => use(s)}>Use for new tasks</Button>
@@ -216,7 +224,7 @@
 							</td>
 							{#each [original, ...candidates.map((c) => b.entries.find((e) => !e.is_baseline && e.position === c.position))] as e, i (i)}
 								{@const v = verdict(e)}
-								<td class="px-3 py-2.5 text-xs font-medium whitespace-nowrap {v.tone}">{v.text}</td>
+								<td class="px-3 py-2.5 text-xs font-medium whitespace-nowrap {v.tone}" title={v.why}>{v.text}</td>
 							{/each}
 						</tr>
 					{/each}

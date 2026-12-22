@@ -1124,6 +1124,10 @@ pub struct StartReviewRequest {
     /// What the reviewer should look at hardest; at most 1000 characters.
     #[serde(default)]
     pub focus: Option<String>,
+    /// Judge it for a benchmark: the reviewer isn't told who did the work and doesn't see
+    /// the conversation. Only blind verdicts count in a batch replay.
+    #[serde(default)]
+    pub blind: bool,
 }
 
 /// A repo's cross-model review defaults (`GET /v1/project-settings`).

@@ -19,6 +19,7 @@ export interface StandingFacts {
 	duration_ms: number;
 	original_duration_ms: number;
 	self_judged: boolean;
+	original_self_judged: boolean;
 	outcome: 'running' | 'too_few' | 'holds_up' | 'falls_short';
 }
 
@@ -57,11 +58,43 @@ export function timeChange(s: StandingFacts): string {
 	return x === 1 ? 'Same speed' : `${x}x ${r > 1 ? 'slower' : 'faster'}`;
 }
 
-/** Best first: an answer before none, then the most shipped, then the cheapest. */
+/** What was counted against the model, left out or only partly known; '' when nothing was. */
+export function footnote(s: StandingFacts): string {
+	const notes: string[] = [];
+	if (s.failed) notes.push(`${s.failed} failed to finish and count as not shipped.`);
+	if (s.left_out) notes.push(`${s.left_out} left out: not judged on both sides, or not a fair comparison.`);
+	const finished = Math.min(s.cost_tasks || Infinity, s.time_tasks || Infinity);
+	if (finished < s.paired) notes.push(`Cost and time cover the ${tasks(finished)} where both sides have them.`);
+	if (s.self_judged) notes.push('The judge is this same model, so take its verdicts with care.');
+	if (s.original_self_judged) notes.push('The judge is the same model that did some of your originals, so it may favour them.');
+	return notes.join(' ');
+}
+
+interface JudgedEntry {
+	status: string;
+	review_status?: string;
+	review_blind?: boolean;
+	judge_matches?: boolean;
+	same_start?: boolean;
+	verdict?: unknown;
+}
+
+/** Why a verdict isn't counted, or '' when it is. Mirrors `outcome` in benchmark_batches.rs. */
+export function leftOut(e: JudgedEntry): string {
+	if (e.same_start === false) return 'It started from different files than the original.';
+	if (!e.verdict) return '';
+	if (e.judge_matches === false) return 'Another reviewer judged it, not the judge of this replay.';
+	if (!e.review_blind) return 'Its reviewer knew who did the work.';
+	return '';
+}
+
+/** Best first: an answer before none, then the most shipped, then the cheapest per task. */
 export function ranked<S extends StandingFacts>(standings: S[]): S[] {
 	const order = { holds_up: 0, falls_short: 1, too_few: 2, running: 3 };
 	const rate = (s: S) => (s.paired ? s.paired_shipped / s.paired : 0);
-	return [...standings].sort((a, b) => order[a.outcome] - order[b.outcome] || rate(b) - rate(a) || a.cost_usd - b.cost_usd);
+	// Without a cost it can't win on price.
+	const cost = (s: S) => (s.cost_tasks ? s.cost_usd / s.cost_tasks : Number.MAX_VALUE);
+	return [...standings].sort((a, b) => order[a.outcome] - order[b.outcome] || rate(b) - rate(a) || cost(a) - cost(b));
 }
 
 interface Batched {

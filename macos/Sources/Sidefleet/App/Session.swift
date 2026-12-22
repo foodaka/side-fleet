@@ -188,6 +188,7 @@ final class Stores {
     func switchOrg(_ id: String, to next: Route = .newTask) {
         route = next
         rooms.reset()
+        benchmarks.reset()
         pullRequests.reset()
         team.reset()
         chatApps.reset()

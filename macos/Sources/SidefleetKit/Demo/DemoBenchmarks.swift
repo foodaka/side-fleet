@@ -203,7 +203,7 @@ struct DemoBenchmarks: Sendable {
                     "cache_write_tokens": 0, "reasoning_tokens": 0,
                     "cost_usd": .number(cost),
                     "diff_files": 2, "diff_added": 24, "diff_removed": 6,
-                    "used_snapshot": true, "judge_matches": true, "self_judged": false, "same_start": true,
+                    "used_snapshot": true, "review_blind": true, "judge_matches": true, "self_judged": false, "same_start": true,
                 ]
             }
             return [
@@ -256,7 +256,7 @@ struct DemoBenchmarks: Sendable {
                 "paired": n(judged), "paired_shipped": n(shipped), "original_shipped": n(original),
                 "cost_tasks": n(judged), "cost_usd": .number(cost), "original_cost_usd": .number(originalCost),
                 "time_tasks": n(judged), "duration_ms": n(judged * 100_000), "original_duration_ms": n(judged * 180_000),
-                "self_judged": false, "outcome": .string(outcome),
+                "self_judged": false, "original_self_judged": false, "outcome": .string(outcome),
             ]
         }
         return [

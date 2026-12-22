@@ -23,7 +23,7 @@ public struct ReplayableTask: Sendable, Hashable, Decodable, Identifiable {
 }
 
 /// How one model did over every task in a batch, as the server counted it.
-public struct BatchStanding: Sendable, Hashable, Decodable, Identifiable {
+public struct BatchStanding: Sendable, Hashable, Decodable {
     public enum Outcome: String, Sendable, Hashable, Decodable {
         case running
         case tooFew = "too_few"
@@ -40,7 +40,6 @@ public struct BatchStanding: Sendable, Hashable, Decodable, Identifiable {
         }
     }
 
-    public var id: ReplayTarget { ReplayTarget(agent: agent, model: model, effort: effort) }
     public var agent: AgentID
     public var model: String
     public var effort: String?
@@ -60,6 +59,7 @@ public struct BatchStanding: Sendable, Hashable, Decodable, Identifiable {
     public var durationMs: Int64
     public var originalDurationMs: Int64
     public var selfJudged: Bool
+    public var originalSelfJudged: Bool
     public var outcome: Outcome
 
     enum CodingKeys: String, CodingKey {
@@ -74,6 +74,7 @@ public struct BatchStanding: Sendable, Hashable, Decodable, Identifiable {
         case durationMs = "duration_ms"
         case originalDurationMs = "original_duration_ms"
         case selfJudged = "self_judged"
+        case originalSelfJudged = "original_self_judged"
     }
 
     private static func tasks(_ n: Int) -> String { "\(n) task\(n == 1 ? "" : "s")" }
@@ -109,16 +110,19 @@ public struct BatchStanding: Sendable, Hashable, Decodable, Identifiable {
         return "\(shown)x \(r > 1 ? "slower" : "faster")"
     }
 
-    /// What was counted against the model or left out, or nil when nothing was.
+    /// What was counted against the model, left out or only partly known, or nil when nothing was.
     public var footnote: String? {
         var parts: [String] = []
         if failed > 0 { parts.append("\(failed) failed to finish and count as not shipped.") }
-        if leftOut > 0 { parts.append("\(leftOut) left out: stopped, not judged, or not a fair comparison.") }
+        if leftOut > 0 { parts.append("\(leftOut) left out: not judged on both sides, or not a fair comparison.") }
+        let known = [costTasks, timeTasks].filter { $0 > 0 }.min() ?? paired
+        if known < paired { parts.append("Cost and time cover the \(Self.tasks(known)) where both sides have them.") }
         if selfJudged { parts.append("The judge is this same model, so take its verdicts with care.") }
+        if originalSelfJudged { parts.append("The judge is the same model that did some of your originals, so it may favour them.") }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
-    /// Best first: an answer before none, then the most shipped, then the cheapest.
+    /// Best first: an answer before none, then the most shipped, then the cheapest per task.
     public static func ranked(_ standings: [BatchStanding]) -> [BatchStanding] {
         func order(_ o: Outcome) -> Int {
             switch o {
@@ -129,10 +133,12 @@ public struct BatchStanding: Sendable, Hashable, Decodable, Identifiable {
             }
         }
         func rate(_ s: BatchStanding) -> Double { s.paired > 0 ? Double(s.pairedShipped) / Double(s.paired) : 0 }
+        // Without a cost it can't win on price.
+        func cost(_ s: BatchStanding) -> Double { s.costTasks > 0 ? s.costUsd / Double(s.costTasks) : .infinity }
         return standings.sorted { a, b in
             if order(a.outcome) != order(b.outcome) { return order(a.outcome) < order(b.outcome) }
             if rate(a) != rate(b) { return rate(a) > rate(b) }
-            return a.costUsd < b.costUsd
+            return cost(a) < cost(b)
         }
     }
 }

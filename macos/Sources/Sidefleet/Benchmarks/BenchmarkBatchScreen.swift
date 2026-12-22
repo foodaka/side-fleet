@@ -16,14 +16,18 @@ struct BenchmarkBatchScreen: View {
             VStack(alignment: .leading, spacing: 18) {
                 toolbar
                 if let batch {
+                    if let error = store.batchError {
+                        Text("Couldn't refresh: \(error)").font(.callout).foregroundStyle(.red)
+                    }
                     header(batch)
-                    ForEach(BatchStanding.ranked(batch.standings)) { standing($0) }
+                    ForEach(Array(BatchStanding.ranked(batch.standings).enumerated()), id: \.offset) { standing($0.element) }
                     tasks(batch)
                     Text("\"Holds up\" means it shipped at least as many tasks as your originals, and at least half. That's a small sample from one judge, so read a few diffs before you switch. Costs are at API prices: on a flat plan, a cheaper model saves usage limits, not dollars.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                } else if let error = store.error {
+                } else if let error = store.batchError {
                     Text(error).foregroundStyle(.red)
+                    Button("Try again") { Task { await store.loadBatch(id: batchID) } }
                 } else {
                     ProgressView()
                 }
@@ -34,7 +38,8 @@ struct BenchmarkBatchScreen: View {
         }
         .task(id: batchID) {
             await store.loadBatch(id: batchID)
-            while !Task.isCancelled, batch?.active == true {
+            // Keep looking while it runs, and after an error, until it has a final answer.
+            while !Task.isCancelled, batch?.active != false {
                 try? await Task.sleep(for: .seconds(5))
                 if !Task.isCancelled { await store.loadBatch(id: batchID) }
             }
@@ -113,7 +118,7 @@ struct BenchmarkBatchScreen: View {
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
-            if let note = s.footnote {
+            if let note = s.footnote, s.outcome != .running {
                 Text(note).font(.caption).foregroundStyle(.secondary)
             }
             if s.outcome != .running {
@@ -159,6 +164,7 @@ struct BenchmarkBatchScreen: View {
         let (text, color): (String, Color) = {
             guard let e else { return ("–", .secondary) }
             if e.isActive { return (e.status == .succeeded ? "Reviewing" : e.status == .running ? "Running" : "Queued", .secondary) }
+            if e.leftOut != nil { return ("Left out", .secondary) }
             if let v = e.verdict, ["ship", "fix", "start_over"].contains(v.verdict) {
                 return (v.label, v.verdict == "ship" ? .green : v.verdict == "fix" ? .orange : .red)
             }
@@ -168,7 +174,7 @@ struct BenchmarkBatchScreen: View {
             default: return ("Not judged", .secondary)
             }
         }()
-        return Text(text).font(.caption.weight(.medium)).foregroundStyle(color).fixedSize()
+        return Text(text).font(.caption.weight(.medium)).foregroundStyle(color).fixedSize().help(e?.leftOut ?? "")
     }
 
     private func name(_ agent: AgentID, _ model: String) -> String { model.isEmpty ? Format.agentName(agent) : model }
@@ -220,6 +226,11 @@ struct BatchReplaySheet: View {
         (tasks ?? []).filter { !skipped.contains($0.id) && $0.agents.contains(agent) }
     }
 
+    private var offline: [String] {
+        let online = Set(stores.fleet.mine.filter(\.online).map(\.id))
+        return Set(chosen.filter { !online.contains($0.workerId) }.map(\.machine)).sorted()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Replay your last 10 tasks").font(.title3.weight(.semibold))
@@ -239,7 +250,7 @@ struct BatchReplaySheet: View {
                 }
                 .labelsHidden()
                 .frame(width: 140)
-                TextField(agent == .opencode ? "Model (e.g. openrouter/deepseek/deepseek-v3)" : "Model (empty for the default)", text: $model)
+                TextField(agent == .opencode ? "Model (e.g. openrouter/deepseek/deepseek-v3)" : agent == .claude ? "Model (empty for sonnet)" : "Model (empty for the default)", text: $model)
                     .textFieldStyle(.roundedBorder)
             }
 
@@ -248,6 +259,11 @@ struct BatchReplaySheet: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if !offline.isEmpty {
+                Text("\(offline.joined(separator: ", ")) \(offline.count == 1 ? "is" : "are") offline, so those wait until it's back.")
+                    .font(.caption)
+            }
 
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
 
@@ -326,7 +342,8 @@ struct BatchReplaySheet: View {
         Task {
             defer { busy = false }
             do {
-                let target = ReplayTarget(agent: agent, model: model.trimmingCharacters(in: .whitespaces))
+                let typed = model.trimmingCharacters(in: .whitespaces)
+                let target = ReplayTarget(agent: agent, model: typed.isEmpty ? Format.defaultModel(agent) : typed)
                 let batch = try await stores.benchmarks.replayBatch(runIDs: chosen.map(\.id), targets: [target])
                 dismiss()
                 stores.route = .benchmarkBatch(batch.id)

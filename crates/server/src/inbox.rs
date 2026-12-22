@@ -220,7 +220,7 @@ async fn expired_approvals(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap<Uui
 /// Every task of `org` (or just `root`) that waits on someone: those waiting for
 /// an approval first, then newest first.
 async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<Vec<InboxItem>> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(
         "SELECT root.id AS root_id, COALESCE(root.title, root.task) AS title, root.repo, root.created_by, root.snoozed_until, root.snoozed_at, l.id AS run_id, l.agent, l.status, l.kind,
                 (l.moved_from IS NOT NULL) AS moved,
                 (l.review_of IS NOT NULL) AS is_review,
@@ -230,8 +230,13 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
                 ul.payload->>'until' AS limit_until
          FROM runs root
          CROSS JOIN LATERAL (
-             SELECT id, agent, status, kind, moved_from, review_of, verdict, created_at, finished_at FROM runs l
-             WHERE l.id = root.id OR l.parent_id = root.id ORDER BY l.created_at DESC LIMIT 1) l
+             SELECT id, agent, status, kind, moved_from, review_of, verdict, created_at, finished_at, batch_id,
+                    EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = l.id AND a.status = 'pending') AS asks
+             FROM runs l WHERE (l.id = root.id OR l.parent_id = root.id)
+               -- A batch judging this task says nothing about whether you've dealt with it.
+               AND (l.batch_id IS NULL OR l.review_of IS NULL
+                    OR EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = l.id AND a.status = 'pending'))
+             ORDER BY l.created_at DESC LIMIT 1) l
          LEFT JOIN LATERAL (
              SELECT payload, at FROM run_events e WHERE e.run_id = l.id AND e.kind = 'status' ORDER BY e.seq DESC LIMIT 1) se ON true
          LEFT JOIN LATERAL (
@@ -242,11 +247,10 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
          WHERE root.parent_id IS NULL AND root.org_id = $1 AND root.archived_at IS NULL
            AND ($2::uuid IS NULL OR root.id = $2)
            AND coalesce(l.finished_at, l.created_at) > now() - make_interval(days => $3)
-           AND NOT ({in_batch} AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = l.id AND a.status = 'pending'))
+           -- Ten replays finishing overnight aren't ten tasks waiting on someone; one that needs an approval is.
+           AND (l.batch_id IS NULL OR l.asks)
          ORDER BY status_at DESC LIMIT $4",
-        // Ten replays finishing overnight aren't ten tasks waiting on someone; one that needs an approval is.
-        in_batch = crate::benchmark_batches::is_batch_work("l")
-    ))
+    )
     .bind(org)
     .bind(root)
     .bind(WINDOW_DAYS)

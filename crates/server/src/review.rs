@@ -372,8 +372,7 @@ pub struct BenchmarkReview {
     pub snapshots: Option<(String, String)>,
 }
 
-/// Whether `run_id` is an entry in a benchmark. Its reviews are blind: the judge isn't
-/// told which agent did the work and never continues that agent's session.
+/// Whether `run_id` is an entry in a benchmark.
 pub(crate) async fn is_benchmark_entry(tx: &mut Transaction<'_, Postgres>, org: Uuid, run_id: Uuid) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM benchmark_runs br JOIN benchmarks b ON b.id = br.benchmark_id
@@ -416,7 +415,7 @@ pub fn prompt(ctx: &ReviewContext) -> String {
     };
     let who = if ctx.benchmark.is_some() { "a coding agent" } else { ctx.work_agent.display_name() };
     let attempt_block = if ctx.benchmark.is_some() {
-        "\n\nThis is one of several attempts at the same task, and you are the judge of all of them. Judge the change, not its author. \
+        "\n\nThis is one of several attempts at the same task, and you are the judge of all of them. Judge the change, not its author, and don't look for who wrote it: leave the git log, commit messages and commit authors alone. \
          Attempts are not allowed to push, open or merge pull requests, publish, deploy or message anyone, so ignore any part of the task that asks for that."
     } else {
         ""
@@ -660,6 +659,11 @@ pub struct StartReview {
     pub base_ref: Option<String>,
     pub work_messages: Vec<String>,
     pub focus: Option<String>,
+    /// Judge it for a benchmark: the reviewer isn't told who did the work, starts a new
+    /// session and doesn't see the conversation.
+    pub blind: bool,
+    /// The batch replay this review belongs to.
+    pub batch_id: Option<Uuid>,
 }
 
 /// Result of queueing a review run.
@@ -676,7 +680,7 @@ pub(crate) async fn start_review_tx(
     org: Uuid,
     req: StartReview,
 ) -> sqlx::Result<StartOutcome> {
-    let benchmark = if is_benchmark_entry(tx, org, req.work_run.id).await? {
+    let benchmark = if req.blind {
         let before = db::snapshot_commit(&mut **tx, req.work_run.id, "before").await?;
         let after = db::snapshot_commit(&mut **tx, req.work_run.id, "after").await?;
         Some(BenchmarkReview { snapshots: before.zip(after) })
@@ -709,7 +713,18 @@ pub(crate) async fn start_review_tx(
     )
     .await?
     {
-        FollowUpOutcome::Created(run, status_ev) => {
+        FollowUpOutcome::Created(mut run, status_ev) => {
+            if req.blind || req.batch_id.is_some() {
+                sqlx::query("UPDATE runs SET blind = $2, batch_id = $3, resume_session_id = CASE WHEN $2 THEN NULL ELSE resume_session_id END WHERE id = $1")
+                    .bind(run.id)
+                    .bind(req.blind)
+                    .bind(req.batch_id)
+                    .execute(&mut **tx)
+                    .await?;
+                if req.blind {
+                    run.resume_session_id = None;
+                }
+            }
             let mut evs = vec![status_ev];
             if req.reviewer.fell_back {
                 let payload = json!({
@@ -749,7 +764,8 @@ pub async fn after_finish(state: &AppState, org: Uuid, run: &Run) -> AfterFinish
 }
 
 async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Result<AfterFinish> {
-    if run.status != RunStatus::Succeeded || run.kind != "agent" || run.review_of.is_some() {
+    // (Someone pressed Stop just as it finished: they don't want a review started now.)
+    if run.status != RunStatus::Succeeded || run.kind != "agent" || run.review_of.is_some() || run.stop_requested {
         return Ok(AfterFinish { queued_review: false, skip_event: None });
     }
     let root_id = run.parent_id.unwrap_or(run.id);
@@ -843,6 +859,8 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
         None => None,
     };
     let messages = work_messages(&thread);
+    let blind = is_benchmark_entry(&mut tx, org, run.id).await?;
+    let batch_id = sqlx::query_scalar("SELECT batch_id FROM runs WHERE id = $1").bind(run.id).fetch_one(&mut *tx).await?;
     match start_review_tx(
         &mut tx,
         org,
@@ -855,6 +873,8 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
             base_ref,
             work_messages: messages,
             focus: None,
+            blind,
+            batch_id,
         },
     )
     .await?

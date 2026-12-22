@@ -16,10 +16,21 @@ public final class BenchmarksStore {
     public private(set) var batch: BenchmarkBatch?
     public private(set) var loading = false
     public private(set) var error: String?
+    public private(set) var batchError: String?
     @ObservationIgnored private var requestSeq = 0
+    @ObservationIgnored private var batchSeq = 0
 
     public init(api: API) {
         self.api = api
+    }
+
+    /// Forget everything: another organization's benchmarks are next.
+    public func reset() {
+        requestSeq += 1
+        batchSeq += 1
+        repoFilter = ""
+        (repos, items, selected, batch, error) = ([], [], nil, nil, nil)
+        loading = false
     }
 
     public func loadList() async {
@@ -54,13 +65,17 @@ public final class BenchmarksStore {
     public var list: [BenchmarkListItem] { BenchmarkListItem.group(items) }
 
     public func loadBatch(id: String) async {
-        loading = true
-        defer { loading = false }
+        batchSeq += 1
+        let seq = batchSeq
+        if batch?.id != id { (batch, batchError) = (nil, nil) }
         do {
-            batch = try await api.benchmarkBatch(id: id)
-            error = nil
+            let loaded = try await api.benchmarkBatch(id: id)
+            // Another replay was opened, or this one was stopped, while it loaded.
+            guard seq == batchSeq else { return }
+            (batch, batchError) = (loaded, nil)
         } catch {
-            self.error = error.localizedDescription
+            guard seq == batchSeq else { return }
+            batchError = error.localizedDescription
         }
     }
 
@@ -70,18 +85,22 @@ public final class BenchmarksStore {
 
     public func replayBatch(runIDs: [String], targets: [ReplayTarget]) async throws -> BenchmarkBatch {
         let created = try await api.createBatch(runIDs: runIDs, targets: targets)
-        batch = created
+        batchSeq += 1
+        (batch, batchError) = (created, nil)
         items.insert(contentsOf: created.benchmarks, at: 0)
         return created
     }
 
     public func stopBatch(id: String) async throws {
-        batch = try await api.stopBatch(id: id)
+        let stopped = try await api.stopBatch(id: id)
+        batchSeq += 1
+        (batch, batchError) = (stopped, nil)
     }
 
     public func deleteBatch(id: String) async throws {
         try await api.deleteBatch(id: id)
         items.removeAll { $0.batchId == id }
+        batchSeq += 1
         if batch?.id == id { batch = nil }
     }
 

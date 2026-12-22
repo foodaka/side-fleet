@@ -75,6 +75,8 @@
 	/** The first chosen agent the task's machine doesn't have. */
 	const missing = (t: ReplayableTask) => targets.find((x) => !t.agents.includes(x.agent))?.agent;
 	const chosen = $derived((tasks ?? []).filter((t) => !skipped.includes(t.id) && !missing(t)));
+	/** A machine that would have to judge its replays but doesn't have this agent. */
+	const cantJudge = (a: AgentId) => machines.find((w) => chosen.some((t) => t.worker_id === w.id) && !hasAgent(w, a))?.display_name;
 	const offline = $derived([...new Set(chosen.filter((t) => !fleet.mine.find((w) => w.id === t.worker_id)?.online).map((t) => t.machine))]);
 	const canStart = $derived(!busy && chosen.length > 0 && targets.length > 0 && targets.every((t) => modelValid(t.agent, t.model)));
 
@@ -197,7 +199,8 @@
 				<Select.Content>
 					<Select.Item value="auto" label="Auto (an agent not being compared)">Auto (an agent not being compared)</Select.Item>
 					{#each AGENTS as a (a.id)}
-						<Select.Item value={a.id} label={agentName(a.id)}>{agentName(a.id)}</Select.Item>
+						{@const lacks = cantJudge(a.id)}
+						<Select.Item value={a.id} label={agentName(a.id)} disabled={!!lacks}>{agentName(a.id)}{lacks ? ` (not on ${lacks})` : ''}</Select.Item>
 					{/each}
 				</Select.Content>
 			</Select.Root>

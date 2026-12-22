@@ -1406,6 +1406,8 @@ async fn start_run_review(
             base_ref,
             work_messages,
             focus,
+            blind: req.blind,
+            batch_id: None,
         },
     )
     .await?

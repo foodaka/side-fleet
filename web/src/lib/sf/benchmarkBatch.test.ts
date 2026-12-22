@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answer, costChange, groupBatches, ranked, timeChange, type StandingFacts } from './benchmarkBatch.ts';
+import { answer, costChange, footnote, groupBatches, leftOut, ranked, timeChange, type StandingFacts } from './benchmarkBatch.ts';
 
 const s = (over: Partial<StandingFacts> = {}): StandingFacts => ({
 	shipped: 7, judged: 10, failed: 0, pending: 0, left_out: 0, paired: 10, paired_shipped: 7, original_shipped: 7,
 	cost_tasks: 10, cost_usd: 1, original_cost_usd: 5, time_tasks: 10, duration_ms: 2000, original_duration_ms: 1000,
-	self_judged: false, outcome: 'holds_up', ...over
+	self_judged: false, original_self_judged: false, outcome: 'holds_up', ...over
 });
 
 test('the answer compares only tasks judged on both sides', () => {
@@ -30,6 +30,26 @@ test('models that hold up come first, then the cheaper one', () => {
 	const cheap = s({ cost_usd: 1 });
 	const short = s({ outcome: 'falls_short', paired_shipped: 5, cost_usd: 0 });
 	assert.deepEqual(ranked([short, pricey, cheap]), [cheap, pricey, short]);
+	// Per task, and an unknown cost isn't a low one.
+	const partly = s({ cost_usd: 0.6, cost_tasks: 3 });
+	const unknown = s({ cost_usd: 0, cost_tasks: 0 });
+	assert.deepEqual(ranked([unknown, partly, cheap]), [cheap, partly, unknown]);
+});
+
+test('the notes say what the answer leaves out', () => {
+	assert.equal(footnote(s()), '');
+	assert.match(footnote(s({ left_out: 3 })), /^3 left out/);
+	assert.match(footnote(s({ time_tasks: 8 })), /cover the 8 tasks/);
+	assert.match(footnote(s({ original_self_judged: true })), /favour them/);
+});
+
+test('a verdict that is not counted says why', () => {
+	const e = { status: 'succeeded', review_status: 'succeeded', review_blind: true, judge_matches: true, same_start: true, verdict: {} };
+	assert.equal(leftOut(e), '');
+	assert.match(leftOut({ ...e, same_start: false }), /different files/);
+	assert.match(leftOut({ ...e, judge_matches: false }), /Another reviewer/);
+	assert.match(leftOut({ ...e, review_blind: false }), /knew who/);
+	assert.equal(leftOut({ status: 'failed' }), '');
 });
 
 test('a batch is one item in the list', () => {

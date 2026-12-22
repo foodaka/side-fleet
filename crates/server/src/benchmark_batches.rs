@@ -38,29 +38,9 @@ pub fn router() -> Router<AppState> {
         .route("/v1/benchmarks/batches/{id}/stop", post(stop_batch))
 }
 
-/// SQL: whether the run `id_expr` names is a replay queued by a batch.
-pub(crate) fn is_replay(id_expr: &str) -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM benchmark_runs br JOIN benchmarks b ON b.id = br.benchmark_id
-                  WHERE br.run_id = {id_expr} AND NOT br.is_baseline AND b.batch_id IS NOT NULL)"
-    )
-}
-
-/// SQL: whether the run row `run` is work a batch started: a replay, its review, or the
-/// judge's review of an original.
-pub(crate) fn is_batch_work(run: &str) -> String {
-    format!(
-        "EXISTS (SELECT 1 FROM benchmark_runs br JOIN benchmarks b ON b.id = br.benchmark_id
-                  WHERE b.batch_id IS NOT NULL AND br.run_id = COALESCE({run}.review_of, {run}.id)
-                    AND (NOT br.is_baseline OR ({run}.review_of IS NOT NULL AND {run}.created_at >= b.created_at)))"
-    )
-}
-
+/// Whether a batch queued this run: a replay, its review, or the judge's review of an original.
 pub(crate) async fn is_batch_run(pool: &PgPool, run_id: Uuid) -> sqlx::Result<bool> {
-    sqlx::query_scalar(&format!("SELECT EXISTS (SELECT 1 FROM runs r WHERE r.id = $1 AND {})", is_batch_work("r")))
-        .bind(run_id)
-        .fetch_one(pool)
-        .await
+    sqlx::query_scalar("SELECT batch_id IS NOT NULL FROM runs WHERE id = $1").bind(run_id).fetch_one(pool).await
 }
 
 /// A past task that can be replayed from exactly where it started.
@@ -108,22 +88,24 @@ struct Standing {
     /// Of `judged`, the ones it failed to finish.
     failed: usize,
     pending: usize,
-    /// Stopped, never reviewed, or not comparable (another reviewer, another starting point).
+    /// Not compared: stopped, not judged blind by the judge on both sides, or another starting point.
     left_out: usize,
     /// Tasks where the original was judged too, and how many each side shipped.
     paired: usize,
     paired_shipped: usize,
     original_shipped: usize,
-    /// Cost over the paired tasks where both sides reported one.
+    /// Cost over the paired tasks it finished, where both sides reported one.
     cost_tasks: usize,
     cost_usd: f64,
     original_cost_usd: f64,
-    /// Time over the paired tasks where both sides have one.
+    /// Time over the paired tasks it finished, where both sides have one.
     time_tasks: usize,
     duration_ms: i64,
     original_duration_ms: i64,
     /// The judge is this same agent and model.
     self_judged: bool,
+    /// The judge is the agent and model that did some of the originals.
+    original_self_judged: bool,
     /// `running`, `too_few`, `holds_up` or `falls_short`.
     outcome: &'static str,
 }
@@ -160,7 +142,7 @@ fn outcome(e: &BenchmarkEntry) -> Outcome {
     }
     match e.review_status {
         Some(RunStatus::Queued | RunStatus::Running) => Outcome::Pending,
-        Some(RunStatus::Succeeded) if e.judge_matches != Some(false) => {
+        Some(RunStatus::Succeeded) if e.review_blind && e.judge_matches != Some(false) => {
             match e.verdict.as_ref().and_then(|v| v.get("verdict")).and_then(Value::as_str) {
                 Some("ship") => Outcome::Judged { shipped: true },
                 Some("fix" | "start_over") => Outcome::Judged { shipped: false },
@@ -197,14 +179,15 @@ fn standing(benchmarks: &[BenchmarkDetail], candidate: &BenchmarkEntry) -> Stand
         duration_ms: 0,
         original_duration_ms: 0,
         self_judged: false,
+        original_self_judged: false,
         outcome: "running",
     };
     for b in benchmarks {
         let Some(e) = b.entries.iter().find(|e| !e.is_baseline && e.position == candidate.position) else { continue };
-        s.self_judged |= e.self_judged;
         let original = b.entries.iter().find(|e| e.is_baseline);
         let theirs = original.map(outcome);
-        let shipped = match outcome(e) {
+        let mine = outcome(e);
+        let shipped = match mine {
             Outcome::Pending => {
                 s.pending += 1;
                 continue;
@@ -225,10 +208,21 @@ fn standing(benchmarks: &[BenchmarkDetail], candidate: &BenchmarkEntry) -> Stand
         if theirs == Some(Outcome::Pending) {
             s.pending += 1;
         }
-        let (Some(original), Some(Outcome::Judged { shipped: original_shipped })) = (original, theirs) else { continue };
+        let (Some(original), Some(Outcome::Judged { shipped: original_shipped })) = (original, theirs) else {
+            if theirs != Some(Outcome::Pending) {
+                s.left_out += 1;
+            }
+            continue;
+        };
         s.paired += 1;
         s.paired_shipped += usize::from(shipped);
         s.original_shipped += usize::from(original_shipped);
+        s.original_self_judged |= original.self_judged;
+        // Crashing after a second is neither fast nor cheap.
+        if mine == Outcome::Failed {
+            continue;
+        }
+        s.self_judged |= e.self_judged;
         if let (Some(mine), Some(theirs)) = (e.cost_usd, original.cost_usd) {
             s.cost_tasks += 1;
             s.cost_usd += mine;
@@ -271,7 +265,7 @@ async fn replayable(pool: &PgPool, caller: &Caller, repo: Option<&str>, ids: Opt
            AND COALESCE(jsonb_array_length(r.images), 0) = 0 AND COALESCE(jsonb_array_length(r.files), 0) = 0
            AND NOT EXISTS (SELECT 1 FROM runs f WHERE f.parent_id = r.id AND f.review_of IS NULL
                             AND f.kind IN ('agent', 'restore', 'integrate'))
-           AND NOT EXISTS (SELECT 1 FROM benchmark_runs br WHERE br.run_id = r.id AND NOT br.is_baseline)
+           AND r.batch_id IS NULL AND NOT EXISTS (SELECT 1 FROM benchmark_runs br WHERE br.run_id = r.id AND NOT br.is_baseline)
            AND EXISTS (SELECT 1 FROM run_events e WHERE e.run_id = r.id AND e.kind = 'snapshot' AND e.payload->>'before' IS NOT NULL)
            AND EXISTS (SELECT 1 FROM run_events e WHERE e.run_id = r.id AND e.kind = 'diff'
                         AND COALESCE(e.payload->'total'->>'file_count', e.payload->'turn'->>'file_count', '0') <> '0')
@@ -333,6 +327,13 @@ async fn create_batch(
         return Err(bad(format!("replay a batch on at most {MAX_TARGETS} models at a time")));
     }
     let targets = benchmarks::parse_targets(&req.targets)?;
+    let mut picked = HashSet::new();
+    if targets.iter().any(|t| {
+        let model = if t.model.is_empty() { db::default_model(t.agent) } else { t.model.as_str() };
+        !picked.insert((t.agent.as_str(), model, t.effort.as_deref()))
+    }) {
+        return Err(bad("the same model is picked twice".into()));
+    }
     let reviewer = match &req.reviewer {
         None => ReviewSetting::Auto,
         Some(v) => review::parse_setting(v).map_err(bad)?,
@@ -371,6 +372,20 @@ async fn create_batch(
     let entry_agents: Vec<Agent> = sources.iter().map(|(s, _)| s.agent).chain(targets.iter().map(|t| t.agent)).collect();
     let pins: Vec<Option<String>> = sources.iter().flat_map(|(_, plan)| plan.iter().map(|p| p.pinned.clone())).collect();
     let judge = benchmarks::resolve_judge(&state, &caller, reviewer, &entry_agents, &pins).await?;
+    // Without its judge a task can't count, and the replays would have run for nothing.
+    if let ReviewSetting::Agent { agent, .. } = &judge {
+        let mut checked = HashSet::new();
+        for t in tasks.iter().filter(|t| checked.insert(t.worker_id.as_str())) {
+            let caps = review::worker_info(&state.pool, caller.org_id(), &t.worker_id).await?.map(|(_, caps)| caps).unwrap_or_default();
+            if !review::runnable_reviewers(&state.pool, caller.org_id(), &t.worker_id, &caps).await?.0.contains(agent) {
+                return Err(bad(format!(
+                    "{} can't judge on {} right now (missing, signed out or at its usage limit); pick another judge or leave that machine's tasks out",
+                    agent.display_name(),
+                    t.machine
+                )));
+            }
+        }
+    }
 
     let batch_id = Uuid::new_v4();
     let mut tx = state.pool.begin().await?;
@@ -383,7 +398,7 @@ async fn create_batch(
         state.events.publish(ev);
     }
     for (source, _) in &sources {
-        benchmarks::judge_original(&state, &caller, source, &judge).await;
+        benchmarks::judge_original(&state, &caller, source, &judge, Some(batch_id)).await;
     }
     tracing::info!(batch = %batch_id, tasks = sources.len(), models = targets.len(), "batch replay queued");
     let detail = load(&state, &caller, batch_id).await?;
@@ -411,7 +426,9 @@ async fn load(state: &AppState, caller: &Caller, id: Uuid) -> Result<BatchDetail
     let mut repos: Vec<String> = items.iter().map(|b| b.repo.clone()).collect();
     repos.sort();
     repos.dedup();
-    let active = items.iter().flat_map(|b| &b.entries).any(|e| outcome(e) == Outcome::Pending);
+    // Entries that won't count still run until they're done.
+    let going = |s: &RunStatus| !s.is_terminal();
+    let active = items.iter().flat_map(|b| &b.entries).any(|e| going(&e.status) || e.review_status.as_ref().is_some_and(going));
     Ok(BatchDetail { id, repos, created_at: first.created_at, judge: first.judge.clone(), active, standings: standings(&items), benchmarks: items })
 }
 
@@ -438,11 +455,7 @@ async fn stop_all(state: &AppState, org: Uuid, id: Uuid) -> sqlx::Result<()> {
     // A replay that finishes in the meantime queues its review, so look again.
     for _ in 0..3 {
         let runs: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT DISTINCT r.id FROM benchmarks b
-               JOIN benchmark_runs br ON br.benchmark_id = b.id
-               JOIN runs r ON br.run_id = COALESCE(r.review_of, r.id)
-              WHERE b.batch_id = $1 AND b.org_id = $2 AND r.status IN ('queued', 'running') AND NOT r.stop_requested
-                AND (NOT br.is_baseline OR (r.review_of IS NOT NULL AND r.created_at >= b.created_at))",
+            "SELECT id FROM runs WHERE batch_id = $1 AND org_id = $2 AND status IN ('queued', 'running') AND NOT stop_requested",
         )
         .bind(id)
         .bind(org)
@@ -468,7 +481,7 @@ async fn stop_batch(State(state): State<AppState>, Extension(caller): Extension<
 }
 
 /// Remove the batch. Its replays are archived, or they would all turn up in the task list;
-/// ones someone carried on stay.
+/// ones someone pinned or carried on stay.
 async fn delete_batch(State(state): State<AppState>, Extension(caller): Extension<Caller>, Path(id): Path<Uuid>) -> Result<StatusCode, ApiError> {
     own_batch(&state, &caller, id).await?;
     let org = caller.org_id();
@@ -476,9 +489,7 @@ async fn delete_batch(State(state): State<AppState>, Extension(caller): Extensio
     let mut tx = state.pool.begin().await?;
     sqlx::query(
         "UPDATE runs r SET archived_at = now()
-          WHERE r.org_id = $2 AND r.archived_at IS NULL
-            AND EXISTS (SELECT 1 FROM benchmark_runs br JOIN benchmarks b ON b.id = br.benchmark_id
-                         WHERE br.run_id = r.id AND NOT br.is_baseline AND b.batch_id = $1)
+          WHERE r.batch_id = $1 AND r.org_id = $2 AND r.parent_id IS NULL AND r.archived_at IS NULL AND r.pinned_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM runs f WHERE f.parent_id = r.id AND f.review_of IS NULL)",
     )
     .bind(id)
@@ -501,7 +512,7 @@ mod tests {
             "run_id": Uuid::new_v4(), "is_baseline": position == 0, "position": position,
             "agent": if position == 0 { "claude" } else { "opencode" }, "model": format!("m{position}"),
             "status": "succeeded", "created_at": Utc::now(), "duration_ms": 1000,
-            "review_status": "succeeded", "verdict": {"verdict": verdict}, "judge_matches": true, "same_start": true,
+            "review_status": "succeeded", "review_blind": true, "verdict": {"verdict": verdict}, "judge_matches": true, "same_start": true,
             "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0, "reasoning_tokens": 0,
             "cost_usd": cost, "diff_files": 1, "diff_added": 1, "diff_removed": 0, "used_snapshot": true, "self_judged": false
         }))
@@ -561,10 +572,12 @@ mod tests {
         b[2].entries[1].same_start = Some(false);
         b[3].entries[1].status = RunStatus::Stopped;
         b[4].entries[1].verdict = Some(json!({"verdict": "unknown"}));
-        // The original was never judged: the replay counts, the comparison doesn't.
-        b[5].entries[0].review_status = None;
+        // The original was only reviewed by someone who knew who did it: nothing to compare with.
+        b[5].entries[0].review_blind = false;
         let s = &standings(&b)[0];
-        assert_eq!((s.judged, s.shipped, s.failed, s.left_out, s.paired, s.original_shipped), (4, 3, 1, 4, 3, 3));
+        assert_eq!((s.judged, s.shipped, s.failed, s.left_out, s.paired, s.original_shipped), (4, 3, 1, 5, 3, 3));
+        // Failing in a second made it neither faster nor cheaper.
+        assert_eq!((s.cost_tasks, s.time_tasks), (2, 2));
         assert_eq!(s.outcome, "too_few");
     }
 

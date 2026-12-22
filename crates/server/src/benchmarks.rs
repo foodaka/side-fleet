@@ -14,8 +14,8 @@ use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sidefleet_core::{redact, Agent, RunStatus, AGENTS, PERMISSION_MODES};
-use sqlx::{PgPool, Row};
+use sidefleet_core::{redact, Agent, Run, RunEvent, RunStatus, AGENTS, PERMISSION_MODES};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::auth::Caller;
@@ -30,7 +30,7 @@ const MAX_BENCHMARKS_LIMIT: i64 = 200;
 const DEFAULT_EXPORT_LIMIT: i64 = 100;
 const MAX_EXPORT_LIMIT: i64 = 500;
 
-struct ApiError(StatusCode, String);
+pub(crate) struct ApiError(pub(crate) StatusCode, pub(crate) String);
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -109,6 +109,9 @@ pub struct BenchmarkEntry {
     pub review_agent: Option<Agent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_model: Option<String>,
+    /// The reviewer wasn't told who did the work.
+    #[serde(default)]
+    pub review_blind: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Value>,
     pub input_tokens: i64,
@@ -162,6 +165,12 @@ pub struct BenchmarkDetail {
     /// their verdicts don't compare directly.
     #[serde(default)]
     pub judges_differ: bool,
+    /// The batch it was started in, when several tasks were replayed at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<Uuid>,
+    /// How many tasks that batch has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_size: Option<i64>,
     pub created_at: DateTime<Utc>,
     pub entries: Vec<BenchmarkEntry>,
 }
@@ -190,17 +199,31 @@ struct ExportQuery {
     limit: Option<i64>,
 }
 
-struct ParsedTarget {
-    agent: Agent,
-    model: String,
-    effort: Option<String>,
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedTarget {
+    pub(crate) agent: Agent,
+    pub(crate) model: String,
+    pub(crate) effort: Option<String>,
 }
+
+/// One candidate of a replay: the model, the machine it is pinned to and the snapshot it starts from.
+pub(crate) struct PlannedRun {
+    target: ParsedTarget,
+    pub(crate) pinned: Option<String>,
+    commit: Option<String>,
+}
+
+/// Goes ahead of the task in every replay. The original may have pushed or opened a pull
+/// request; a replay that did the same would leave duplicates behind.
+const REPLAY_NOTE: &str = "This is a replay of a past task, run to compare coding agents. Make the change in the working directory \
+and run whatever checks you need, but do not push, open or merge pull requests, publish, deploy, message anyone or change \
+anything outside this directory, even if the task asks for it: that already happened the first time.\n\nThe task:";
 
 /// Turn the requested reviewer into the one judge every entry gets. An explicit
 /// agent or "off" is kept. "auto" becomes a fixed agent from [`review::choose_judge`],
 /// checked against the machines the entries are pinned to, or the caller's online
 /// machines for any entry that isn't pinned.
-async fn resolve_judge(
+pub(crate) async fn resolve_judge(
     state: &AppState,
     caller: &Caller,
     requested: ReviewSetting,
@@ -231,7 +254,7 @@ async fn resolve_judge(
     Ok(ReviewSetting::Agent { agent, model: db::default_model(agent).to_string(), effort: None })
 }
 
-fn parse_targets(raw: &[ReplayTarget]) -> Result<Vec<ParsedTarget>, ApiError> {
+pub(crate) fn parse_targets(raw: &[ReplayTarget]) -> Result<Vec<ParsedTarget>, ApiError> {
     if raw.is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "pick at least one model to compare".into()));
     }
@@ -277,6 +300,44 @@ async fn replay_run(
     let Some(source) = db::get_run(&state.pool, org, id).await? else {
         return Err(ApiError(StatusCode::NOT_FOUND, "run not found".into()));
     };
+    check_source(&caller, &source)?;
+
+    let explicit_worker = req.worker_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(w) = explicit_worker {
+        if db::worker_owner(&state.pool, org, w).await? != caller.user_id() {
+            return Err(ApiError(StatusCode::FORBIDDEN, "that machine belongs to another user".into()));
+        }
+        for t in &targets {
+            if !db::worker_has_agent(&state.pool, org, w, t.agent).await? {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("{w} doesn't have {}; pick an agent installed there, or leave the machine unpinned", t.agent.as_str()),
+                ));
+            }
+        }
+    }
+
+    let plan = plan_replay(&state, &caller, &source, &targets, explicit_worker).await?;
+    let entry_agents: Vec<Agent> = std::iter::once(source.agent).chain(targets.iter().map(|t| t.agent)).collect();
+    let pins: Vec<Option<String>> = plan.iter().map(|p| p.pinned.clone()).collect();
+    let judge = resolve_judge(&state, &caller, reviewer, &entry_agents, &pins).await?;
+
+    let mut tx = state.pool.begin().await?;
+    let (benchmark_id, queued_events) = insert_replay(&mut tx, &caller, &source, &plan, &judge, None).await?;
+    tx.commit().await?;
+    for ev in queued_events {
+        state.events.publish(ev);
+    }
+    judge_original(&state, &caller, &source, &judge, None).await;
+
+    let detail = load_benchmark(&state, org, benchmark_id)
+        .await?
+        .ok_or_else(|| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "benchmark not found after create".into()))?;
+    Ok((StatusCode::CREATED, Json(detail)))
+}
+
+/// Whether `source` is finished work the caller may replay.
+pub(crate) fn check_source(caller: &Caller, source: &Run) -> Result<(), ApiError> {
     if source.kind != "agent" || source.review_of.is_some() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -295,57 +356,53 @@ async fn replay_run(
             "this API token's scope does not allow full-access runs".into(),
         ));
     }
+    Ok(())
+}
 
-    let explicit_worker = req.worker_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    if let Some(w) = explicit_worker {
-        if db::worker_owner(&state.pool, org, w).await? != caller.user_id() {
-            return Err(ApiError(StatusCode::FORBIDDEN, "that machine belongs to another user".into()));
-        }
-        for t in &targets {
-            if !db::worker_has_agent(&state.pool, org, w, t.agent).await? {
-                return Err(ApiError(
-                    StatusCode::BAD_REQUEST,
-                    format!("{w} doesn't have {}; pick an agent installed there, or leave the machine unpinned", t.agent.as_str()),
-                ));
-            }
-        }
-    }
-
+/// Where each target runs and what it starts from: the machine that has the source's
+/// snapshot when it can run the target's agent, else any machine, from HEAD.
+pub(crate) async fn plan_replay(
+    state: &AppState,
+    caller: &Caller,
+    source: &Run,
+    targets: &[ParsedTarget],
+    explicit_worker: Option<&str>,
+) -> sqlx::Result<Vec<PlannedRun>> {
+    let org = caller.org_id();
     let before_commit = db::snapshot_commit(&state.pool, source.id, "before").await?;
     let files_on = match source.worker_id.as_deref().filter(|_| before_commit.is_some()) {
-        Some(w) if db::worker_owner(&state.pool, org, w).await? == caller.user_id() => Some(w.to_string()),
+        Some(w) if db::worker_owner(&state.pool, org, w).await? == caller.user_id() => Some(w),
         _ => None,
     };
-
-    // Resolve each target's machine pin + snapshot commit before opening the transaction.
-    let mut plan: Vec<(&ParsedTarget, Option<String>, Option<String>)> = Vec::with_capacity(targets.len());
-    for t in &targets {
-        let pinned = if let Some(w) = explicit_worker {
-            Some(w.to_string())
-        } else if let Some(ref fw) = files_on {
-            if db::worker_has_agent(&state.pool, org, fw, t.agent).await? {
-                Some(fw.clone())
-            } else {
-                None
-            }
-        } else {
-            None
+    let mut plan = Vec::with_capacity(targets.len());
+    for t in targets {
+        let pinned = match (explicit_worker, files_on) {
+            (Some(w), _) => Some(w),
+            (None, Some(fw)) if db::worker_has_agent(&state.pool, org, fw, t.agent).await? => Some(fw),
+            _ => None,
         };
-        let commit = before_commit
-            .as_ref()
-            .filter(|_| pinned.is_some() && pinned.as_deref() == files_on.as_deref())
-            .cloned();
-        plan.push((t, pinned, commit));
+        let commit = before_commit.clone().filter(|_| pinned.is_some() && pinned == files_on);
+        plan.push(PlannedRun { target: t.clone(), pinned: pinned.map(str::to_string), commit });
     }
-    let entry_agents: Vec<Agent> = std::iter::once(source.agent).chain(targets.iter().map(|t| t.agent)).collect();
-    let pins: Vec<Option<String>> = plan.iter().map(|(_, p, _)| p.clone()).collect();
-    let stored_reviewer = resolve_judge(&state, &caller, reviewer, &entry_agents, &pins).await?.to_stored();
+    Ok(plan)
+}
 
+/// Record the benchmark with `source` as its baseline and queue its candidates. Publish the
+/// returned events once the transaction commits.
+pub(crate) async fn insert_replay(
+    tx: &mut Transaction<'_, Postgres>,
+    caller: &Caller,
+    source: &Run,
+    plan: &[PlannedRun],
+    judge: &ReviewSetting,
+    batch_id: Option<Uuid>,
+) -> sqlx::Result<(Uuid, Vec<RunEvent>)> {
+    let org = caller.org_id();
+    let stored_reviewer = judge.to_stored();
     let benchmark_id = Uuid::new_v4();
-    let mut tx = state.pool.begin().await?;
     sqlx::query(
-        "INSERT INTO benchmarks (id, org_id, source_run_id, repo, task, title, reviewer, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        "INSERT INTO benchmarks (id, org_id, source_run_id, repo, task, title, reviewer, created_by, batch_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(benchmark_id)
     .bind(org)
@@ -355,84 +412,151 @@ async fn replay_run(
     .bind(&source.title)
     .bind(&stored_reviewer)
     .bind(caller.user_id())
-    .execute(&mut *tx)
+    .bind(batch_id)
+    .execute(&mut **tx)
     .await?;
+    sqlx::query("INSERT INTO benchmark_runs (benchmark_id, run_id, is_baseline, position) VALUES ($1, $2, true, 0)")
+        .bind(benchmark_id)
+        .bind(source.id)
+        .execute(&mut **tx)
+        .await?;
 
-    sqlx::query(
-        "INSERT INTO benchmark_runs (benchmark_id, run_id, is_baseline, position)
-         VALUES ($1, $2, true, 0)",
-    )
-    .bind(benchmark_id)
-    .bind(source.id)
-    .execute(&mut *tx)
-    .await?;
-
-    let mut queued_events = Vec::with_capacity(plan.len());
-    for (idx, (t, pinned, commit)) in plan.into_iter().enumerate() {
+    let mut events = Vec::with_capacity(plan.len());
+    for (idx, p) in plan.iter().enumerate() {
         let run_id = Uuid::new_v4();
-        let mode = source.permission_mode.as_deref().map(|m| {
-            if m == sidefleet_core::ASK_MODE && t.agent != Agent::Claude {
-                "plan"
-            } else {
-                m
-            }
-        });
+        let mode = replay_mode(source.permission_mode.as_deref(), batch_id.is_some(), p.target.agent);
         sqlx::query(
-            "INSERT INTO runs (id, task, title, model, repo, status, permission_mode, isolation, pinned_worker_id, agent, forked_from, fork_commit, org_id, effort, created_by, review)
-             VALUES ($1, $2, $3, $4, $5, 'queued', $6, 'worktree', $7, $8, $9, $10, $11, $12, $13, $14)",
+            "INSERT INTO runs (id, task, title, model, repo, status, permission_mode, isolation, pinned_worker_id, agent, forked_from, fork_commit, org_id, effort, created_by, review, context, batch_id)
+             VALUES ($1, $2, $3, $4, $5, 'queued', $6, 'worktree', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
         )
         .bind(run_id)
         .bind(&source.task)
         .bind(&source.title)
-        .bind(&t.model)
+        .bind(&p.target.model)
         .bind(&source.repo)
         .bind(mode)
-        .bind(&pinned)
-        .bind(t.agent.as_str())
+        .bind(&p.pinned)
+        .bind(p.target.agent.as_str())
         .bind(source.id)
-        .bind(&commit)
+        .bind(&p.commit)
         .bind(org)
-        .bind(&t.effort)
+        .bind(&p.target.effort)
         .bind(caller.user_id())
         .bind(&stored_reviewer)
-        .execute(&mut *tx)
+        .bind(REPLAY_NOTE)
+        .bind(batch_id)
+        .execute(&mut **tx)
         .await?;
+        sqlx::query("INSERT INTO benchmark_runs (benchmark_id, run_id, is_baseline, position) VALUES ($1, $2, false, $3)")
+            .bind(benchmark_id)
+            .bind(run_id)
+            .bind((idx + 1) as i32)
+            .execute(&mut **tx)
+            .await?;
+        let payload = json!({
+            "status": "queued",
+            "task": source.task,
+            "benchmark_id": benchmark_id,
+            "forked_from": source.id,
+        });
+        events.push(db::append_event_locked(tx, run_id, "status", &payload).await?);
+    }
+    Ok((benchmark_id, events))
+}
 
-        sqlx::query(
-            "INSERT INTO benchmark_runs (benchmark_id, run_id, is_baseline, position)
-             VALUES ($1, $2, false, $3)",
-        )
-        .bind(benchmark_id)
-        .bind(run_id)
-        .bind((idx + 1) as i32)
-        .execute(&mut *tx)
-        .await?;
+/// Have the judge review the original too, so "as good as the original" compares two
+/// verdicts instead of one verdict and a guess. The benchmark stands without it, so
+/// anything in the way is logged and the page offers "Review baseline" instead.
+pub(crate) async fn judge_original(state: &AppState, caller: &Caller, source: &Run, judge: &ReviewSetting, batch_id: Option<Uuid>) {
+    match judge_original_inner(state, caller, source, judge, batch_id).await {
+        Ok(None) => tracing::info!(run_id = %source.id, "the benchmark's original was reviewed or queued for review"),
+        Ok(Some(why)) => tracing::info!(run_id = %source.id, why, "the benchmark's original was not reviewed"),
+        Err(e) => tracing::warn!(run_id = %source.id, error = %e, "queueing the original's review failed"),
+    }
+}
 
-        let ev = db::append_event_locked(
-            &mut tx,
-            run_id,
-            "status",
-            &json!({
-                "status": "queued",
-                "task": source.task,
-                "benchmark_id": benchmark_id,
-                "forked_from": source.id,
-            }),
-        )
-        .await?;
-        queued_events.push(ev);
+/// Queues the review. Returns why not when it can't be done fairly.
+async fn judge_original_inner(
+    state: &AppState,
+    caller: &Caller,
+    source: &Run,
+    judge: &ReviewSetting,
+    batch_id: Option<Uuid>,
+) -> sqlx::Result<Option<&'static str>> {
+    let ReviewSetting::Agent { agent, model, effort } = judge else { return Ok(Some("no fixed judge")) };
+    let want = Judge { agent: *agent, model: model.clone(), effort: effort.clone() };
+    let org = caller.org_id();
+    if source.status != RunStatus::Succeeded || source.parent_id.is_some() || source.isolation != "worktree" || source.created_by != caller.user_id() {
+        return Ok(Some("not the caller's own finished worktree task"));
+    }
+    let Some(worker_id) = source.worker_id.as_deref() else { return Ok(Some("no machine ran it")) };
+    let Some((machine_name, caps)) = review::worker_info(&state.pool, org, worker_id).await? else {
+        return Ok(Some("its machine is gone"));
+    };
+    let (available, _, _) = review::runnable_reviewers(&state.pool, org, worker_id, &caps).await?;
+    let review::PickOutcome::Picked(picked) = review::pick_judge(source.agent, judge, None, &available) else {
+        return Ok(Some("its machine can't run the judge"));
+    };
+    if picked.fell_back || !judge_is(&want, picked.agent, &picked.model, picked.effort.as_deref()) {
+        return Ok(Some("its machine can't run the judge"));
     }
 
+    let mut tx = state.pool.begin().await?;
+    let Some(root) = db::lock_run(&mut tx, Some(org), source.id).await? else { return Ok(Some("it is gone")) };
+    if root.archived_at.is_some() {
+        return Ok(Some("it is archived"));
+    }
+    if let Some(batch) = batch_id {
+        if !crate::benchmark_batches::still_wanted(&mut tx, batch).await? {
+            return Ok(Some("its batch was stopped"));
+        }
+    }
+    let thread = db::thread_runs_tx(&mut tx, org, root.id).await?;
+    // Another review is fine: this one waits behind it.
+    if thread.iter().any(|r| !r.status.is_terminal() && r.review_of.is_none()) {
+        return Ok(Some("its thread is busy"));
+    }
+    // A later message changed the files the review would run its checks on.
+    if thread.iter().any(|r| r.id != root.id && r.review_of.is_none() && matches!(r.kind.as_str(), "agent" | "restore" | "integrate")) {
+        return Ok(Some("the task had more messages"));
+    }
+    let reviews: Vec<&Run> = thread.iter().filter(|r| r.review_of.is_some()).collect();
+    // This judge's verdict stands if it was a blind one. An ordinary review knew who did the work.
+    let blind: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM runs WHERE review_of = $1 AND org_id = $2 AND blind")
+        .bind(root.id)
+        .bind(org)
+        .fetch_all(&mut *tx)
+        .await?;
+    // (Not one still under way for another batch: that batch can be stopped.)
+    if reviews.iter().any(|r| r.status == RunStatus::Succeeded && blind.contains(&r.id) && judge_is(&want, r.agent, &r.model, r.effort.as_deref())) {
+        return Ok(None);
+    }
+    if reviews.len() >= review::MAX_REVIEWS {
+        return Ok(Some("it was reviewed too many times already"));
+    }
+    let started = review::start_review_tx(
+        &mut tx,
+        org,
+        review::StartReview {
+            work_messages: review::work_messages(&thread),
+            work_run: root.clone(),
+            reviewer: picked,
+            permission_mode: replay_mode(root.permission_mode.as_deref(), batch_id.is_some(), *agent).map(str::to_string),
+            created_by: caller.user_id(),
+            machine_name,
+            base_ref: None,
+            focus: None,
+            blind: true,
+            batch_id,
+        },
+    )
+    .await?;
+    let review::StartOutcome::Started(_, events) = started else { return Ok(Some("the review could not be queued")) };
     tx.commit().await?;
-
-    for ev in queued_events {
+    for ev in events {
         state.events.publish(ev);
     }
-
-    let detail = load_benchmark(&state, org, benchmark_id)
-        .await?
-        .ok_or_else(|| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "benchmark not found after create".into()))?;
-    Ok((StatusCode::CREATED, Json(detail)))
+    Ok(None)
 }
 
 async fn create_benchmark(
@@ -517,7 +641,7 @@ async fn create_benchmark(
     for (idx, (t, run_id)) in targets.iter().zip(run_ids.iter().copied()).enumerate() {
         let mode = permission_mode.map(|m| {
             if m == sidefleet_core::ASK_MODE && t.agent != Agent::Claude {
-                "plan"
+                "acceptEdits"
             } else {
                 m
             }
@@ -602,27 +726,20 @@ async fn list_benchmarks(
     let limit = q.limit.unwrap_or(DEFAULT_BENCHMARKS_LIMIT).clamp(1, MAX_BENCHMARKS_LIMIT);
     let repo = q.repo.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
-    let ids: Vec<Uuid> = match repo {
-        Some(r) => {
-            sqlx::query_scalar(
-                "SELECT id FROM benchmarks WHERE org_id = $1 AND repo = $2 ORDER BY created_at DESC LIMIT $3",
-            )
-            .bind(org)
-            .bind(r)
-            .bind(limit)
-            .fetch_all(&state.pool)
-            .await?
-        }
-        None => {
-            sqlx::query_scalar(
-                "SELECT id FROM benchmarks WHERE org_id = $1 ORDER BY created_at DESC LIMIT $2",
-            )
-            .bind(org)
-            .bind(limit)
-            .fetch_all(&state.pool)
-            .await?
-        }
-    };
+    // A batch the limit cuts through comes whole, or its card would miss tasks that still run.
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "WITH latest AS (SELECT id, batch_id FROM benchmarks
+                          WHERE org_id = $1 AND ($2::text IS NULL OR repo = $2) ORDER BY created_at DESC, id LIMIT $3)
+         SELECT id FROM benchmarks
+          WHERE org_id = $1 AND ($2::text IS NULL OR repo = $2)
+            AND (id IN (SELECT id FROM latest) OR batch_id IN (SELECT batch_id FROM latest WHERE batch_id IS NOT NULL))
+          ORDER BY created_at DESC, id",
+    )
+    .bind(org)
+    .bind(repo)
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await?;
 
     let overrides = load_price_overrides(&state.pool, org).await?;
     let mut out = Vec::with_capacity(ids.len());
@@ -650,6 +767,14 @@ async fn delete_benchmark(
     Extension(caller): Extension<Caller>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
+    let batch: Option<Option<Uuid>> = sqlx::query_scalar("SELECT batch_id FROM benchmarks WHERE id = $1 AND org_id = $2")
+        .bind(id)
+        .bind(caller.org_id())
+        .fetch_optional(&state.pool)
+        .await?;
+    if batch.flatten().is_some() {
+        return Err(ApiError(StatusCode::CONFLICT, "this task is part of a batch replay; remove the whole batch instead".into()));
+    }
     let res = sqlx::query("DELETE FROM benchmarks WHERE id = $1 AND org_id = $2")
         .bind(id)
         .bind(caller.org_id())
@@ -661,7 +786,7 @@ async fn delete_benchmark(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn load_price_overrides(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap<String, ModelRate>> {
+pub(crate) async fn load_price_overrides(pool: &PgPool, org: Uuid) -> sqlx::Result<HashMap<String, ModelRate>> {
     let rows = sqlx::query(
         "SELECT model, input_per_m, output_per_m, cache_read_m, cache_write_m
          FROM usage_price_overrides WHERE org_id = $1",
@@ -694,15 +819,17 @@ async fn load_benchmark(state: &AppState, org: Uuid, id: Uuid) -> sqlx::Result<O
     load_benchmark_with_overrides(state, org, id, &overrides).await
 }
 
-async fn load_benchmark_with_overrides(
+pub(crate) async fn load_benchmark_with_overrides(
     state: &AppState,
     org: Uuid,
     id: Uuid,
     overrides: &HashMap<String, ModelRate>,
 ) -> sqlx::Result<Option<BenchmarkDetail>> {
     let Some(b) = sqlx::query(
-        "SELECT id, source_run_id, repo, task, title, reviewer, created_at
-         FROM benchmarks WHERE id = $1 AND org_id = $2",
+        "SELECT id, source_run_id, repo, task, title, reviewer, created_at, batch_id,
+                CASE WHEN b.batch_id IS NOT NULL
+                     THEN (SELECT count(*) FROM benchmarks o WHERE o.batch_id = b.batch_id AND o.org_id = b.org_id) END AS batch_size
+         FROM benchmarks b WHERE id = $1 AND org_id = $2",
     )
     .bind(id)
     .bind(org)
@@ -726,9 +853,17 @@ async fn load_benchmark_with_overrides(
     .fetch_all(&state.pool)
     .await?;
 
+    let judge = match ReviewSetting::from_stored(b.get::<Option<Value>, _>("reviewer").as_ref()) {
+        ReviewSetting::Agent { agent, model, effort } => Some(Judge { agent, model, effort }),
+        _ => None,
+    };
+    let judge_agent = judge.as_ref().map(|j| j.agent.as_str());
+    let judge_model = judge.as_ref().map(|j| if j.model.is_empty() { db::default_model(j.agent) } else { j.model.as_str() });
+
     let mut entries = Vec::with_capacity(run_rows.len());
     // Per entry: the tree it started from, whether it's a replay fork, and whether the fork had a snapshot.
     let mut starts: Vec<(Option<String>, bool, bool)> = Vec::with_capacity(run_rows.len());
+    let mut review_efforts: Vec<Option<String>> = Vec::new();
     for rr in run_rows {
         let run_id: Uuid = rr.get("run_id");
         let is_baseline: bool = rr.get("is_baseline");
@@ -749,18 +884,27 @@ async fn load_benchmark_with_overrides(
             _ => None,
         };
 
-        // Latest cross-model review for this work run.
+        // The judge's latest review of this work run, a blind one first, else anyone's.
         let review_row = sqlx::query(
-            "SELECT id, status, agent, model, verdict
+            "SELECT id, status, agent, model, effort, verdict, blind
              FROM runs
              WHERE org_id = $1 AND review_of = $2
-             ORDER BY created_at DESC LIMIT 1",
+             ORDER BY COALESCE(blind AND agent = $3 AND model = $4 AND effort IS NOT DISTINCT FROM $5, false) DESC,
+                      COALESCE(agent = $3 AND model = $4, false) DESC,
+                      -- Another batch judging the same original again doesn't undo the verdict there is.
+                      (blind AND status = 'succeeded') DESC, (blind AND status IN ('queued', 'running')) DESC,
+                      created_at DESC LIMIT 1",
         )
         .bind(org)
         .bind(run_id)
+        .bind(judge_agent)
+        .bind(judge_model)
+        .bind(judge.as_ref().and_then(|j| j.effort.as_deref()))
         .fetch_optional(&state.pool)
         .await?;
 
+        let review_effort: Option<String> = review_row.as_ref().and_then(|rv| rv.get("effort"));
+        let review_blind = review_row.as_ref().is_some_and(|rv| rv.get("blind"));
         let (review_run_id, review_status, review_agent, review_model, verdict) = match review_row {
             Some(rv) => {
                 let rv_status: String = rv.get("status");
@@ -797,6 +941,7 @@ async fn load_benchmark_with_overrides(
             review_status,
             review_agent,
             review_model,
+            review_blind,
             verdict,
             input_tokens,
             output_tokens,
@@ -812,19 +957,17 @@ async fn load_benchmark_with_overrides(
             self_judged: false,
             same_start: None,
         });
+        review_efforts.push(review_effort);
         starts.push((start_tree(&state.pool, run_id).await?, forked_from.is_some(), fork_commit.is_some()));
     }
 
-    let judge = match review::ReviewSetting::from_stored(b.get::<Option<Value>, _>("reviewer").as_ref()) {
-        review::ReviewSetting::Agent { agent, model, effort } => Some(Judge { agent, model, effort }),
-        _ => None,
-    };
     let base_tree = entries.iter().zip(&starts).find(|(e, _)| e.is_baseline).and_then(|(_, s)| s.0.clone());
-    for (e, (tree, is_replay, forked)) in entries.iter_mut().zip(starts) {
+    for ((e, effort), (tree, is_replay, forked)) in entries.iter_mut().zip(review_efforts).zip(starts) {
         e.same_start = same_start(e.is_baseline, base_tree.as_deref(), tree.as_deref(), is_replay, forked);
         if let (Some(ra), Some(rm)) = (e.review_agent, e.review_model.as_deref()) {
-            e.self_judged = ra == e.agent && rm == e.model;
-            e.judge_matches = judge.as_ref().map(|j| judge_is(j, ra, rm));
+            let own = if e.model.is_empty() { db::default_model(e.agent) } else { e.model.as_str() };
+            e.self_judged = ra == e.agent && rm == own;
+            e.judge_matches = judge.as_ref().map(|j| judge_is(j, ra, rm, effort.as_deref()));
         }
     }
     let mut reviewers: Vec<(Agent, &str)> = entries
@@ -845,6 +988,8 @@ async fn load_benchmark_with_overrides(
         reviewer: b.get("reviewer"),
         judge,
         judges_differ,
+        batch_id: b.get("batch_id"),
+        batch_size: b.get("batch_size"),
         created_at: b.get("created_at"),
         entries,
     }))
@@ -852,9 +997,17 @@ async fn load_benchmark_with_overrides(
 
 /// Whether `model` from a review run is the judge's model (an empty judge model
 /// means the agent's default).
-fn judge_is(judge: &Judge, agent: Agent, model: &str) -> bool {
+fn judge_is(judge: &Judge, agent: Agent, model: &str, effort: Option<&str>) -> bool {
     let want = if judge.model.is_empty() { db::default_model(judge.agent) } else { judge.model.as_str() };
-    judge.agent == agent && want == model
+    let set = |e: Option<&str>| e.filter(|e| !e.is_empty()).map(str::to_string);
+    judge.agent == agent && want == model && set(judge.effort.as_deref()) == set(effort)
+}
+
+/// The permission mode for `agent` to redo or judge a task made in `mode`. "Ask me" only works
+/// with Claude Code, and nobody watches a batch to answer it. It lets the agent edit without
+/// asking, so that is what the others get; plan mode couldn't change a file or run the checks.
+fn replay_mode(mode: Option<&str>, batch: bool, agent: Agent) -> Option<&str> {
+    mode.map(|m| if m == sidefleet_core::ASK_MODE && (batch || agent != Agent::Claude) { "acceptEdits" } else { m })
 }
 
 /// Whether an entry started from the baseline's files. Trees compare exactly when
@@ -1308,4 +1461,29 @@ async fn build_preferences_jsonl(
         body.push('\n');
     }
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_judge_is_an_agent_a_model_and_an_effort() {
+        let judge = Judge { agent: Agent::Claude, model: String::new(), effort: Some("high".into()) };
+        assert!(judge_is(&judge, Agent::Claude, "sonnet", Some("high")), "no model means the default one");
+        assert!(!judge_is(&judge, Agent::Claude, "sonnet", Some("low")));
+        assert!(!judge_is(&judge, Agent::Claude, "opus", Some("high")));
+        let plain = Judge { effort: None, ..judge };
+        assert!(judge_is(&plain, Agent::Claude, "sonnet", Some("")));
+        assert!(!judge_is(&plain, Agent::Claude, "sonnet", Some("high")));
+    }
+
+    #[test]
+    fn nobody_answers_ask_me_in_a_batch() {
+        assert_eq!(replay_mode(Some("ask"), false, Agent::Claude), Some("ask"));
+        assert_eq!(replay_mode(Some("ask"), true, Agent::Claude), Some("acceptEdits"));
+        assert_eq!(replay_mode(Some("ask"), false, Agent::Codex), Some("acceptEdits"));
+        assert_eq!(replay_mode(Some("bypassPermissions"), true, Agent::Codex), Some("bypassPermissions"));
+        assert_eq!(replay_mode(None, true, Agent::Codex), None);
+    }
 }

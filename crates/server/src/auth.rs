@@ -144,12 +144,12 @@ pub fn scope_allows(scope: Scope, method: &Method, path: &str) -> bool {
     let seg: Vec<&str> = path.trim_matches('/').split('/').collect();
     let need = match (method, seg.as_slice()) {
         (&Method::GET, ["v1", "runs"] | ["v1", "runs", _] | ["v1", "runs", _, "thread" | "events" | "approvals" | "summary"]) => Scope::Read,
-        (&Method::GET, ["v1", "images" | "files" | "pages", _] | ["v1", "workers"] | ["v1", "repos"] | ["v1", "project-icons" | "project-settings"] | ["v1", "pull-requests"] | ["v1", "usage"] | ["v1", "benchmarks"] | ["v1", "benchmarks", _] | ["v1", "export", "trajectories"]) => Scope::Read,
+        (&Method::GET, ["v1", "images" | "files" | "pages", _] | ["v1", "workers"] | ["v1", "repos"] | ["v1", "project-icons" | "project-settings"] | ["v1", "pull-requests"] | ["v1", "usage"] | ["v1", "benchmarks"] | ["v1", "benchmarks", _] | ["v1", "benchmarks", "batches", _] | ["v1", "export", "trajectories"]) => Scope::Read,
         (&Method::POST, ["v1", "pull-requests", "refresh"]) => Scope::Read,
         (&Method::PUT, ["v1", "project-icons" | "project-settings"]) => Scope::Tasks,
         (&Method::PUT, ["v1", "runs", _, "review"]) => Scope::Tasks,
-        (&Method::DELETE, ["v1", "benchmarks", _]) => Scope::Tasks,
-        (&Method::POST, ["v1", "benchmarks"]) => Scope::Tasks,
+        (&Method::DELETE, ["v1", "benchmarks", _] | ["v1", "benchmarks", "batches", _]) => Scope::Tasks,
+        (&Method::POST, ["v1", "benchmarks"] | ["v1", "benchmarks", "batches"] | ["v1", "benchmarks", "batches", _, "stop"]) => Scope::Tasks,
         (&Method::POST, ["v1", "runs"] | ["v1", "runs", _, "messages" | "stop" | "start-now" | "restore" | "fork" | "replay" | "pr" | "archive" | "snooze" | "pin" | "review" | "fix"]) => Scope::Tasks,
         (&Method::POST, ["v1", "runs", _, "pr", "check"]) => Scope::Tasks,
         (&Method::POST, ["v1", "runs", _, "pr", "merge"]) => Scope::Full,
@@ -286,6 +286,15 @@ mod tests {
         assert!(ok(Scope::Tasks, Method::PUT, &format!("{run}/review")));
         assert!(ok(Scope::Tasks, Method::POST, &format!("{run}/review")));
         assert!(ok(Scope::Tasks, Method::POST, &format!("{run}/fix")));
+        assert!(ok(Scope::Read, Method::GET, "/v1/benchmarks/replayable"));
+        assert!(ok(Scope::Read, Method::GET, "/v1/benchmarks/batches/x"));
+        for (m, p) in [
+            (Method::POST, "/v1/benchmarks/batches"),
+            (Method::POST, "/v1/benchmarks/batches/x/stop"),
+            (Method::DELETE, "/v1/benchmarks/batches/x"),
+        ] {
+            assert!(!ok(Scope::Read, m.clone(), p) && ok(Scope::Tasks, m.clone(), p), "{m} {p}");
+        }
         for (m, p) in [
             (Method::GET, "/v1/setup"),
             (Method::GET, "/v1/api-tokens"),

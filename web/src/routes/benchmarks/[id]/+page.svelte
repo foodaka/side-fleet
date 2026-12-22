@@ -107,7 +107,7 @@
 			// Use the benchmark's judge, so the baseline's verdict compares with the others.
 			const judge = benchmark?.judge;
 			const body =
-				judge && judge.agent !== baseline.agent ? { agent: judge.agent, model: judge.model || undefined, effort: judge.effort } : {};
+				judge && judge.agent !== baseline.agent ? { agent: judge.agent, model: judge.model || undefined, effort: judge.effort, blind: true } : { blind: true };
 			await api(`/v1/runs/${baseline.run_id}/review`, { method: 'POST', body: JSON.stringify(body) });
 			toast.success('Review started on baseline');
 			await load();
@@ -162,8 +162,8 @@
 
 <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-4 py-6 sm:px-6">
 	<div class="flex items-center justify-between gap-2">
-		<a href="#/benchmarks" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
-			<ArrowLeft class="size-3.5" />All benchmarks
+		<a href={benchmark?.batch_id ? `#/benchmarks/batches/${benchmark.batch_id}` : '#/benchmarks'} class="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+			<ArrowLeft class="size-3.5" />{benchmark?.batch_id ? `All ${benchmark.batch_size ?? ''} replayed tasks` : 'All benchmarks'}
 		</a>
 		<div class="flex items-center gap-1.5">
 			<DropdownMenu.Root>
@@ -195,9 +195,12 @@
 			<Button variant="ghost" size="icon" class="size-8" aria-label="Refresh" onclick={() => void load()}>
 				<RefreshCw class="size-4 {loading ? 'animate-spin' : ''}" />
 			</Button>
-			<Button variant="ghost" size="icon" class="size-8 text-muted-foreground hover:text-destructive" aria-label="Delete benchmark" disabled={deleting} onclick={remove}>
-				<Trash2 class="size-4" />
-			</Button>
+			<!-- A replayed batch is removed as a whole, from its own page. -->
+			{#if !benchmark?.batch_id}
+				<Button variant="ghost" size="icon" class="size-8 text-muted-foreground hover:text-destructive" aria-label="Delete benchmark" disabled={deleting} onclick={remove}>
+					<Trash2 class="size-4" />
+				</Button>
+			{/if}
 		</div>
 	</div>
 
@@ -233,7 +236,7 @@
 			{#if benchmark.judge}
 				<div class="flex items-center gap-1.5 text-xs text-muted-foreground">
 					<Gavel class="size-3.5 shrink-0" />
-					<span>Every entry is reviewed by <span class="font-medium text-foreground">{reviewerLabel(benchmark.judge.agent, benchmark.judge.model)}</span></span>
+					<span>Every entry is reviewed by <span class="font-medium text-foreground">{reviewerLabel(benchmark.judge.agent, benchmark.judge.model)}</span>, which isn't told who did the work</span>
 				</div>
 			{/if}
 		</header>

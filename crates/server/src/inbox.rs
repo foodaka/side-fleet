@@ -230,8 +230,13 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
                 ul.payload->>'until' AS limit_until
          FROM runs root
          CROSS JOIN LATERAL (
-             SELECT id, agent, status, kind, moved_from, review_of, verdict, created_at, finished_at FROM runs l
-             WHERE l.id = root.id OR l.parent_id = root.id ORDER BY l.created_at DESC LIMIT 1) l
+             SELECT id, agent, status, kind, moved_from, review_of, verdict, created_at, finished_at, batch_id,
+                    EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = l.id AND a.status = 'pending' AND a.expires_at > now()) AS asks
+             FROM runs l WHERE (l.id = root.id OR l.parent_id = root.id)
+               -- A batch judging this task says nothing about whether you've dealt with it.
+               AND (l.batch_id IS NULL OR l.review_of IS NULL
+                    OR EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = l.id AND a.status = 'pending' AND a.expires_at > now()))
+             ORDER BY l.created_at DESC LIMIT 1) l
          LEFT JOIN LATERAL (
              SELECT payload, at FROM run_events e WHERE e.run_id = l.id AND e.kind = 'status' ORDER BY e.seq DESC LIMIT 1) se ON true
          LEFT JOIN LATERAL (
@@ -242,6 +247,8 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
          WHERE root.parent_id IS NULL AND root.org_id = $1 AND root.archived_at IS NULL
            AND ($2::uuid IS NULL OR root.id = $2)
            AND coalesce(l.finished_at, l.created_at) > now() - make_interval(days => $3)
+           -- Ten replays finishing overnight aren't ten tasks waiting on someone; one that needs an approval is.
+           AND (l.batch_id IS NULL OR l.asks)
          ORDER BY status_at DESC LIMIT $4",
     )
     .bind(org)

@@ -64,6 +64,7 @@ async fn fix_run(
         caller.user_id(),
         update.as_deref(),
         None,
+        false,
     )
     .await?;
     match outcome {

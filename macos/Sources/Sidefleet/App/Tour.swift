@@ -71,6 +71,8 @@ enum Tour {
                 ("benchmark-detail", .benchmark("demo-benchmark-1")),
                 // An older benchmark whose entries had different reviewers: the notice and a caveat.
                 ("benchmark-mixed-reviewers", .benchmark("demo-benchmark-2")),
+                // Six past tasks replayed on two models: one holds up, one falls short.
+                ("benchmark-batch", .benchmarkBatch("demo-batch-1")),
                 ("rooms", .rooms),
                 ("room", .room("room-applepay")),
                 ("team", .team),

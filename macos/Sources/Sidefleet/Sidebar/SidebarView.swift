@@ -441,6 +441,7 @@ struct SidebarView: View {
     private var inBenchmarks: Bool {
         if case .benchmarks = stores.route { return true }
         if case .benchmark = stores.route { return true }
+        if case .benchmarkBatch = stores.route { return true }
         return false
     }
 

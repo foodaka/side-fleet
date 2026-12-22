@@ -58,6 +58,8 @@ public struct BenchmarkEntry: Sendable, Hashable, Decodable, Identifiable {
     public var reviewStatus: RunStatus?
     public var reviewAgent: AgentID?
     public var reviewModel: String?
+    /// The reviewer wasn't told who did the work. Only these verdicts count in a batch.
+    public var reviewBlind: Bool?
     public var verdict: BenchmarkVerdict?
     public var inputTokens: Int64
     public var outputTokens: Int64
@@ -96,6 +98,7 @@ public struct BenchmarkEntry: Sendable, Hashable, Decodable, Identifiable {
         case reviewStatus = "review_status"
         case reviewAgent = "review_agent"
         case reviewModel = "review_model"
+        case reviewBlind = "review_blind"
         case verdict
         case inputTokens = "input_tokens"
         case outputTokens = "output_tokens"
@@ -110,6 +113,15 @@ public struct BenchmarkEntry: Sendable, Hashable, Decodable, Identifiable {
         case judgeMatches = "judge_matches"
         case selfJudged = "self_judged"
         case sameStart = "same_start"
+    }
+
+    /// Why a batch doesn't count this entry's verdict, or nil when it does. Mirrors `outcome`
+    /// in the server's benchmark_batches.rs.
+    public var leftOut: String? {
+        if sameStart == false { return "It started from different files than the original." }
+        guard verdict != nil else { return nil }
+        if judgeMatches == false { return "Another reviewer judged it, not the judge of this replay." }
+        return reviewBlind == true ? nil : "Its reviewer knew who did the work."
     }
 
     /// Why this entry's verdict might not compare with the others, or nil when it does: it
@@ -159,6 +171,9 @@ public struct BenchmarkDetail: Sendable, Hashable, Decodable, Identifiable {
     public var judge: BenchmarkJudge?
     /// The finished reviews came from more than one agent or model.
     public var judgesDiffer: Bool?
+    /// The batch it was started in, when several tasks were replayed at once, and that batch's size.
+    public var batchId: String?
+    public var batchSize: Int?
     public var createdAt: String
     public var entries: [BenchmarkEntry]
 
@@ -175,6 +190,8 @@ public struct BenchmarkDetail: Sendable, Hashable, Decodable, Identifiable {
         case sourceRunId = "source_run_id"
         case repo, task, title, reviewer, judge
         case judgesDiffer = "judges_differ"
+        case batchId = "batch_id"
+        case batchSize = "batch_size"
         case createdAt = "created_at"
         case entries
     }

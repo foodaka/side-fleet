@@ -124,6 +124,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::titles::router())
         .merge(crate::usage::router())
         .merge(crate::benchmarks::router())
+        .merge(crate::benchmark_batches::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_dev));
 
     let worker = Router::new()
@@ -1405,6 +1406,8 @@ async fn start_run_review(
             base_ref,
             work_messages,
             focus,
+            blind: req.blind,
+            batch_id: None,
         },
     )
     .await?

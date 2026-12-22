@@ -4,6 +4,7 @@
 pub mod approvals;
 pub mod attention;
 pub mod auth;
+pub mod benchmark_batches;
 pub mod benchmarks;
 pub mod chat_updates;
 pub mod claims;

@@ -29,7 +29,7 @@ public final class BenchmarksStore {
         requestSeq += 1
         batchSeq += 1
         repoFilter = ""
-        (repos, items, selected, batch, error) = ([], [], nil, nil, nil)
+        (repos, items, selected, batch, error, batchError) = ([], [], nil, nil, nil, nil)
         loading = false
     }
 

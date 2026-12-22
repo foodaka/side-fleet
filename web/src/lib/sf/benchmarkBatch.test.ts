@@ -39,7 +39,9 @@ test('models that hold up come first, then the cheaper one', () => {
 test('the notes say what the answer leaves out', () => {
 	assert.equal(footnote(s()), '');
 	assert.match(footnote(s({ left_out: 3 })), /^3 left out/);
-	assert.match(footnote(s({ time_tasks: 8 })), /cover the 8 tasks/);
+	assert.equal(footnote(s({ cost_tasks: 8, time_tasks: 8 })), 'Cost and time cover the 8 tasks where both sides have them.');
+	assert.equal(footnote(s({ cost_tasks: 2 })), 'Cost covers the 2 tasks where both sides have one.');
+	assert.equal(footnote(s({ cost_tasks: 0, time_tasks: 9 })), 'Time covers the 9 tasks where both sides have one.');
 	assert.match(footnote(s({ original_self_judged: true })), /favour them/);
 });
 

@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sidefleet_core::{Agent, Capabilities, RunStatus};
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::auth::Caller;
@@ -41,6 +41,16 @@ pub fn router() -> Router<AppState> {
 /// Whether a batch queued this run: a replay, its review, or the judge's review of an original.
 pub(crate) async fn is_batch_run(pool: &PgPool, run_id: Uuid) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT batch_id IS NOT NULL FROM runs WHERE id = $1").bind(run_id).fetch_one(pool).await
+}
+
+/// Whether the batch may still queue runs: false once someone stopped or removed it. Holds
+/// off a stop until `tx` ends, so the stop sees whatever `tx` queued.
+pub(crate) async fn still_wanted(tx: &mut Transaction<'_, Postgres>, batch: Uuid) -> sqlx::Result<bool> {
+    let stopped: Option<bool> = sqlx::query_scalar("SELECT stopped_at IS NOT NULL FROM benchmarks WHERE batch_id = $1 ORDER BY id LIMIT 1 FOR SHARE")
+        .bind(batch)
+        .fetch_optional(&mut **tx)
+        .await?;
+    Ok(stopped == Some(false))
 }
 
 /// A past task that can be replayed from exactly where it started.
@@ -196,10 +206,7 @@ fn standing(benchmarks: &[BenchmarkDetail], candidate: &BenchmarkEntry) -> Stand
                 s.left_out += 1;
                 continue;
             }
-            Outcome::Failed => {
-                s.failed += 1;
-                false
-            }
+            Outcome::Failed => false,
             Outcome::Judged { shipped } => shipped,
         };
         s.judged += 1;
@@ -220,6 +227,7 @@ fn standing(benchmarks: &[BenchmarkDetail], candidate: &BenchmarkEntry) -> Stand
         s.original_self_judged |= original.self_judged;
         // Crashing after a second is neither fast nor cheap.
         if mine == Outcome::Failed {
+            s.failed += 1;
             continue;
         }
         s.self_judged |= e.self_judged;
@@ -452,8 +460,14 @@ async fn own_batch(state: &AppState, caller: &Caller, id: Uuid) -> Result<(), Ap
 
 /// Stop everything the batch still has queued or running.
 async fn stop_all(state: &AppState, org: Uuid, id: Uuid) -> sqlx::Result<()> {
-    // A replay that finishes in the meantime queues its review, so look again.
-    for _ in 0..3 {
+    // From here on a replay that finishes doesn't queue its review.
+    sqlx::query("UPDATE benchmarks SET stopped_at = COALESCE(stopped_at, now()) WHERE batch_id = $1 AND org_id = $2")
+        .bind(id)
+        .bind(org)
+        .execute(&state.pool)
+        .await?;
+    // One that runs into a usage limit in the meantime is queued again, so look twice.
+    for _ in 0..2 {
         let runs: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM runs WHERE batch_id = $1 AND org_id = $2 AND status IN ('queued', 'running') AND NOT stop_requested",
         )
@@ -576,6 +590,10 @@ mod tests {
         b[5].entries[0].review_blind = false;
         let s = &standings(&b)[0];
         assert_eq!((s.judged, s.shipped, s.failed, s.left_out, s.paired, s.original_shipped), (4, 3, 1, 5, 3, 3));
+        // A crash on a task whose original wasn't judged is left out, not counted twice.
+        b[5].entries[1].status = RunStatus::Failed;
+        let s2 = &standings(&b)[0];
+        assert_eq!((s2.failed, s2.left_out, s2.paired), (1, 5, 3));
         // Failing in a second made it neither faster nor cheaper.
         assert_eq!((s.cost_tasks, s.time_tasks), (2, 2));
         assert_eq!(s.outcome, "too_few");

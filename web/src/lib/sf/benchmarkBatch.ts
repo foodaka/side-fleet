@@ -63,8 +63,14 @@ export function footnote(s: StandingFacts): string {
 	const notes: string[] = [];
 	if (s.failed) notes.push(`${s.failed} failed to finish and count as not shipped.`);
 	if (s.left_out) notes.push(`${s.left_out} left out: not judged on both sides, or not a fair comparison.`);
-	const finished = Math.min(s.cost_tasks || Infinity, s.time_tasks || Infinity);
-	if (finished < s.paired) notes.push(`Cost and time cover the ${tasks(finished)} where both sides have them.`);
+	// Only what is shown: without any costs or times there is nothing to explain.
+	const cost = s.cost_tasks && s.cost_tasks < s.paired ? s.cost_tasks : 0;
+	const time = s.time_tasks && s.time_tasks < s.paired ? s.time_tasks : 0;
+	if (cost && cost === time) notes.push(`Cost and time cover the ${tasks(cost)} where both sides have them.`);
+	else {
+		if (cost) notes.push(`Cost covers the ${tasks(cost)} where both sides have one.`);
+		if (time) notes.push(`Time covers the ${tasks(time)} where both sides have one.`);
+	}
 	if (s.self_judged) notes.push('The judge is this same model, so take its verdicts with care.');
 	if (s.original_self_judged) notes.push('The judge is the same model that did some of your originals, so it may favour them.');
 	return notes.join(' ');

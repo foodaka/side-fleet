@@ -40,7 +40,8 @@ Migration `0050_benchmarks.sql`:
   shape as `runs.review`), `created_by`, `created_at`.
 - `benchmark_runs`: `(benchmark_id, run_id)` primary key, `is_baseline` boolean, `position` int.
 
-Migration `0051_benchmark_batches.sql` adds `benchmarks.batch_id`. A batch is ordinary benchmarks
+Migration `0051_benchmark_batches.sql` adds `benchmarks.batch_id`, and `benchmarks.stopped_at` for when
+someone stops the batch. A batch is ordinary benchmarks
 that share it, with the same candidates in the same positions and one judge. The runs a batch queues
 (replays, their reviews, the reviews of the originals) carry the same `runs.batch_id`, and
 `runs.blind` marks reviews whose reviewer wasn't told who did the work.
@@ -77,15 +78,16 @@ No worker changes are required.
   their own worktree, changed files, and have a `before` snapshot. Plan mode, archived, forked and
   room tasks, tasks with attachments, and replays themselves don't count.
 - **Before it starts:** every task's machine must have the models' agents and be able to run the judge,
-  or the request is refused. A task made in "Ask me" mode is replayed in `acceptEdits`, since nobody
-  is watching to answer.
+  or the request is refused. A task made in "Ask me" mode is replayed and judged in `acceptEdits`,
+  since nobody is watching to answer.
 - **How the answer is counted:** only tasks with a blind verdict on both sides are compared
   (`paired`). A replay that failed to finish counts as not shipped, and its cost and time are left
   out. Stopped, unjudged or unfair ones are left out and the
   page says how many. The `outcome` is `running`, `too_few` (under 5 paired tasks), `holds_up` (shipped
   at least as many as the originals and at least half) or `falls_short`.
 - **Staying out of the way:** queued batch work is claimed after everything else and doesn't count
-  against the plan's active-run limit. It stays out of the inbox (unless an approval is waiting), chat
+  against the plan's active-run limit. The one exception is the review of an original that someone has
+  since sent a message to: it goes first, so the message doesn't wait for the batch. Batch work stays out of the inbox (unless an approval is waiting), chat
   updates and the task list (unless running, pinned or carried on).
 - **Side effects:** replays are told not to push, open pull requests or deploy. That is an
   instruction to the agent, not something Sidefleet enforces.

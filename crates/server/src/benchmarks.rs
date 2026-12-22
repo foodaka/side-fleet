@@ -424,15 +424,7 @@ pub(crate) async fn insert_replay(
     let mut events = Vec::with_capacity(plan.len());
     for (idx, p) in plan.iter().enumerate() {
         let run_id = Uuid::new_v4();
-        // "Ask me" only works with Claude Code, and nobody watches a batch to answer it. It accepts
-        // edits without asking, so that is what the others get; plan mode couldn't change a file.
-        let mode = source.permission_mode.as_deref().map(|m| {
-            if m == sidefleet_core::ASK_MODE && (batch_id.is_some() || p.target.agent != Agent::Claude) {
-                "acceptEdits"
-            } else {
-                m
-            }
-        });
+        let mode = replay_mode(source.permission_mode.as_deref(), batch_id.is_some(), p.target.agent);
         sqlx::query(
             "INSERT INTO runs (id, task, title, model, repo, status, permission_mode, isolation, pinned_worker_id, agent, forked_from, fork_commit, org_id, effort, created_by, review, context, batch_id)
              VALUES ($1, $2, $3, $4, $5, 'queued', $6, 'worktree', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
@@ -505,7 +497,7 @@ async fn judge_original_inner(
     let review::PickOutcome::Picked(picked) = review::pick_judge(source.agent, judge, None, &available) else {
         return Ok(Some("its machine can't run the judge"));
     };
-    if picked.fell_back || !judge_is(&want, picked.agent, &picked.model) {
+    if picked.fell_back || !judge_is(&want, picked.agent, &picked.model, picked.effort.as_deref()) {
         return Ok(Some("its machine can't run the judge"));
     }
 
@@ -513,6 +505,11 @@ async fn judge_original_inner(
     let Some(root) = db::lock_run(&mut tx, Some(org), source.id).await? else { return Ok(Some("it is gone")) };
     if root.archived_at.is_some() {
         return Ok(Some("it is archived"));
+    }
+    if let Some(batch) = batch_id {
+        if !crate::benchmark_batches::still_wanted(&mut tx, batch).await? {
+            return Ok(Some("its batch was stopped"));
+        }
     }
     let thread = db::thread_runs_tx(&mut tx, org, root.id).await?;
     // Another review is fine: this one waits behind it.
@@ -530,9 +527,8 @@ async fn judge_original_inner(
         .bind(org)
         .fetch_all(&mut *tx)
         .await?;
-    if reviews.iter().any(|r| {
-        (r.status == RunStatus::Succeeded || !r.status.is_terminal()) && blind.contains(&r.id) && judge_is(&want, r.agent, &r.model) && r.effort == want.effort
-    }) {
+    // (Not one still under way for another batch: that batch can be stopped.)
+    if reviews.iter().any(|r| r.status == RunStatus::Succeeded && blind.contains(&r.id) && judge_is(&want, r.agent, &r.model, r.effort.as_deref())) {
         return Ok(None);
     }
     if reviews.len() >= review::MAX_REVIEWS {
@@ -545,7 +541,7 @@ async fn judge_original_inner(
             work_messages: review::work_messages(&thread),
             work_run: root.clone(),
             reviewer: picked,
-            permission_mode: root.permission_mode.clone(),
+            permission_mode: replay_mode(root.permission_mode.as_deref(), batch_id.is_some(), *agent).map(str::to_string),
             created_by: caller.user_id(),
             machine_name,
             base_ref: None,
@@ -867,6 +863,7 @@ pub(crate) async fn load_benchmark_with_overrides(
     let mut entries = Vec::with_capacity(run_rows.len());
     // Per entry: the tree it started from, whether it's a replay fork, and whether the fork had a snapshot.
     let mut starts: Vec<(Option<String>, bool, bool)> = Vec::with_capacity(run_rows.len());
+    let mut review_efforts: Vec<Option<String>> = Vec::new();
     for rr in run_rows {
         let run_id: Uuid = rr.get("run_id");
         let is_baseline: bool = rr.get("is_baseline");
@@ -889,11 +886,14 @@ pub(crate) async fn load_benchmark_with_overrides(
 
         // The judge's latest review of this work run, a blind one first, else anyone's.
         let review_row = sqlx::query(
-            "SELECT id, status, agent, model, verdict, blind
+            "SELECT id, status, agent, model, effort, verdict, blind
              FROM runs
              WHERE org_id = $1 AND review_of = $2
              ORDER BY COALESCE(blind AND agent = $3 AND model = $4 AND effort IS NOT DISTINCT FROM $5, false) DESC,
-                      COALESCE(agent = $3 AND model = $4, false) DESC, created_at DESC LIMIT 1",
+                      COALESCE(agent = $3 AND model = $4, false) DESC,
+                      -- Another batch judging the same original again doesn't undo the verdict there is.
+                      (blind AND status = 'succeeded') DESC, (blind AND status IN ('queued', 'running')) DESC,
+                      created_at DESC LIMIT 1",
         )
         .bind(org)
         .bind(run_id)
@@ -903,6 +903,7 @@ pub(crate) async fn load_benchmark_with_overrides(
         .fetch_optional(&state.pool)
         .await?;
 
+        let review_effort: Option<String> = review_row.as_ref().and_then(|rv| rv.get("effort"));
         let review_blind = review_row.as_ref().is_some_and(|rv| rv.get("blind"));
         let (review_run_id, review_status, review_agent, review_model, verdict) = match review_row {
             Some(rv) => {
@@ -956,16 +957,17 @@ pub(crate) async fn load_benchmark_with_overrides(
             self_judged: false,
             same_start: None,
         });
+        review_efforts.push(review_effort);
         starts.push((start_tree(&state.pool, run_id).await?, forked_from.is_some(), fork_commit.is_some()));
     }
 
     let base_tree = entries.iter().zip(&starts).find(|(e, _)| e.is_baseline).and_then(|(_, s)| s.0.clone());
-    for (e, (tree, is_replay, forked)) in entries.iter_mut().zip(starts) {
+    for ((e, effort), (tree, is_replay, forked)) in entries.iter_mut().zip(review_efforts).zip(starts) {
         e.same_start = same_start(e.is_baseline, base_tree.as_deref(), tree.as_deref(), is_replay, forked);
         if let (Some(ra), Some(rm)) = (e.review_agent, e.review_model.as_deref()) {
             let own = if e.model.is_empty() { db::default_model(e.agent) } else { e.model.as_str() };
             e.self_judged = ra == e.agent && rm == own;
-            e.judge_matches = judge.as_ref().map(|j| judge_is(j, ra, rm));
+            e.judge_matches = judge.as_ref().map(|j| judge_is(j, ra, rm, effort.as_deref()));
         }
     }
     let mut reviewers: Vec<(Agent, &str)> = entries
@@ -995,9 +997,17 @@ pub(crate) async fn load_benchmark_with_overrides(
 
 /// Whether `model` from a review run is the judge's model (an empty judge model
 /// means the agent's default).
-fn judge_is(judge: &Judge, agent: Agent, model: &str) -> bool {
+fn judge_is(judge: &Judge, agent: Agent, model: &str, effort: Option<&str>) -> bool {
     let want = if judge.model.is_empty() { db::default_model(judge.agent) } else { judge.model.as_str() };
-    judge.agent == agent && want == model
+    let set = |e: Option<&str>| e.filter(|e| !e.is_empty()).map(str::to_string);
+    judge.agent == agent && want == model && set(judge.effort.as_deref()) == set(effort)
+}
+
+/// The permission mode for `agent` to redo or judge a task made in `mode`. "Ask me" only works
+/// with Claude Code, and nobody watches a batch to answer it. It lets the agent edit without
+/// asking, so that is what the others get; plan mode couldn't change a file or run the checks.
+fn replay_mode(mode: Option<&str>, batch: bool, agent: Agent) -> Option<&str> {
+    mode.map(|m| if m == sidefleet_core::ASK_MODE && (batch || agent != Agent::Claude) { "acceptEdits" } else { m })
 }
 
 /// Whether an entry started from the baseline's files. Trees compare exactly when
@@ -1451,4 +1461,29 @@ async fn build_preferences_jsonl(
         body.push('\n');
     }
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_judge_is_an_agent_a_model_and_an_effort() {
+        let judge = Judge { agent: Agent::Claude, model: String::new(), effort: Some("high".into()) };
+        assert!(judge_is(&judge, Agent::Claude, "sonnet", Some("high")), "no model means the default one");
+        assert!(!judge_is(&judge, Agent::Claude, "sonnet", Some("low")));
+        assert!(!judge_is(&judge, Agent::Claude, "opus", Some("high")));
+        let plain = Judge { effort: None, ..judge };
+        assert!(judge_is(&plain, Agent::Claude, "sonnet", Some("")));
+        assert!(!judge_is(&plain, Agent::Claude, "sonnet", Some("high")));
+    }
+
+    #[test]
+    fn nobody_answers_ask_me_in_a_batch() {
+        assert_eq!(replay_mode(Some("ask"), false, Agent::Claude), Some("ask"));
+        assert_eq!(replay_mode(Some("ask"), true, Agent::Claude), Some("acceptEdits"));
+        assert_eq!(replay_mode(Some("ask"), false, Agent::Codex), Some("acceptEdits"));
+        assert_eq!(replay_mode(Some("bypassPermissions"), true, Agent::Codex), Some("bypassPermissions"));
+        assert_eq!(replay_mode(None, true, Agent::Codex), None);
+    }
 }

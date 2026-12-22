@@ -115,8 +115,15 @@ public struct BatchStanding: Sendable, Hashable, Decodable {
         var parts: [String] = []
         if failed > 0 { parts.append("\(failed) failed to finish and count as not shipped.") }
         if leftOut > 0 { parts.append("\(leftOut) left out: not judged on both sides, or not a fair comparison.") }
-        let known = [costTasks, timeTasks].filter { $0 > 0 }.min() ?? paired
-        if known < paired { parts.append("Cost and time cover the \(Self.tasks(known)) where both sides have them.") }
+        // Only what is shown: without any costs or times there is nothing to explain.
+        let cost = costTasks < paired ? costTasks : 0
+        let time = timeTasks < paired ? timeTasks : 0
+        if cost > 0, cost == time {
+            parts.append("Cost and time cover the \(Self.tasks(cost)) where both sides have them.")
+        } else {
+            if cost > 0 { parts.append("Cost covers the \(Self.tasks(cost)) where both sides have one.") }
+            if time > 0 { parts.append("Time covers the \(Self.tasks(time)) where both sides have one.") }
+        }
         if selfJudged { parts.append("The judge is this same model, so take its verdicts with care.") }
         if originalSelfJudged { parts.append("The judge is the same model that did some of your originals, so it may favour them.") }
         return parts.isEmpty ? nil : parts.joined(separator: " ")

@@ -231,11 +231,11 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
          FROM runs root
          CROSS JOIN LATERAL (
              SELECT id, agent, status, kind, moved_from, review_of, verdict, created_at, finished_at, batch_id,
-                    EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = l.id AND a.status = 'pending') AS asks
+                    EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = l.id AND a.status = 'pending' AND a.expires_at > now()) AS asks
              FROM runs l WHERE (l.id = root.id OR l.parent_id = root.id)
                -- A batch judging this task says nothing about whether you've dealt with it.
                AND (l.batch_id IS NULL OR l.review_of IS NULL
-                    OR EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = l.id AND a.status = 'pending'))
+                    OR EXISTS (SELECT 1 FROM approvals a WHERE a.run_id = l.id AND a.status = 'pending' AND a.expires_at > now()))
              ORDER BY l.created_at DESC LIMIT 1) l
          LEFT JOIN LATERAL (
              SELECT payload, at FROM run_events e WHERE e.run_id = l.id AND e.kind = 'status' ORDER BY e.seq DESC LIMIT 1) se ON true

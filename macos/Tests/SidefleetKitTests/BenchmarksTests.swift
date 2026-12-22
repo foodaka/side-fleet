@@ -69,6 +69,11 @@ struct BenchmarksTests {
         #expect(ranked[0].costChange == "91% cheaper")
         #expect(ranked[0].timeChange == "1.8x faster")
         #expect(ranked[0].footnote == nil)
+        var partly = ranked[0]
+        (partly.costTasks, partly.timeTasks) = (2, 5)
+        #expect(partly.footnote == "Cost covers the 2 tasks where both sides have one. Time covers the 5 tasks where both sides have one.")
+        partly.costTasks = 5
+        #expect(partly.footnote == "Cost and time cover the 5 tasks where both sides have them.")
 
         let tasks = try await store.replayable(repo: "github.com/acme/payments")
         #expect(tasks.count == 6)

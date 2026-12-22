@@ -7,6 +7,7 @@ struct BenchmarkBatchScreen: View {
     let batchID: String
 
     @State private var busy = false
+    @State private var attempt = 0
 
     private var store: BenchmarksStore { stores.benchmarks }
     private var batch: BenchmarkBatch? { store.batch.flatMap { $0.id == batchID ? $0 : nil } }
@@ -27,7 +28,7 @@ struct BenchmarkBatchScreen: View {
                         .foregroundStyle(.secondary)
                 } else if let error = store.batchError {
                     Text(error).foregroundStyle(.red)
-                    Button("Try again") { Task { await store.loadBatch(id: batchID) } }
+                    Button("Try again") { attempt += 1 }
                 } else {
                     ProgressView()
                 }
@@ -36,10 +37,10 @@ struct BenchmarkBatchScreen: View {
             .frame(maxWidth: 960, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .task(id: batchID) {
+        .task(id: "\(batchID) \(attempt)") {
             await store.loadBatch(id: batchID)
-            // Keep looking while it runs, and after an error, until it has a final answer.
-            while !Task.isCancelled, batch?.active != false {
+            // Keep looking while it runs. One that never loaded waits for "Try again".
+            while !Task.isCancelled, batch?.active == true {
                 try? await Task.sleep(for: .seconds(5))
                 if !Task.isCancelled { await store.loadBatch(id: batchID) }
             }

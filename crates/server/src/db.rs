@@ -488,6 +488,7 @@ pub async fn create_follow_up(
         created_by,
         context,
         review_of,
+        false,
     )
     .await?;
     if matches!(outcome, FollowUpOutcome::Created(..)) {
@@ -512,6 +513,8 @@ pub(crate) async fn create_follow_up_tx(
     created_by: Option<Uuid>,
     context: Option<&str>,
     review_of: Option<Uuid>,
+    // A review that starts its own session and isn't told who did the work.
+    blind: bool,
 ) -> sqlx::Result<FollowUpOutcome> {
     let Some(root_id) = sqlx::query_scalar::<_, Uuid>("SELECT COALESCE(parent_id, id) FROM runs WHERE id = $1 AND org_id = $2")
         .bind(run_id)
@@ -566,7 +569,7 @@ pub(crate) async fn create_follow_up_tx(
     }
     // Without one (another agent spoke since, or none ever started), the message starts its own
     // with a transcript, written when it is claimed.
-    let session = session_for(&thread, agent, None);
+    let session = if blind { None } else { session_for(&thread, agent, None) };
     let machine = thread.iter().rev().find_map(|r| r.worker_id.clone());
     if agent != latest.agent || agent != work_latest.agent {
         if let Some(w) = &machine {
@@ -583,8 +586,8 @@ pub(crate) async fn create_follow_up_tx(
     let id = Uuid::new_v4();
     let row = sqlx::query(&format!(
         "INSERT INTO runs (id, task, model, repo, status, parent_id, resume_session_id, pinned_worker_id, permission_mode, isolation, agent, failover, images, org_id, effort,
-                           created_by, room_id, context, review_of)
-         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING {RUN_COLS}"
+                           created_by, room_id, context, review_of, blind)
+         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING {RUN_COLS}"
     ))
     .bind(id)
     .bind(task)
@@ -604,6 +607,7 @@ pub(crate) async fn create_follow_up_tx(
     .bind(latest.room_id)
     .bind(context)
     .bind(review_of)
+    .bind(blind)
     .fetch_one(&mut **tx)
     .await?;
     let mut run = row_to_run(&row);
@@ -2016,10 +2020,14 @@ pub async fn claim_run(
                        OR COALESCE(r.start_at, r.created_at) < now() - make_interval(secs => $6)
                        OR NOT EXISTS (SELECT 1 FROM workers w WHERE w.id <> $1 AND {CAN_RUN}
                                       AND w.slots_parallel - w.slots_active > $5))
-                ORDER BY (r.batch_id IS NOT NULL), COALESCE(r.start_at, r.created_at) LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+                ORDER BY (r.batch_id IS NOT NULL AND NOT EXISTS (
+                            SELECT 1 FROM runs q WHERE q.parent_id = r.parent_id AND q.status = 'queued' AND q.batch_id IS NULL
+                               AND q.created_at > r.created_at)),
+                         COALESCE(r.start_at, r.created_at) LIMIT 1 FOR UPDATE OF r SKIP LOCKED
              )
              RETURNING {RUN_COLS}"
-            // (A batch replay queues dozens of runs: everything else goes ahead of them.)
+            // (A batch replay queues dozens of runs: everything else goes ahead of them, except a
+            // review that someone's own message is waiting behind.)
         ))
         .bind(worker_id)
         .bind(repos)
@@ -2053,7 +2061,12 @@ pub async fn claim_run(
             // the prompt has the task and the diff.
             let blind: bool = sqlx::query_scalar("SELECT blind FROM runs WHERE id = $1").bind(run.id).fetch_one(&mut *tx).await?;
             let fail = match session_for(&earlier, run.agent, Some(worker_id)) {
-                _ if blind => None,
+                _ if blind => {
+                    // It needs this machine's worktree, so a usage limit here can't send it to another.
+                    sqlx::query("UPDATE runs SET pinned_worker_id = $2 WHERE id = $1").bind(run.id).bind(worker_id).execute(&mut *tx).await?;
+                    run.pinned_worker_id = Some(worker_id.to_string());
+                    None
+                }
                 Some(sid) => {
                     sqlx::query("UPDATE runs SET resume_session_id = $2, pinned_worker_id = $3 WHERE id = $1")
                         .bind(run.id)

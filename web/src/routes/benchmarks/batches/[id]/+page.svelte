@@ -101,7 +101,11 @@
 		busy = true;
 		try {
 			if (what === 'stop') {
-				batch = await stopBatch(id);
+				const stopped = await stopBatch(id);
+				// A refresh that started before the stop still says it is running.
+				seq++;
+				batch = stopped;
+				error = '';
 			} else {
 				await deleteBatch(id);
 				await goto('#/benchmarks');
@@ -134,7 +138,10 @@
 	</div>
 
 	{#if error && !batch}
-		<div class="rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">{error}</div>
+		<div class="flex items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+			{error}
+			<Button variant="outline" size="sm" onclick={() => load()}>Try again</Button>
+		</div>
 	{:else if !batch}
 		<div class="h-40 animate-pulse rounded-xl bg-muted"></div>
 	{:else}

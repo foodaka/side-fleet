@@ -710,20 +710,13 @@ pub(crate) async fn start_review_tx(
         req.created_by,
         None,
         Some(req.work_run.id),
+        req.blind,
     )
     .await?
     {
-        FollowUpOutcome::Created(mut run, status_ev) => {
-            if req.blind || req.batch_id.is_some() {
-                sqlx::query("UPDATE runs SET blind = $2, batch_id = $3, resume_session_id = CASE WHEN $2 THEN NULL ELSE resume_session_id END WHERE id = $1")
-                    .bind(run.id)
-                    .bind(req.blind)
-                    .bind(req.batch_id)
-                    .execute(&mut **tx)
-                    .await?;
-                if req.blind {
-                    run.resume_session_id = None;
-                }
+        FollowUpOutcome::Created(run, status_ev) => {
+            if req.batch_id.is_some() {
+                sqlx::query("UPDATE runs SET batch_id = $2 WHERE id = $1").bind(run.id).bind(req.batch_id).execute(&mut **tx).await?;
             }
             let mut evs = vec![status_ev];
             if req.reviewer.fell_back {
@@ -781,6 +774,12 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
     let setting = ReviewSetting::from_stored(root.review.as_ref());
     if matches!(setting, ReviewSetting::Off) {
         return Ok(AfterFinish { queued_review: false, skip_event: None });
+    }
+    let batch_id: Option<Uuid> = sqlx::query_scalar("SELECT batch_id FROM runs WHERE id = $1").bind(run.id).fetch_one(&mut *tx).await?;
+    if let Some(batch) = batch_id {
+        if !crate::benchmark_batches::still_wanted(&mut tx, batch).await? {
+            return Ok(AfterFinish { queued_review: false, skip_event: None });
+        }
     }
 
     let thread = db::thread_runs_tx(&mut tx, org, root_id).await?;
@@ -860,7 +859,6 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
     };
     let messages = work_messages(&thread);
     let blind = is_benchmark_entry(&mut tx, org, run.id).await?;
-    let batch_id = sqlx::query_scalar("SELECT batch_id FROM runs WHERE id = $1").bind(run.id).fetch_one(&mut *tx).await?;
     match start_review_tx(
         &mut tx,
         org,

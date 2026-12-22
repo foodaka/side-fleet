@@ -77,6 +77,10 @@
 	const chosen = $derived((tasks ?? []).filter((t) => !skipped.includes(t.id) && !missing(t)));
 	/** A machine that would have to judge its replays but doesn't have this agent. */
 	const cantJudge = (a: AgentId) => machines.find((w) => chosen.some((t) => t.worker_id === w.id) && !hasAgent(w, a))?.display_name;
+	// Another repo or task can bring in a machine without the chosen judge.
+	$effect(() => {
+		if (reviewer !== 'auto' && cantJudge(reviewer)) reviewer = 'auto';
+	});
 	const offline = $derived([...new Set(chosen.filter((t) => !fleet.mine.find((w) => w.id === t.worker_id)?.online).map((t) => t.machine))]);
 	const canStart = $derived(!busy && chosen.length > 0 && targets.length > 0 && targets.every((t) => modelValid(t.agent, t.model)));
 

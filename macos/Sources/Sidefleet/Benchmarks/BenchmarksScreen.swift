@@ -383,6 +383,17 @@ private struct NewBenchmarkSheet: View {
         stores.fleet.workers.filter { $0.capabilities.openrouterBudget?.enabled == true }
     }
 
+    private var parsedBudgetCapUsd: Double? {
+        guard let v = Double(budgetCapText.trimmingCharacters(in: .whitespaces)), v.isFinite, v > 0 else {
+            return nil
+        }
+        return v
+    }
+
+    private var budgetInvalid: Bool {
+        useBudget && (budgetWorkerID.isEmpty || parsedBudgetCapUsd == nil)
+    }
+
     private var repos: [String] {
         var set = Set<String>()
         for w in stores.fleet.workers where w.online {
@@ -472,7 +483,7 @@ private struct NewBenchmarkSheet: View {
                 Button("Cancel") { dismiss() }
                 Button(busy ? "Starting…" : "Run benchmark (2)") { submit() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(busy || repo.isEmpty || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(busy || repo.isEmpty || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || budgetInvalid)
             }
         }
         .padding(20)
@@ -486,8 +497,22 @@ private struct NewBenchmarkSheet: View {
     private func submit() {
         busy = true
         error = nil
-        let workerID: String? = useBudget && !budgetWorkerID.isEmpty ? budgetWorkerID : nil
-        let budgetCapUsd: Double? = useBudget ? Double(budgetCapText.trimmingCharacters(in: .whitespaces)) : nil
+        var workerID: String? = nil
+        var budgetCapUsd: Double? = nil
+        if useBudget {
+            guard !budgetWorkerID.isEmpty else {
+                error = "Select a budget-enabled machine."
+                busy = false
+                return
+            }
+            guard let cap = parsedBudgetCapUsd else {
+                error = "Enter a valid positive dollar cap (e.g. 5.00)."
+                busy = false
+                return
+            }
+            workerID = budgetWorkerID
+            budgetCapUsd = cap
+        }
         Task {
             defer { busy = false }
             do {

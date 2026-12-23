@@ -236,6 +236,7 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
         let hb_budget_ledger = budget_ledger.clone();
         let hb_key_ledger = key_ledger.clone();
         let hb_or_client = or_client.clone();
+        let hb_flushing_keys = Arc::new(AtomicBool::new(false));
         tokio::spawn(async move {
             let mut agents_checked = Instant::now();
             let mut sign_ins_checked = Instant::now();
@@ -294,23 +295,38 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                     }
                 }
                 let ids: Vec<Uuid> = active.lock().await.keys().copied().collect();
-                // Periodically retry failed usage reads, revocations, and spend reports for non-active runs.
+                // Periodically retry failed usage reads, revocations, and spend reports for non-active runs
+                // in a detached task so OpenRouter latency can NEVER delay worker heartbeats.
                 if let Some(or_c) = hb_or_client.as_ref() {
                     let has_pending = hb_key_ledger.list().map(|v| !v.is_empty()).unwrap_or(false);
-                    if has_pending {
-                        if let Ok(Some(mgmt)) = crate::budget::load_management_key(&hb_budget_dir) {
-                            let active_set: std::collections::HashSet<Uuid> = ids.iter().copied().collect();
-                            flush_unsettled_budget_keys(
-                                or_c,
-                                &mgmt,
-                                &hb_budget_ledger,
-                                &hb_key_ledger,
-                                &client,
-                                &cfg2.worker_id,
-                                &active_set,
-                            )
-                            .await;
-                        }
+                    if has_pending
+                        && hb_flushing_keys
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                    {
+                        let or_c = or_c.clone();
+                        let dir = hb_budget_dir.clone();
+                        let b_ledger = hb_budget_ledger.clone();
+                        let k_ledger = hb_key_ledger.clone();
+                        let cli = client.clone();
+                        let wid = cfg2.worker_id.clone();
+                        let active_set: std::collections::HashSet<Uuid> = ids.iter().copied().collect();
+                        let guard = hb_flushing_keys.clone();
+                        tokio::spawn(async move {
+                            if let Ok(Some(mgmt)) = crate::budget::load_management_key(&dir) {
+                                flush_unsettled_budget_keys(
+                                    &or_c,
+                                    &mgmt,
+                                    &b_ledger,
+                                    &k_ledger,
+                                    &cli,
+                                    &wid,
+                                    &active_set,
+                                )
+                                .await;
+                            }
+                            guard.store(false, Ordering::SeqCst);
+                        });
                     }
                 }
                 // Ahead of the heartbeat, so its answer can't still ask for the cleanup reported here.

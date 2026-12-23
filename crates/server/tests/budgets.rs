@@ -60,7 +60,7 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
             "repo": "acme/app",
             "task": "Fix the race condition",
             "worker_id": "box-budget",
-            "reviewer": "opencode",
+            "reviewer": { "agent": "opencode" },
             "budget": { "cap_usd": 10.0 },
             "targets": [
                 { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" },
@@ -292,7 +292,8 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
             "reviewer": "auto",
             "budget": { "cap_usd": 5.0 },
             "targets": [
-                { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" }
+                { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" },
+                { "agent": "opencode", "model": "openrouter/openai/gpt-4o" }
             ]
         }))
         .send()

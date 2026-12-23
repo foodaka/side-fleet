@@ -124,6 +124,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::titles::router())
         .merge(crate::usage::router())
         .merge(crate::benchmarks::router())
+        .merge(crate::budgets::router())
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_dev));
 
     let worker = Router::new()
@@ -135,6 +136,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::new_repos::worker_router())
         .merge(crate::signins::worker_router())
         .merge(crate::titles::worker_router())
+        .merge(crate::budgets::worker_router())
         // Events can carry screenshots (base64), well past axum's 2 MB default.
         .route("/v1/worker/runs/{id}/events", post(post_events).layer(DefaultBodyLimit::max(MAX_EVENTS_BODY_BYTES)))
         .route("/v1/worker/runs/{id}/live", post(post_live_text))
@@ -1830,7 +1832,8 @@ async fn claim_run(
     let takes_sign_ins = req.kinds.iter().any(|k| k == "sign_in");
     // And titles to write again.
     let takes_titles = req.kinds.iter().any(|k| k == TITLE_KIND);
-    if req.repos.is_empty() && !takes_new_repos && !takes_sign_ins && !takes_titles {
+    let takes_budgets = req.kinds.iter().any(|k| k == sidefleet_core::BUDGET_OPENROUTER_KIND);
+    if req.repos.is_empty() && !takes_new_repos && !takes_sign_ins && !takes_titles && !takes_budgets {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     // Workers from before multi-agent support only run Claude Code.
@@ -1853,6 +1856,12 @@ async fn claim_run(
             let jobs = state.retitles.take_jobs(&auth.orgs, &req.worker_id);
             if !jobs.is_empty() {
                 return Ok((StatusCode::ACCEPTED, Json(json!({ "titles": jobs }))).into_response());
+            }
+        }
+        if takes_budgets {
+            let jobs = crate::budgets::take_jobs(&state.pool, &auth.orgs, &req.worker_id).await?;
+            if !jobs.is_empty() {
+                return Ok((StatusCode::ACCEPTED, Json(json!({ "budget_jobs": jobs }))).into_response());
             }
         }
         if takes_new_repos {

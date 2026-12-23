@@ -148,6 +148,57 @@ public struct BenchmarkJudge: Sendable, Hashable, Decodable {
     public var effort: String?
 }
 
+public enum BudgetStatus: String, Sendable, Hashable, Decodable {
+    case preparing
+    case insufficientBalance = "insufficient_balance"
+    case awaitingConfirmation = "awaiting_confirmation"
+    case ready
+    case completed
+    case exhausted
+    case failed
+    case cancelled
+    case expired
+}
+
+public struct Budget: Sendable, Hashable, Decodable, Identifiable {
+    public var id: String
+    public var workerId: String
+    public var benchmarkId: String?
+    public var fundingMode: String
+    public var capMicros: Int64
+    public var entryCapMicros: Int64
+    public var entrySlotsTotal: Int
+    public var judgeCapMicros: Int64
+    public var judgeSlotsTotal: Int
+    public var judgeSlotsUsed: Int
+    public var spentMicros: Int64
+    public var openrouterBalanceMicros: Int64?
+    public var status: BudgetStatus
+    public var error: String?
+
+    public var capUsd: Double { Double(capMicros) / 1_000_000.0 }
+    public var entryCapUsd: Double { Double(entryCapMicros) / 1_000_000.0 }
+    public var spentUsd: Double { Double(spentMicros) / 1_000_000.0 }
+    public var balanceUsd: Double? { openrouterBalanceMicros.map { Double($0) / 1_000_000.0 } }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case workerId = "worker_id"
+        case benchmarkId = "benchmark_id"
+        case fundingMode = "funding_mode"
+        case capMicros = "cap_micros"
+        case entryCapMicros = "entry_cap_micros"
+        case entrySlotsTotal = "entry_slots_total"
+        case judgeCapMicros = "judge_cap_micros"
+        case judgeSlotsTotal = "judge_slots_total"
+        case judgeSlotsUsed = "judge_slots_used"
+        case spentMicros = "spent_micros"
+        case openrouterBalanceMicros = "openrouter_balance_micros"
+        case status
+        case error
+    }
+}
+
 public struct BenchmarkDetail: Sendable, Hashable, Decodable, Identifiable {
     public var id: String
     public var sourceRunId: String
@@ -160,6 +211,8 @@ public struct BenchmarkDetail: Sendable, Hashable, Decodable, Identifiable {
     /// The finished reviews came from more than one agent or model.
     public var judgesDiffer: Bool?
     public var createdAt: String
+    public var budget: Budget?
+    public var judgeNote: String?
     public var entries: [BenchmarkEntry]
 
     public var isActive: Bool {
@@ -176,6 +229,8 @@ public struct BenchmarkDetail: Sendable, Hashable, Decodable, Identifiable {
         case repo, task, title, reviewer, judge
         case judgesDiffer = "judges_differ"
         case createdAt = "created_at"
+        case budget
+        case judgeNote = "judge_note"
         case entries
     }
 }

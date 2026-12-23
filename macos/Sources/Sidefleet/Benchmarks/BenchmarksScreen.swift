@@ -177,6 +177,47 @@ struct BenchmarksScreen: View {
                 }
             }
 
+            if let budget = bench.budget {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("OpenRouter budget", systemImage: "creditcard")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(String(format: "$%.2f spent / $%.2f cap", budget.spentUsd, budget.capUsd))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(String(format: "%d models · $%.2f each on %@", budget.entrySlotsTotal, budget.entryCapUsd, budget.workerId))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if budget.status == .awaitingConfirmation {
+                        HStack(spacing: 8) {
+                            Button("Confirm & start") {
+                                Task { try? await store.confirmBudget(id: budget.id, benchmarkID: bench.id) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            Button("Cancel") {
+                                Task { try? await store.cancelBudget(id: budget.id, benchmarkID: bench.id) }
+                            }
+                            .controlSize(.small)
+                        }
+                    } else if budget.status == .insufficientBalance {
+                        HStack(spacing: 8) {
+                            Link("Top up on OpenRouter", destination: URL(string: "https://openrouter.ai/settings/credits")!)
+                                .font(.caption.weight(.medium))
+                            Button("Recheck balance") {
+                                Task { try? await store.recheckBudget(id: budget.id, benchmarkID: bench.id) }
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             if bench.judgesDiffer == true {
                 Label(
                     "Different agents reviewed these entries, so their verdicts don't compare directly. Each entry says who reviewed it.",

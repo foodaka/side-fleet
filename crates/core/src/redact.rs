@@ -264,4 +264,13 @@ mod tests {
         assert!(r["content"].as_str().unwrap().len() < 200);
         assert_eq!(r["n"], 3);
     }
+
+    #[test]
+    fn redacts_openrouter_keys() {
+        let k = "OPENROUTER_API_KEY=sk-or-v1-0123456789abcdef0123456789abcdef";
+        let r = redact(k);
+        assert!(!r.contains("sk-or-v1"), "{r}");
+        assert!(r.contains(REDACTED), "{r}");
+        assert_eq!(find_credential(k), Some("an API key (sk-…)"));
+    }
 }

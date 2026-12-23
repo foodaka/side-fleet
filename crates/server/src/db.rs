@@ -51,6 +51,8 @@ fn row_to_run(r: &PgRow) -> Run {
         review_of: r.get("review_of"),
         review: r.get("review"),
         verdict: r.get("verdict"),
+        budget_id: r.get("budget_id"),
+        budget_cap_micros: r.get("budget_cap_micros"),
     }
 }
 
@@ -208,7 +210,7 @@ fn row_to_worker(r: &PgRow) -> Worker {
 }
 
 const RUN_COLS: &str =
-    "id, task, title, agent, model, effort, repo, status, worker_id, stop_requested, created_at, started_at, finished_at, result, parent_id, session_id, resume_session_id, pinned_worker_id, permission_mode, isolation, failover, moved_from, resume_from_branch, images, files, kind, restore_to, forked_from, fork_commit, context, archived_at, snoozed_until, pinned_at, pr, created_by, room_id, start_at, review_of, review, verdict";
+    "id, task, title, agent, model, effort, repo, status, worker_id, stop_requested, created_at, started_at, finished_at, result, parent_id, session_id, resume_session_id, pinned_worker_id, permission_mode, isolation, failover, moved_from, resume_from_branch, images, files, kind, restore_to, forked_from, fork_commit, context, archived_at, snoozed_until, pinned_at, pr, created_by, room_id, start_at, review_of, review, verdict, budget_id, budget_cap_micros";
 
 /// Append an event inside `tx`. The caller must already hold the run row lock
 /// (`SELECT ... FOR UPDATE`) so seq assignment is serialised per run.
@@ -1342,6 +1344,9 @@ pub async fn get_run(pool: &PgPool, org: Uuid, id: Uuid) -> sqlx::Result<Option<
 /// its task slots taken (`busy`, with the tasks holding them). None when one could take it now
 /// (it waits its turn), or when no machine could at all (the page already says so).
 pub async fn queue_block(pool: &PgPool, root: Uuid) -> sqlx::Result<Option<Value>> {
+    if let Some(block) = crate::budgets::queue_block_for_budget(pool, root).await? {
+        return Ok(Some(block));
+    }
     let rows = sqlx::query(&format!(
         "SELECT w.id AS worker_id, w.display_name, w.slots_parallel, w.slots_active,
                 a.id AS agent_id, a.name AS agent_name, a.suspended_at, a.suspended_by, a.suspend_reason, r.agent
@@ -1999,6 +2004,16 @@ pub async fn claim_run(
                   AND (NOT ($1 = ANY(r.excluded_worker_ids)) OR COALESCE(r.start_at, r.created_at) < now() - make_interval(secs => $7))
                   AND r.agent = ANY($4)
                   AND r.kind = ANY($8)
+                  AND (r.budget_id IS NULL OR (
+                        'budget_openrouter' = ANY($8)
+                        AND r.budget_cap_micros IS NOT NULL
+                        AND EXISTS (
+                            SELECT 1 FROM budgets b
+                             WHERE b.id = r.budget_id
+                               AND b.status = 'ready'
+                               AND b.worker_id = $1
+                        )
+                  ))
                   AND (r.forked_from IS NULL OR 'fork' = ANY($8))
                   AND (r.forked_from IS NULL OR r.resume_from_branch IS NULL OR NOT EXISTS (
                         SELECT 1 FROM runs h WHERE h.kind = 'handoff' AND h.context = r.id::text AND h.org_id = $9
@@ -2148,7 +2163,7 @@ pub async fn finish_run(
     let mut result = result;
     // Whatever the agent was still waiting on can no longer be answered.
     let mut events = crate::approvals::cancel_pending(&mut tx, run_id).await?;
-    if let (Some(message), RunStatus::Failed) = (signed_out, status) {
+    if let (Some(message), RunStatus::Failed, None) = (signed_out, status, run.budget_id) {
         // The agent's sign-in on this machine expired: that machine takes no more tasks for
         // it (until it is signed in again). A review run finishes as failed instead of
         // requeueing so it doesn't block the thread.
@@ -2210,7 +2225,7 @@ pub async fn finish_run(
             return Ok(FinishOutcome::Requeued(row_to_run(&row), events));
         }
     }
-    if let (Some(limit), RunStatus::Failed) = (usage_limit, status) {
+    if let (Some(limit), RunStatus::Failed, None) = (usage_limit, status, run.budget_id) {
         // The reset time the agent reported, if it is ahead of us; otherwise an hour.
         let now = Utc::now();
         let until = limit
@@ -2450,6 +2465,9 @@ async fn move_lost_run(
     lost_worker: &str,
     why: &str,
 ) -> sqlx::Result<Option<Vec<RunEvent>>> {
+    if run.budget_id.is_some() {
+        return Ok(None);
+    }
     if !run.failover || run.moved_from.is_some() || run.stop_requested || run.review_of.is_some() {
         return Ok(None);
     }

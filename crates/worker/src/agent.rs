@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use sidefleet_core::{redact, result_usage_limit, Agent, AgentStream, MappedLine, NewEvent, RunStatus, UsageLimit, ASK_MODE};
+use sidefleet_core::{SecretString, redact, result_usage_limit, Agent, AgentStream, MappedLine, NewEvent, RunStatus, UsageLimit, ASK_MODE};
 use nix::sys::signal::{killpg, Signal};
 use nix::unistd::Pid;
 use serde_json::{json, Value};
@@ -79,6 +79,11 @@ pub struct AgentSpec {
     /// Claude Code: this binary (`sidefleet`), which serves the `show_html` tool
     /// (see [`crate::page`]). None: the agent can't show pages.
     pub mcp_exe: Option<PathBuf>,
+    /// True when this run is bound to a budget envelope (enables fail-closed OpenRouter config
+    /// and suppresses signed_out/usage_limit reporting).
+    pub budgeted: bool,
+    /// Scoped per-run OpenRouter API key held in zeroizing memory (Debug always redacts).
+    pub openrouter_key: Option<SecretString>,
 }
 
 /// How Claude Code reaches the page for a permission: `exe approval-mcp --socket <socket>`.
@@ -325,6 +330,25 @@ impl AgentSpec {
     }
 
     /// Environment for the agent process, on top of the worker's own.
+    /// Build a fail-closed `OPENCODE_CONFIG_CONTENT` JSON string for a budgeted OpenRouter run.
+    /// Pins `baseURL`, restricts `enabled_providers` to `["openrouter"]`, and pins `small_model`.
+    pub fn budgeted_openrouter_opencode_config(model: &str, api_key: &str) -> String {
+        json!({
+            "$schema": "https://opencode.ai/config.json",
+            "enabled_providers": ["openrouter"],
+            "small_model": model,
+            "provider": {
+                "openrouter": {
+                    "options": {
+                        "baseURL": crate::openrouter::DEFAULT_OPENROUTER_BASE_URL,
+                        "apiKey": api_key,
+                    }
+                }
+            }
+        })
+        .to_string()
+    }
+
     pub fn env(&self) -> Vec<(&'static str, String)> {
         match self.agent {
             Agent::Opencode => {
@@ -341,7 +365,13 @@ impl AgentSpec {
                 if let Some(p) = perms {
                     env.push(("OPENCODE_PERMISSION", p.to_string()));
                 }
-                if std::env::var_os("OPENCODE_CONFIG_CONTENT").is_none() {
+                if self.budgeted {
+                    if let Some(key) = &self.openrouter_key {
+                        let cfg = Self::budgeted_openrouter_opencode_config(&self.model, key.expose_secret());
+                        env.push(("OPENROUTER_API_KEY", key.expose_secret().to_string()));
+                        env.push(("OPENCODE_CONFIG_CONTENT", cfg));
+                    }
+                } else if std::env::var_os("OPENCODE_CONFIG_CONTENT").is_none() {
                     let host = std::env::var("OLLAMA_HOST").ok();
                     if let Some(cfg) = Self::ollama_opencode_config(&self.model, host.as_deref()) {
                         env.push(("OPENCODE_CONFIG_CONTENT", cfg));
@@ -413,7 +443,21 @@ pub async fn execute(
         }
     };
 
+    if spec.budgeted
+        && (spec.agent != Agent::Opencode
+            || !spec.model.starts_with("openrouter/")
+            || spec.openrouter_key.as_ref().is_none_or(|k| k.is_empty()))
+    {
+        let msg = "refusing to start budgeted run: requires opencode, openrouter/ model, and scoped key".to_string();
+        send(NewEvent { kind: "error".into(), payload: json!({"message": msg}) }).await;
+        return Outcome::new(RunStatus::Failed, json!({"error": msg}));
+    }
+
     let mut cmd = crate::detect::agent_command(&spec.bin);
+    crate::env_clean::clean_child_env(&mut cmd);
+    if spec.budgeted {
+        crate::env_clean::strip_budget_provider_env(&mut cmd);
+    }
     cmd.args(spec.args())
         .envs(spec.env())
         .current_dir(&spec.cwd)
@@ -422,9 +466,6 @@ pub async fn execute(
         .stderr(Stdio::piped())
         .process_group(0) // new process group so we can kill children too
         .kill_on_drop(true);
-    for k in crate::detect::STRIPPED_ENV {
-        cmd.env_remove(k);
-    }
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -527,13 +568,21 @@ pub async fn execute(
     if stopped {
         return Outcome::new(RunStatus::Stopped, json!({"reason": "stopped by request", "partial_result": final_result}));
     }
-    let usage_limit = final_result.as_ref().and_then(result_usage_limit);
+    let usage_limit = if spec.budgeted {
+        None
+    } else {
+        final_result.as_ref().and_then(result_usage_limit)
+    };
     if let Some(l) = &usage_limit {
         tracing::warn!(agent = %spec.agent, resets_at = ?l.resets_at, "the agent hit this machine's usage limit");
     }
-    let signed_out = if worked { None } else { signed_out_in(spec.agent, final_result.as_ref(), &stderr_tail, &raw_tail) };
+    let signed_out = if spec.budgeted || worked {
+        None
+    } else {
+        signed_out_in(spec.agent, final_result.as_ref(), &stderr_tail, &raw_tail)
+    };
     let mut outcome = outcome_of(exit_status, final_result, &stderr_tail, &send).await;
-    if outcome.status == RunStatus::Failed {
+    if outcome.status == RunStatus::Failed && !spec.budgeted {
         outcome.usage_limit = usage_limit;
         if let Some(msg) = signed_out {
             tracing::warn!(agent = %spec.agent, "the agent's sign-in on this machine has expired");

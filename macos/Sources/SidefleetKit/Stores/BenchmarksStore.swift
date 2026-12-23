@@ -79,6 +79,21 @@ public final class BenchmarksStore {
         return created
     }
 
+    public func confirmBudget(id: String, benchmarkID: String) async throws {
+        _ = try await api.confirmBudget(id: id)
+        await loadDetail(id: benchmarkID)
+    }
+
+    public func cancelBudget(id: String, benchmarkID: String) async throws {
+        _ = try await api.cancelBudget(id: id)
+        await loadDetail(id: benchmarkID)
+    }
+
+    public func recheckBudget(id: String, benchmarkID: String) async throws {
+        _ = try await api.recheckBudget(id: id)
+        await loadDetail(id: benchmarkID)
+    }
+
     public func delete(id: String) async throws {
         try await api.deleteBenchmark(id: id)
         items.removeAll { $0.id == id }

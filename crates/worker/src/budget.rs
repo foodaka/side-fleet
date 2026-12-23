@@ -254,6 +254,13 @@ pub struct KeySpendRecord {
     pub recorded_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnsettledKeyReservation {
+    pub budget_id: Uuid,
+    pub limit_micros: i64,
+    pub created_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BudgetLedgerData {
     #[serde(default)]
@@ -265,6 +272,10 @@ pub struct BudgetLedgerData {
     /// Kept independently of reservations so mid-run cancels NEVER bypass the rolling 24h limit.
     #[serde(default)]
     pub key_spends: HashMap<String, KeySpendRecord>,
+    /// Live/unsettled minted keys keyed by key_name. Keeps each unsettled key's limit reserved
+    /// against the rolling 24h ceiling even if its parent budget is released/cancelled mid-run.
+    #[serde(default)]
+    pub unsettled_keys: HashMap<String, UnsettledKeyReservation>,
 }
 
 impl BudgetLedgerData {
@@ -273,6 +284,7 @@ impl BudgetLedgerData {
         let cutoff = now - chrono::Duration::hours(24);
         self.daily_spends.retain(|s| s.recorded_at >= cutoff);
         self.key_spends.retain(|_, s| s.recorded_at >= cutoff);
+        self.unsettled_keys.retain(|_, u| u.created_at >= cutoff);
         self.reservations.retain(|_, r| {
             if r.released {
                 return false;
@@ -310,17 +322,26 @@ impl BudgetLedgerData {
         key_total.saturating_add(legacy_extra)
     }
 
-    /// Remaining unspent ceiling of active reservations (avoids double-counting spend already in key_spends).
+    /// Remaining unspent ceiling of active reservations plus any unsettled live keys whose
+    /// parent budget was already released/cancelled mid-run (avoids double-counting key_spends).
     pub fn active_reservations_micros(&self) -> i64 {
         let cutoff = Utc::now() - chrono::Duration::hours(24);
-        self.reservations
+        let budget_res: i64 = self
+            .reservations
             .values()
             .filter(|r| !r.released)
             .map(|r| {
                 let already_spent = self.key_spend_for_budget(r.budget_id, cutoff);
                 r.cap_micros.saturating_sub(already_spent)
             })
-            .sum()
+            .sum();
+        let unsettled_res: i64 = self
+            .unsettled_keys
+            .values()
+            .filter(|u| !self.reservations.get(&u.budget_id).is_some_and(|r| !r.released))
+            .map(|u| u.limit_micros)
+            .sum();
+        budget_res.saturating_add(unsettled_res)
     }
 }
 
@@ -516,6 +537,16 @@ impl BudgetLedger {
     /// Refuses unless policy is enabled, budget is reserved, cap matches a prepared slot within
     /// slot counts, cumulative minted limits stay within cap, and daily ceiling still holds.
     pub fn authorize_mint(&self, budget_id: Uuid, run_cap_micros: i64, is_judge: bool) -> Result<()> {
+        self.authorize_mint_key(budget_id, run_cap_micros, is_judge, None)
+    }
+
+    pub fn authorize_mint_key(
+        &self,
+        budget_id: Uuid,
+        run_cap_micros: i64,
+        is_judge: bool,
+        key_name: Option<&str>,
+    ) -> Result<()> {
         self.with_lock(|data, policy| {
             if !policy.enabled {
                 bail!("worker budget policy is disabled");
@@ -590,6 +621,24 @@ impl BudgetLedger {
                 res.minted_entry_slots += 1;
             }
             res.minted_limit_micros += run_cap_micros;
+            if let Some(kn) = key_name {
+                data.unsettled_keys.insert(
+                    kn.to_string(),
+                    UnsettledKeyReservation {
+                        budget_id,
+                        limit_micros: run_cap_micros,
+                        created_at: now,
+                    },
+                );
+            }
+            Ok(())
+        })
+    }
+
+    /// Remove an unsettled key reservation (e.g. if OpenRouter key mint failed or key settled with $0).
+    pub fn settle_unsettled_key(&self, key_name: &str) -> Result<()> {
+        self.with_lock(|data, _| {
+            data.unsettled_keys.remove(key_name);
             Ok(())
         })
     }
@@ -598,10 +647,24 @@ impl BudgetLedger {
     /// Always records in key_spends even if the budget was already released/cancelled mid-run,
     /// so repeated cancels can never bypass the rolling 24h daily limit.
     pub fn record_billed_spend(&self, budget_id: Uuid, key_hash: &str, billed_micros: i64) -> Result<()> {
-        if billed_micros <= 0 {
-            return Ok(());
-        }
+        self.record_billed_spend_for_key(budget_id, None, key_hash, billed_micros)
+    }
+
+    /// Atomically settle an unsettled key reservation and record its billed spend.
+    pub fn record_billed_spend_for_key(
+        &self,
+        budget_id: Uuid,
+        key_name: Option<&str>,
+        key_hash: &str,
+        billed_micros: i64,
+    ) -> Result<()> {
         self.with_lock(|data, _| {
+            if let Some(kn) = key_name {
+                data.unsettled_keys.remove(kn);
+            }
+            if billed_micros <= 0 {
+                return Ok(());
+            }
             let now = Utc::now();
             let prev = data
                 .key_spends
@@ -930,6 +993,40 @@ mod tests {
             classify_budget_error("connection reset by peer", 100_000, 2_000_000, false),
             BudgetFailureKind::Other
         );
+    }
+
+    #[test]
+    fn release_while_key_is_live_keeps_limit_reserved_until_settled() {
+        let dir = std::env::temp_dir().join(format!("sf-budget-live-{}", Uuid::new_v4()));
+        let policy = BudgetPolicy {
+            enabled: true,
+            max_budget_usd: 50.0,
+            max_daily_spend_usd: 50.0,
+        };
+        policy.save(&dir).unwrap();
+        let ledger = BudgetLedger::new(dir.clone());
+        let b1 = Uuid::new_v4();
+        let exp = Utc::now() + chrono::Duration::minutes(15);
+        ledger.prepare_and_reserve(b1, 20_000_000, 20_000_000, 1, 0, 0, exp).unwrap();
+        ledger.mark_confirmed(b1, 20_000_000, 20_000_000, 1, 0, 0).unwrap();
+        ledger.authorize_mint_key(b1, 20_000_000, false, Some("sf-run-live-1")).unwrap();
+
+        // Budget cancelled mid-run before agent stops: Release arrives while key is still unsettled.
+        ledger.release_budget(b1, 0).unwrap();
+
+        // Attempting to reserve a full $50 budget MUST fail while the $20 key is still live.
+        let b2 = Uuid::new_v4();
+        assert!(ledger.prepare_and_reserve(b2, 50_000_000, 50_000_000, 1, 0, 0, exp).is_err());
+        // Up to $30 succeeds.
+        assert!(ledger.prepare_and_reserve(b2, 30_000_000, 30_000_000, 1, 0, 0, exp).is_ok());
+
+        // Once the live key settles with $5 actual spend, $15 of headroom frees up (leaving $50 - $30 - $5 = $15).
+        ledger.record_billed_spend_for_key(b1, Some("sf-run-live-1"), "kh-live-1", 5_000_000).unwrap();
+        let b3 = Uuid::new_v4();
+        assert!(ledger.prepare_and_reserve(b3, 15_000_000, 15_000_000, 1, 0, 0, exp).is_ok());
+        let b4 = Uuid::new_v4();
+        assert!(ledger.prepare_and_reserve(b4, 1_000_000, 1_000_000, 1, 0, 0, exp).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

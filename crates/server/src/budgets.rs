@@ -173,12 +173,37 @@ pub async fn expire_stale_budgets(pool: &PgPool) -> sqlx::Result<u64> {
         let bid: Uuid = r.get("id");
         halt_budget_runs_tx(&mut tx, bid, "failed", "budget authorization expired", false).await?;
     }
+    // Safety net: also complete any `ready` budget whose runs have all reached terminal states
+    // so a confirmed reservation can never stay pinned on a worker indefinitely.
+    let completed = sqlx::query(
+        "UPDATE budgets b
+            SET status = 'completed', updated_at = now()
+          WHERE b.status = 'ready'
+            AND NOT EXISTS (
+                SELECT 1 FROM runs r
+                 WHERE r.budget_id = b.id AND r.status IN ('queued', 'running')
+            )",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
     tx.commit().await?;
-    Ok(count)
+    Ok(count + completed)
 }
 
 /// Mark a `ready` budget as `completed` if all runs referencing it have reached terminal states.
+/// Locks the budget row first (`FOR UPDATE`) so concurrent final-run completions never both see
+/// the other run as still active and leave the budget stuck in `ready`.
 pub async fn maybe_complete_budget_tx(tx: &mut Transaction<'_, Postgres>, budget_id: Uuid) -> sqlx::Result<bool> {
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM budgets WHERE id = $1 FOR UPDATE",
+    )
+    .bind(budget_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if status.as_deref() != Some("ready") {
+        return Ok(false);
+    }
     let active_runs: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM runs WHERE budget_id = $1 AND status IN ('queued', 'running')",
     )
@@ -438,6 +463,24 @@ async fn confirm_budget(
         halt_budget_runs_tx(&mut tx, id, "failed", "budget authorization expired", false).await?;
         tx.commit().await?;
         return Err(ApiError(StatusCode::GONE, "budget confirmation window expired".into()));
+    }
+
+    let active_runs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM runs WHERE budget_id = $1 AND status IN ('queued', 'running')",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if active_runs == 0 {
+        sqlx::query(
+            "UPDATE budgets SET status = 'cancelled', error = 'all runs stopped before confirmation', updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        return Err(ApiError(StatusCode::CONFLICT, "all runs for this budget have already ended".into()));
     }
 
     let updated = sqlx::query(&format!(

@@ -564,7 +564,7 @@ export interface InboxItem {
 	/** Waiting on a signed-out agent: which machine and agent to sign in. */
 	sign_in?: { worker_id: string | null; machine: string | null; agent: AgentId } | null;
 	/** `machine`: about a machine, not a task (a signed-out agent no task has run into yet). */
-	kind?: 'machine';
+	kind?: 'machine' | 'budget';
 }
 
 export interface OpenRouterBudgetCapability {

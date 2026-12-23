@@ -53,6 +53,27 @@ struct BenchmarksTests {
         try await store.delete(id: created.id)
         try await store.delete(id: fresh.id)
         #expect(store.items.count == 2)
+
+        // Budgeted benchmark creation, confirm, recheck, and cancel flow.
+        let budgeted = try await store.create(
+            repo: "github.com/acme/payments",
+            task: "Budgeted comparison",
+            targets: [
+                ReplayTarget(agent: .opencode, model: "openrouter/anthropic/claude-sonnet-4.5"),
+                ReplayTarget(agent: .opencode, model: "openrouter/openai/gpt-4o"),
+            ],
+            workerID: "demo-mac",
+            budgetCapUsd: 10.0
+        )
+        let budget = try #require(budgeted.budget)
+        #expect(budget.status == .awaitingConfirmation)
+        #expect(budget.capMicros == 10_000_000)
+        try await store.confirmBudget(id: budget.id, benchmarkID: budgeted.id)
+        #expect(store.selected?.budget?.status == .ready)
+        try await store.cancelBudget(id: budget.id, benchmarkID: budgeted.id)
+        #expect(store.selected?.budget?.status == .cancelled)
+        try await store.delete(id: budgeted.id)
+        #expect(store.items.count == 2)
     }
 
     @Test("An entry's caveat says why its verdict doesn't compare")

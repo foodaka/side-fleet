@@ -28,12 +28,13 @@ async fn register_budget_worker(http: &Client, base: &str, id: &str, with_claude
             "capabilities": {
                 "agents": agents,
                 "repos": [
-                    { "name": "acme/app", "path": "/repos/app", "remote": "https://github.com/acme/app.git" }
+                    { "name": "acme/app", "path": "/repos/app", "id": "acme/app" }
                 ],
                 "openrouter_budget": {
                     "enabled": true,
-                    "per_run_cap_micros": 25_000_000,
-                    "daily_limit_micros": 50_000_000
+                    "max_budget_usd": 25.0,
+                    "max_daily_spend_usd": 50.0,
+                    "models": ["openrouter/anthropic/claude-sonnet-4.5", "openrouter/openai/gpt-4o"]
                 }
             }
         }))
@@ -60,7 +61,7 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
             "task": "Fix the race condition",
             "worker_id": "box-budget",
             "reviewer": "opencode",
-            "budget": { "cap_micros": 10_000_000 },
+            "budget": { "cap_usd": 10.0 },
             "targets": [
                 { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" },
                 { "agent": "opencode", "model": "openrouter/openai/gpt-4o" }
@@ -85,7 +86,7 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
             "task": "Fix the race condition",
             "worker_id": "box-budget",
             "reviewer": "auto",
-            "budget": { "cap_micros": 10_000_000 },
+            "budget": { "cap_usd": 10.0 },
             "targets": [
                 { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" },
                 { "agent": "opencode", "model": "openrouter/openai/gpt-4o" }
@@ -123,7 +124,7 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
             "worker_id": "box-budget",
             "repos": ["acme/app"],
             "agents": ["opencode"],
-            "kinds": ["agent", "fork"]
+            "kinds": ["agent", "fork", "budget_openrouter"]
         }))
         .send()
         .await
@@ -164,7 +165,7 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
             "worker_id": "box-budget",
             "repos": ["acme/app"],
             "agents": ["opencode"],
-            "kinds": ["agent", "fork"]
+            "kinds": ["agent", "fork", "budget_openrouter"]
         }))
         .send()
         .await
@@ -192,7 +193,7 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
                 "worker_id": "box-budget",
                 "repos": ["acme/app"],
                 "agents": ["opencode"],
-                "kinds": ["agent", "fork"]
+                "kinds": ["agent", "fork", "budget_openrouter"]
             }))
             .send()
             .await
@@ -265,6 +266,21 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
     assert_eq!(final_budget["status"].as_str().unwrap(), "completed");
     assert_eq!(final_budget["spent_micros"].as_i64().unwrap(), 2_500_000);
 
+    // Verify openrouter_key billed cost ($1.25 each) survived finish_run's 9.99 total_cost_usd.
+    let bench_after: Value = http
+        .get(format!("{}/v1/benchmarks/{bench_id}", env.base_url))
+        .bearer_auth(DEV_KEY)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for entry in bench_after["entries"].as_array().unwrap() {
+        let cost = entry["cost_usd"].as_f64().expect("entry cost_usd present");
+        assert!((cost - 1.25).abs() < 0.001, "expected openrouter_key cost 1.25, got {cost}");
+    }
+
     // 7. Create a second budgeted benchmark and DELETE it while active -> budget becomes cancelled & preserved!
     let created2: Value = http
         .post(format!("{}/v1/benchmarks", env.base_url))
@@ -274,7 +290,7 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
             "task": "Second benchmark to delete",
             "worker_id": "box-budget",
             "reviewer": "auto",
-            "budget": { "cap_micros": 5_000_000 },
+            "budget": { "cap_usd": 5.0 },
             "targets": [
                 { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" }
             ]

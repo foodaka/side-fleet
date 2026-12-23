@@ -54,14 +54,18 @@ public final class BenchmarksStore {
         task: String,
         targets: [ReplayTarget],
         reviewer: JSONValue = .string("auto"),
-        permissionMode: String? = nil
+        permissionMode: String? = nil,
+        workerID: String? = nil,
+        budgetCapUsd: Double? = nil
     ) async throws -> BenchmarkDetail {
         let created = try await api.createBenchmark(
             repo: repo,
             task: task,
             targets: targets,
             reviewer: reviewer,
-            permissionMode: permissionMode
+            permissionMode: permissionMode,
+            workerID: workerID,
+            budgetCapUsd: budgetCapUsd
         )
         selected = created
         items.insert(created, at: 0)

@@ -2376,6 +2376,9 @@ pub async fn reconcile_worker_runs(pool: &PgPool, org: Uuid, worker_id: &str, ac
             .execute(&mut *tx)
             .await?;
         let ev = append_event_locked(&mut tx, id, "status", &json!({"status": status.as_str(), "reason": "worker restarted"})).await?;
+        if let Some(bid) = run.budget_id {
+            crate::budgets::maybe_complete_budget_tx(&mut tx, bid).await?;
+        }
         tx.commit().await?;
         out.push(ev);
     }

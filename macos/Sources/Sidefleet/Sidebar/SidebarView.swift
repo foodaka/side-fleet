@@ -271,6 +271,9 @@ struct SidebarView: View {
                     if need.item.isMachine {
                         Task { await stores.inbox.dismiss(need.item.id) }
                         stores.route = .machines
+                    } else if need.item.isBudget {
+                        Task { await stores.inbox.dismiss(need.item.id) }
+                        stores.route = .benchmark(need.item.id)
                     } else {
                         stores.open(need.item.id)
                     }

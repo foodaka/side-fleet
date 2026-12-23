@@ -954,6 +954,7 @@ public struct InboxItem: Sendable, Hashable, Decodable, Identifiable {
     /// has run into yet): it opens Machines.
     public var kind: String?
     public var isMachine: Bool { kind == "machine" }
+    public var isBudget: Bool { kind == "budget" }
 
     public init(from decoder: Decoder) throws {
         let f = try Fields(decoder)

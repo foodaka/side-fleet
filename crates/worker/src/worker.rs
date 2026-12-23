@@ -175,42 +175,26 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
 
     // Startup orphan reaper (R3): revokes ONLY keys matching this install's exact sf-run-<install_id>-* prefix,
     // records billed spend into local rolling 24h ledger, and flushes any unreported spends to the server.
-    if budget_enabled {
-        if let (Some(or_c), Ok(Some(mgmt))) = (or_client.as_ref(), crate::budget::load_management_key(&budget_dir)) {
-            match crate::openrouter::reap_orphan_keys(or_c, &mgmt, &install_id, &key_ledger, &std::collections::HashSet::new()).await {
-                Ok(reaped) if !reaped.is_empty() => {
-                    tracing::info!(count = reaped.len(), install_id = %install_id, "reaped orphan OpenRouter keys on startup");
-                }
-                Ok(_) => {}
-                Err(e) => tracing::warn!(error = %e, "startup OpenRouter orphan key sweep failed"),
+    // Runs whenever a management key is present (even after `sidefleet budget disable`) so leftover keys are never stranded.
+    let _ = budget_enabled;
+    if let (Some(or_c), Ok(Some(mgmt))) = (or_client.as_ref(), crate::budget::load_management_key(&budget_dir)) {
+        match crate::openrouter::reap_orphan_keys(or_c, &mgmt, &install_id, &key_ledger, &std::collections::HashSet::new()).await {
+            Ok(reaped) if !reaped.is_empty() => {
+                tracing::info!(count = reaped.len(), install_id = %install_id, "reaped orphan OpenRouter keys on startup");
             }
-            if let Ok(entries) = key_ledger.list() {
-                for e in entries {
-                    let Some(hash) = e.key_hash.as_deref() else { continue };
-                    let Some(usage_micros) = e.usage_micros else { continue };
-                    let _ = budget_ledger.record_billed_spend(e.budget_id, hash, usage_micros);
-                    if !e.spend_reported {
-                        let req = sidefleet_core::BudgetSpendRequest {
-                            worker_id: cfg.worker_id.clone(),
-                            budget_id: e.budget_id,
-                            key_hash: hash.to_string(),
-                            key_name: e.key_name.clone(),
-                            limit_micros: e.limit_micros,
-                            billed_micros: usage_micros,
-                            revoked: e.revoked,
-                        };
-                        if client.report_budget_spend(e.run_id, &req).await.is_ok() {
-                            let _ = key_ledger.mark_revoking(&e.key_name, Some(usage_micros), e.revoked, true);
-                            if e.revoked {
-                                let _ = key_ledger.remove_by_name(&e.key_name);
-                            }
-                        }
-                    } else if e.revoked {
-                        let _ = key_ledger.remove_by_name(&e.key_name);
-                    }
-                }
-            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "startup OpenRouter orphan key sweep failed"),
         }
+        flush_unsettled_budget_keys(
+            or_c,
+            &mgmt,
+            &budget_ledger,
+            &key_ledger,
+            &client,
+            &cfg.worker_id,
+            &std::collections::HashSet::new(),
+        )
+        .await;
     }
 
     log_caps(&caps);
@@ -248,6 +232,10 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
         // A worktree cleanup in progress, and its report until the control plane has it.
         let cleaning = Arc::new(AtomicBool::new(false));
         let cleaned = Arc::new(Mutex::new(None));
+        let hb_budget_dir = budget_dir.clone();
+        let hb_budget_ledger = budget_ledger.clone();
+        let hb_key_ledger = key_ledger.clone();
+        let hb_or_client = or_client.clone();
         tokio::spawn(async move {
             let mut agents_checked = Instant::now();
             let mut sign_ins_checked = Instant::now();
@@ -306,6 +294,25 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                     }
                 }
                 let ids: Vec<Uuid> = active.lock().await.keys().copied().collect();
+                // Periodically retry failed usage reads, revocations, and spend reports for non-active runs.
+                if let Some(or_c) = hb_or_client.as_ref() {
+                    let has_pending = hb_key_ledger.list().map(|v| !v.is_empty()).unwrap_or(false);
+                    if has_pending {
+                        if let Ok(Some(mgmt)) = crate::budget::load_management_key(&hb_budget_dir) {
+                            let active_set: std::collections::HashSet<Uuid> = ids.iter().copied().collect();
+                            flush_unsettled_budget_keys(
+                                or_c,
+                                &mgmt,
+                                &hb_budget_ledger,
+                                &hb_key_ledger,
+                                &client,
+                                &cfg2.worker_id,
+                                &active_set,
+                            )
+                            .await;
+                        }
+                    }
+                }
                 // Ahead of the heartbeat, so its answer can't still ask for the cleanup reported here.
                 let report = cleaned.lock().await.take();
                 if let Some(report) = report {
@@ -1153,14 +1160,15 @@ async fn execute_run(
                 return;
             }
         };
-        if let Err(e) = budget_ledger.authorize_mint(budget_id, cap_micros, is_judge) {
+        let key_name = crate::budget::format_key_name(install_id, run_id, 1);
+        if let Err(e) = budget_ledger.authorize_mint_key(budget_id, cap_micros, is_judge, Some(&key_name)) {
             let msg = format!("worker refused to mint budget key: {e}");
             let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
             report_finish(client, active, run_id, RunStatus::Failed, json!({"error": msg}), None, None).await;
             return;
         }
-        let key_name = crate::budget::format_key_name(install_id, run_id, 1);
         if let Err(e) = key_ledger.record_minting(run_id, budget_id, key_name.clone(), cap_micros) {
+            let _ = budget_ledger.settle_unsettled_key(&key_name);
             let msg = format!("failed to persist pre-mint key WAL: {e}");
             let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
             report_finish(client, active, run_id, RunStatus::Failed, json!({"error": msg}), None, None).await;
@@ -1173,6 +1181,7 @@ async fn execute_run(
                 minted_budget_key = Some((budget_id, minted));
             }
             Err(e) => {
+                let _ = budget_ledger.settle_unsettled_key(&key_name);
                 let _ = key_ledger.remove_by_name(&key_name);
                 let msg = format!("failed to mint scoped OpenRouter key: {e}");
                 let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
@@ -1342,7 +1351,7 @@ async fn execute_run(
                         });
                     }
                 }
-                let _ = budget_ledger.record_billed_spend(budget_id, &minted.hash, usage_micros);
+                let _ = budget_ledger.record_billed_spend_for_key(budget_id, Some(&minted.name), &minted.hash, usage_micros);
                 let _ = key_ledger.mark_revoking(&minted.name, Some(usage_micros), false, false);
 
                 let mut revoked = false;
@@ -2000,6 +2009,77 @@ pub async fn flush_pending_key_revocations(timeout: Duration) {
     })
     .await;
 }
+
+/// Retry usage reads, OpenRouter key revocations, and server spend reports for any non-active
+/// entries remaining in `openrouter-keys.json`. Keeps entries until usage is read, key is revoked,
+/// and the control plane acknowledges the spend.
+async fn flush_unsettled_budget_keys(
+    or_c: &crate::openrouter::OpenRouterClient,
+    mgmt: &sidefleet_core::SecretString,
+    budget_ledger: &crate::budget::BudgetLedger,
+    key_ledger: &crate::budget::KeyLedger,
+    client: &ControlClient,
+    worker_id: &str,
+    active_runs: &std::collections::HashSet<Uuid>,
+) {
+    let Ok(entries) = key_ledger.list() else { return };
+    for e in entries {
+        if active_runs.contains(&e.run_id) {
+            continue;
+        }
+        let Some(hash) = e.key_hash.as_deref() else { continue };
+        let usage_micros = match e.usage_micros {
+            Some(u) => u,
+            None => match or_c.get_key_usage(mgmt, hash).await {
+                Ok(u) => {
+                    let micros = u.usage_micros;
+                    let _ = key_ledger.mark_revoking(&e.key_name, Some(micros), e.revoked, e.spend_reported);
+                    micros
+                }
+                Err(err) => {
+                    tracing::warn!(key = %e.key_name, error = %err, "periodic OpenRouter usage read failed; will retry");
+                    continue;
+                }
+            },
+        };
+        let _ = budget_ledger.record_billed_spend_for_key(e.budget_id, Some(&e.key_name), hash, usage_micros);
+
+        let mut revoked = e.revoked;
+        if !revoked {
+            match or_c.delete_key(mgmt, hash).await {
+                Ok(()) => {
+                    revoked = true;
+                    let _ = key_ledger.mark_revoking(&e.key_name, Some(usage_micros), true, e.spend_reported);
+                }
+                Err(err) => {
+                    tracing::warn!(key = %e.key_name, error = %err, "periodic OpenRouter key revoke failed; will retry");
+                }
+            }
+        }
+
+        let mut spend_reported = e.spend_reported;
+        if !spend_reported {
+            let req = sidefleet_core::BudgetSpendRequest {
+                worker_id: worker_id.to_string(),
+                budget_id: e.budget_id,
+                key_hash: hash.to_string(),
+                key_name: e.key_name.clone(),
+                limit_micros: e.limit_micros,
+                billed_micros: usage_micros,
+                revoked,
+            };
+            if client.report_budget_spend(e.run_id, &req).await.is_ok() {
+                spend_reported = true;
+                let _ = key_ledger.mark_revoking(&e.key_name, Some(usage_micros), revoked, true);
+            }
+        }
+
+        if revoked && spend_reported {
+            let _ = key_ledger.remove_by_name(&e.key_name);
+        }
+    }
+}
+
 
 #[cfg(test)]
 mod tests {

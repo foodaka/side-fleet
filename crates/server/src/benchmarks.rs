@@ -846,21 +846,10 @@ async fn delete_benchmark(
             }
         }
     }
+    // For budgeted benchmarks, cancel_benchmark_budget_tx cancels any non-terminal budget and halts
+    // its budgeted runs (after the creator/owner check above). Unbudgeted benchmarks preserve main's
+    // behavior of keeping their underlying runs intact when the benchmark record is deleted.
     crate::budgets::cancel_benchmark_budget_tx(&mut tx, org, id, crate::control::audit::Actor::caller(&caller)).await?;
-    sqlx::query(
-        "UPDATE runs SET status = 'stopped', finished_at = now(), result = jsonb_build_object('error', 'benchmark deleted')
-          WHERE id IN (SELECT run_id FROM benchmark_runs WHERE benchmark_id = $1) AND status = 'queued'",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "UPDATE runs SET stop_requested = true, stop_requested_at = COALESCE(stop_requested_at, now())
-          WHERE id IN (SELECT run_id FROM benchmark_runs WHERE benchmark_id = $1) AND status = 'running'",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
     sqlx::query("DELETE FROM benchmarks WHERE id = $1 AND org_id = $2")
         .bind(id)
         .bind(org)

@@ -235,9 +235,20 @@
 		}
 	}
 
+	function nextBudgetTarget(existing: DraftTarget[]): DraftTarget {
+		const model =
+			budgetModels.find((m) => !existing.some((t) => t.model === m)) ??
+			budgetModels[0] ??
+			'openrouter/anthropic/claude-sonnet-4.5';
+		return { key: nextKey++, agent: 'opencode', model, effort: '' };
+	}
+
 	function addNewTarget() {
 		if (newTargets.length >= 6) return;
-		newTargets = [...newTargets, pickNext(newRepoMachines, newTargets, undefined, false)];
+		newTargets = [
+			...newTargets,
+			useBudget ? nextBudgetTarget(newTargets) : pickNext(newRepoMachines, newTargets, undefined, false)
+		];
 	}
 
 	function removeNewTarget(key: number) {
@@ -249,7 +260,9 @@
 		if (!selectedRun || replayTargets.length >= 6) return;
 		replayTargets = [
 			...replayTargets,
-			pickNext(replayRepoMachines, replayTargets, { agent: selectedRun.agent, model: selectedRun.model }, false)
+			useBudget
+				? nextBudgetTarget(replayTargets)
+				: pickNext(replayRepoMachines, replayTargets, { agent: selectedRun.agent, model: selectedRun.model }, false)
 		];
 	}
 

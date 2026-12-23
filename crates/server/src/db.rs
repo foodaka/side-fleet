@@ -1882,7 +1882,7 @@ pub async fn request_stop(pool: &PgPool, org: Uuid, run_id: Uuid) -> sqlx::Resul
                 let ev = append_event_locked(&mut tx, run_id, "status", &json!({"status": "stopped", "reason": "worker offline"})).await?;
                 tx.commit().await?;
                 if let Some(budget_id) = run.budget_id {
-                    let _ = crate::budgets::maybe_complete_budget(pool, budget_id).await?;
+                    crate::budgets::maybe_complete_budget_best_effort(pool, budget_id).await;
                 }
                 return Ok(Some((row_to_run(&row), Some(ev))));
             }
@@ -1904,7 +1904,7 @@ pub async fn request_stop(pool: &PgPool, org: Uuid, run_id: Uuid) -> sqlx::Resul
     tx.commit().await?;
     if out.0.status == RunStatus::Stopped {
         if let Some(budget_id) = out.0.budget_id {
-            let _ = crate::budgets::maybe_complete_budget(pool, budget_id).await?;
+            crate::budgets::maybe_complete_budget_best_effort(pool, budget_id).await;
         }
     }
     Ok(Some(out))
@@ -2331,7 +2331,7 @@ pub async fn finish_run(
     events.push(append_event_locked(&mut tx, run_id, "status", &status_payload(status)).await?);
     tx.commit().await?;
     if let Some(budget_id) = finished.budget_id {
-        let _ = crate::budgets::maybe_complete_budget(pool, budget_id).await?;
+        crate::budgets::maybe_complete_budget_best_effort(pool, budget_id).await;
     }
     Ok(FinishOutcome::Finished(finished, events))
 }
@@ -2380,7 +2380,7 @@ pub async fn reconcile_worker_runs(pool: &PgPool, org: Uuid, worker_id: &str, ac
         let ev = append_event_locked(&mut tx, id, "status", &json!({"status": status.as_str(), "reason": "worker restarted"})).await?;
         tx.commit().await?;
         if let Some(bid) = run.budget_id {
-            let _ = crate::budgets::maybe_complete_budget(pool, bid).await?;
+            crate::budgets::maybe_complete_budget_best_effort(pool, bid).await;
         }
         out.push(ev);
     }
@@ -2423,7 +2423,7 @@ pub async fn reap_orphaned_runs(pool: &PgPool, stale_secs: i64) -> sqlx::Result<
         let ev = append_event_locked(&mut tx, id, "status", &json!({"status": "failed", "reason": "worker lost"})).await?;
         tx.commit().await?;
         if let Some(budget_id) = run.budget_id {
-            let _ = crate::budgets::maybe_complete_budget(pool, budget_id).await?;
+            crate::budgets::maybe_complete_budget_best_effort(pool, budget_id).await;
         }
         out.push(ev);
     }
@@ -2459,7 +2459,7 @@ pub async fn stop_unresponsive_runs(pool: &PgPool, grace_secs: i64) -> sqlx::Res
         let ev = append_event_locked(&mut tx, id, "status", &json!({"status": "stopped", "reason": "worker unresponsive"})).await?;
         tx.commit().await?;
         if let Some(budget_id) = run.budget_id {
-            let _ = crate::budgets::maybe_complete_budget(pool, budget_id).await?;
+            crate::budgets::maybe_complete_budget_best_effort(pool, budget_id).await;
         }
         out.push(ev);
     }

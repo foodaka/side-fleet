@@ -233,6 +233,15 @@ pub async fn maybe_complete_budget(pool: &PgPool, budget_id: Uuid) -> sqlx::Resu
     Ok(completed)
 }
 
+/// Best-effort post-commit wrapper around `maybe_complete_budget`. Never propagates errors
+/// after the caller's primary transaction has already committed (so SSE events, follow-ups,
+/// and batch loops are not dropped/aborted); `expire_stale_budgets` sweeps any missed budget.
+pub async fn maybe_complete_budget_best_effort(pool: &PgPool, budget_id: Uuid) {
+    if let Err(err) = maybe_complete_budget(pool, budget_id).await {
+        tracing::warn!(%budget_id, error = %err, "post-commit maybe_complete_budget failed; background sweep will recover");
+    }
+}
+
 /// Cancel any non-terminal budget attached to `benchmark_id` inside a benchmark deletion transaction.
 /// Preserves the `budgets` row (`benchmark_id` will become NULL via ON DELETE SET NULL) and
 /// `budget_key_spends` audit/spend history.
@@ -777,9 +786,11 @@ async fn worker_budget_spend(
     }
 
     // Verify run exists and belongs to this budget/org BEFORE writing budget_key_spends.
+    // Lock the run row (FOR NO KEY UPDATE) while already holding budgets FOR UPDATE to enforce
+    // strict budgets -> runs -> run_usage lock ordering and serialize against concurrent finish_run.
     let run_row = sqlx::query(
         "SELECT parent_id, agent, model, worker_id, repo, created_by, budget_id
-           FROM runs WHERE id = $1 AND org_id = $2",
+           FROM runs WHERE id = $1 AND org_id = $2 FOR NO KEY UPDATE",
     )
     .bind(run_id)
     .bind(org)
@@ -828,6 +839,22 @@ async fn worker_budget_spend(
         .execute(&mut *tx)
         .await?;
 
+    // Whole-budget exhaustion (Note #3): ONLY when cumulative budget spent_micros >= cap_micros.
+    // A single run hitting its own entry_cap_micros does NOT fail other queued entries!
+    // Run before writing run_usage so lock order remains strictly budgets -> runs -> run_usage.
+    if status_s == "ready" && spent_micros >= cap_micros {
+        sqlx::query(
+            "UPDATE budgets SET status = 'exhausted', error = 'budget cap exhausted', updated_at = now()
+              WHERE id = $1",
+        )
+        .bind(req.budget_id)
+        .execute(&mut *tx)
+        .await?;
+        halt_budget_runs_tx(&mut tx, req.budget_id, "failed", "budget cap exhausted", false).await?;
+    } else if status_s == "ready" {
+        let _ = maybe_complete_budget_tx(&mut tx, req.budget_id).await?;
+    }
+
     // Authoritative per-run billed USD derived from budget_key_spends (immune to out-of-order lower retries).
     let run_billed_micros: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(billed_micros), 0)::bigint FROM budget_key_spends WHERE budget_id = $1 AND run_id = $2",
@@ -871,21 +898,6 @@ async fn worker_budget_spend(
     .bind(billed_usd)
     .execute(&mut *tx)
     .await?;
-
-    // Whole-budget exhaustion (Note #3): ONLY when cumulative budget spent_micros >= cap_micros.
-    // A single run hitting its own entry_cap_micros does NOT fail other queued entries!
-    if status_s == "ready" && spent_micros >= cap_micros {
-        sqlx::query(
-            "UPDATE budgets SET status = 'exhausted', error = 'budget cap exhausted', updated_at = now()
-              WHERE id = $1",
-        )
-        .bind(req.budget_id)
-        .execute(&mut *tx)
-        .await?;
-        halt_budget_runs_tx(&mut tx, req.budget_id, "failed", "budget cap exhausted", false).await?;
-    } else if status_s == "ready" {
-        let _ = maybe_complete_budget_tx(&mut tx, req.budget_id).await?;
-    }
 
     tx.commit().await?;
     state.claims.signal(org);

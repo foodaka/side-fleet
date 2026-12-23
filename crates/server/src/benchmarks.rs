@@ -836,8 +836,8 @@ async fn delete_benchmark(
     .await?;
     if let Some(br) = active_budget_row {
         let st_s: String = br.get("status");
-        let st = sidefleet_core::BudgetStatus::parse(&st_s).unwrap_or(sidefleet_core::BudgetStatus::Failed);
-        if !st.is_terminal() {
+        let is_terminal = sidefleet_core::BudgetStatus::parse(&st_s).is_some_and(|st| st.is_terminal());
+        if !is_terminal {
             let created_by: Option<Uuid> = br.get("created_by");
             let is_creator = created_by.is_some() && created_by == caller.user_id();
             let is_owner = caller.is_owner();

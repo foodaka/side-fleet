@@ -221,36 +221,67 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
             .unwrap();
         assert_eq!(bad_worker.status(), StatusCode::FORBIDDEN);
 
-        // Valid spend report MUST succeed (204) and update spent_micros + run_usage.
-        let spend = http
-            .post(format!("{}/v1/worker/runs/{run_id}/budget-spend", env.base_url))
-            .bearer_auth(WORKER_TOKEN)
-            .json(&json!({
-                "worker_id": "box-budget",
-                "budget_id": budget_id,
-                "key_hash": format!("kh-{i}"),
-                "key_name": format!("sf-run-test-{i}"),
-                "limit_micros": 5_000_000,
-                "billed_micros": 1_250_000,
-                "revoked": true
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(spend.status(), StatusCode::NO_CONTENT);
+        // Use snake_case model_usage with a provider-stripped model name (distinct from runs.model)
+        // to exercise both arrival orders without double-counting:
+        //   i == 0: budget-spend BEFORE finish (exercises has_openrouter_billed zeroing in record_run_usage)
+        //   i == 1: finish BEFORE delayed budget-spend (exercises zeroing other model rows in worker_budget_spend)
+        let stripped_model = if i == 0 { "anthropic/claude-sonnet-4.5" } else { "openai/gpt-4o" };
+        let spend_payload = json!({
+            "worker_id": "box-budget",
+            "budget_id": budget_id,
+            "key_hash": format!("kh-{i}"),
+            "key_name": format!("sf-run-test-{i}"),
+            "limit_micros": 5_000_000,
+            "billed_micros": 1_250_000,
+            "revoked": true
+        });
+        let fin_payload = json!({
+            "status": "succeeded",
+            "result": {
+                "result": "done",
+                "total_cost_usd": 9.99,
+                "model_usage": {
+                    stripped_model: { "input": 1000, "output": 200, "cost_usd": 9.99 }
+                }
+            }
+        });
+        if i == 0 {
+            let spend = http
+                .post(format!("{}/v1/worker/runs/{run_id}/budget-spend", env.base_url))
+                .bearer_auth(WORKER_TOKEN)
+                .json(&spend_payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(spend.status(), StatusCode::NO_CONTENT);
 
-        // Finish run (simulating opencode returning a different/estimated cost -> must NOT overwrite openrouter_key).
-        let fin = http
-            .post(format!("{}/v1/worker/runs/{run_id}/finish?worker_id=box-budget", env.base_url))
-            .bearer_auth(WORKER_TOKEN)
-            .json(&json!({
-                "status": "succeeded",
-                "result": { "result": "done", "total_cost_usd": 9.99, "modelUsage": { "anthropic/claude-sonnet-4.5": { "inputTokens": 1000, "outputTokens": 200, "costUSD": 9.99 } } }
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(fin.status(), StatusCode::OK);
+            let fin = http
+                .post(format!("{}/v1/worker/runs/{run_id}/finish?worker_id=box-budget", env.base_url))
+                .bearer_auth(WORKER_TOKEN)
+                .json(&fin_payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(fin.status(), StatusCode::OK);
+        } else {
+            let fin = http
+                .post(format!("{}/v1/worker/runs/{run_id}/finish?worker_id=box-budget", env.base_url))
+                .bearer_auth(WORKER_TOKEN)
+                .json(&fin_payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(fin.status(), StatusCode::OK);
+
+            let spend = http
+                .post(format!("{}/v1/worker/runs/{run_id}/budget-spend", env.base_url))
+                .bearer_auth(WORKER_TOKEN)
+                .json(&spend_payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(spend.status(), StatusCode::NO_CONTENT);
+        }
     }
 
     // After the final run finishes, budget MUST be 'completed' with spent_micros = 2_500_000!

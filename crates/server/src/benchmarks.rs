@@ -825,18 +825,21 @@ async fn delete_benchmark(
     if !exists {
         return Err(ApiError(StatusCode::NOT_FOUND, "benchmark not found".into()));
     }
-    // Cancel any non-terminal budget and stop/cancel queued & running benchmark runs transactionally
-    // while preserving budgets (benchmark_id -> NULL via ON DELETE SET NULL) and budget_key_spends.
-    if let Some(active_budget) = crate::budgets::load_budget_for_benchmark(&state.pool, org, id).await? {
-        if !matches!(
-            active_budget.status,
-            sidefleet_core::BudgetStatus::Completed
-                | sidefleet_core::BudgetStatus::Cancelled
-                | sidefleet_core::BudgetStatus::Expired
-                | sidefleet_core::BudgetStatus::Failed
-                | sidefleet_core::BudgetStatus::Exhausted
-        ) {
-            let is_creator = active_budget.created_by.is_some() && active_budget.created_by == caller.user_id();
+    // For budgeted benchmarks, enforce creator/owner authz and cancel any non-terminal budget
+    // (halting its budgeted runs while preserving budgets and budget_key_spends).
+    let active_budget_row = sqlx::query(
+        "SELECT status, created_by FROM budgets WHERE org_id = $1 AND benchmark_id = $2 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(org)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(br) = active_budget_row {
+        let st_s: String = br.get("status");
+        let st = sidefleet_core::BudgetStatus::parse(&st_s).unwrap_or(sidefleet_core::BudgetStatus::Failed);
+        if !st.is_terminal() {
+            let created_by: Option<Uuid> = br.get("created_by");
+            let is_creator = created_by.is_some() && created_by == caller.user_id();
             let is_owner = caller.is_owner();
             if !is_creator && !is_owner {
                 return Err(ApiError(

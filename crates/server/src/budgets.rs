@@ -223,6 +223,16 @@ pub async fn maybe_complete_budget_tx(tx: &mut Transaction<'_, Postgres>, budget
     Ok(res.rows_affected() > 0)
 }
 
+/// Post-commit wrapper around `maybe_complete_budget_tx` for run-ending paths so run updates
+/// never hold row locks on `runs` while acquiring `FOR UPDATE` on `budgets` (avoids lock-order
+/// inversion deadlocks with `halt_budget_runs_tx` callers).
+pub async fn maybe_complete_budget(pool: &PgPool, budget_id: Uuid) -> sqlx::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let completed = maybe_complete_budget_tx(&mut tx, budget_id).await?;
+    tx.commit().await?;
+    Ok(completed)
+}
+
 /// Cancel any non-terminal budget attached to `benchmark_id` inside a benchmark deletion transaction.
 /// Preserves the `budgets` row (`benchmark_id` will become NULL via ON DELETE SET NULL) and
 /// `budget_key_spends` audit/spend history.
@@ -766,6 +776,23 @@ async fn worker_budget_spend(
         return Err(ApiError(StatusCode::FORBIDDEN, "worker does not own this budget".into()));
     }
 
+    // Verify run exists and belongs to this budget/org BEFORE writing budget_key_spends.
+    let run_row = sqlx::query(
+        "SELECT parent_id, agent, model, worker_id, repo, created_by, budget_id
+           FROM runs WHERE id = $1 AND org_id = $2",
+    )
+    .bind(run_id)
+    .bind(org)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(rr) = run_row else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "run not found".into()));
+    };
+    let run_budget_id: Option<Uuid> = rr.get("budget_id");
+    if run_budget_id != Some(req.budget_id) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "run does not belong to this budget".into()));
+    }
+
     // Idempotent per-key spend upsert (keyed on (budget_id, key_hash)).
     sqlx::query(
         "INSERT INTO budget_key_spends
@@ -801,25 +828,15 @@ async fn worker_budget_spend(
         .execute(&mut *tx)
         .await?;
 
-    // Verify run belongs to this budget and org before recording spend.
-    let run_row = sqlx::query(
-        "SELECT parent_id, agent, model, worker_id, repo, created_by, budget_id
-           FROM runs WHERE id = $1 AND org_id = $2",
+    // Authoritative per-run billed USD derived from budget_key_spends (immune to out-of-order lower retries).
+    let run_billed_micros: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(billed_micros), 0)::bigint FROM budget_key_spends WHERE budget_id = $1 AND run_id = $2",
     )
+    .bind(req.budget_id)
     .bind(run_id)
-    .bind(org)
-    .fetch_optional(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
-    let Some(rr) = run_row else {
-        return Err(ApiError(StatusCode::NOT_FOUND, "run not found".into()));
-    };
-    let run_budget_id: Option<Uuid> = rr.get("budget_id");
-    if run_budget_id != Some(req.budget_id) {
-        return Err(ApiError(StatusCode::FORBIDDEN, "run does not belong to this budget".into()));
-    }
-
-    // Authoritative billed USD on run_usage with cost_source = 'openrouter_key'.
-    let billed_usd = (req.billed_micros as f64) / 1_000_000.0;
+    let billed_usd = (run_billed_micros as f64) / 1_000_000.0;
     let thread_id: Uuid = rr.get::<Option<Uuid>, _>("parent_id").unwrap_or(run_id);
     let agent: String = rr.get("agent");
     let raw_model: String = rr.get("model");
@@ -827,6 +844,14 @@ async fn worker_budget_spend(
     let run_worker: Option<String> = rr.get("worker_id");
     let repo: String = rr.get("repo");
     let created_by: Option<Uuid> = rr.get("created_by");
+    // Zero out cost_usd on any other model rows for this run_id so delayed budget-spend never double-counts.
+    sqlx::query(
+        "UPDATE run_usage SET cost_usd = 0 WHERE run_id = $1 AND model <> $2",
+    )
+    .bind(run_id)
+    .bind(&model)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO run_usage (org_id, run_id, thread_id, agent, model, worker_id, repo, created_by, cost_usd, cost_source)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'openrouter_key')

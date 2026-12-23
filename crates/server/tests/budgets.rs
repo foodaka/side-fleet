@@ -245,7 +245,7 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
             .bearer_auth(WORKER_TOKEN)
             .json(&json!({
                 "status": "succeeded",
-                "result": { "result": "done", "total_cost_usd": 9.99 }
+                "result": { "result": "done", "total_cost_usd": 9.99, "modelUsage": { "anthropic/claude-sonnet-4.5": { "inputTokens": 1000, "outputTokens": 200, "costUSD": 9.99 } } }
             }))
             .send()
             .await

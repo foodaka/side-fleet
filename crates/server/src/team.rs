@@ -224,11 +224,11 @@ pub async fn remove_member(pool: &PgPool, org: Uuid, user: Uuid) -> sqlx::Result
     .collect::<std::collections::HashSet<_>>()
     .into_iter()
     .collect();
-    for bid in stopped_budgets {
-        crate::budgets::maybe_complete_budget_tx(&mut tx, bid).await?;
-    }
     sqlx::query("UPDATE runs SET stop_requested = true, stop_requested_at = COALESCE(stop_requested_at, now()) WHERE org_id = $1 AND created_by = $2 AND status = 'running'").bind(org).bind(user).execute(&mut *tx).await?;
     tx.commit().await?;
+    for bid in stopped_budgets {
+        let _ = crate::budgets::maybe_complete_budget(pool, bid).await?;
+    }
     Ok(Remove::Removed)
 }
 

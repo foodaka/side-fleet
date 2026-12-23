@@ -318,7 +318,14 @@ pub async fn record_run_usage(
         return Ok(());
     }
     let thread_id = run.parent_id.unwrap_or(run.id);
+    let has_openrouter_billed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM run_usage WHERE run_id = $1 AND cost_source = 'openrouter_key')",
+    )
+    .bind(run.id)
+    .fetch_one(&mut **tx)
+    .await?;
     for entry in entries {
+        let effective_cost = if has_openrouter_billed { Some(0.0) } else { entry.cost_usd };
         sqlx::query(
             "INSERT INTO run_usage (
                 org_id, run_id, thread_id, agent, model, worker_id, repo, created_by,
@@ -350,7 +357,7 @@ pub async fn record_run_usage(
         .bind(entry.cache_write)
         .bind(entry.output)
         .bind(entry.reasoning)
-        .bind(entry.cost_usd)
+        .bind(effective_cost)
         .execute(&mut **tx)
         .await?;
     }

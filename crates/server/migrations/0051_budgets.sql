@@ -80,3 +80,5 @@ CREATE INDEX runs_budget_idx ON runs (budget_id) WHERE budget_id IS NOT NULL;
 -- Track cost provenance ('openrouter_key' | 'provider_reported' | 'model_priced').
 ALTER TABLE run_usage ADD COLUMN cost_source text NOT NULL DEFAULT 'model_priced'
     CHECK (cost_source IN ('openrouter_key', 'provider_reported', 'model_priced'));
+
+ALTER TABLE benchmarks ADD COLUMN IF NOT EXISTS judge_note text;

@@ -194,7 +194,9 @@ fn parse_batch(out: &[u8]) -> Vec<(&str, &[u8])> {
 }
 
 async fn git_with_input(dir: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
-    let mut child = tokio::process::Command::new("git")
+    let mut cmd = tokio::process::Command::new("git");
+    crate::env_clean::clean_child_env(&mut cmd);
+    let mut child = cmd
         .arg("-C")
         .arg(dir)
         .args(args)

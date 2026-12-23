@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -196,7 +195,7 @@ impl BudgetPolicy {
 
 /// Exclusive lockfile guard for `budget-ledger.json` and `openrouter-keys.json`.
 struct FileLock {
-    path: PathBuf,
+    _file: fs::File,
 }
 
 impl FileLock {
@@ -204,37 +203,16 @@ impl FileLock {
         if let Some(parent) = lock_path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
-                Ok(mut f) => {
-                    let _ = writeln!(f, "{}", std::process::id());
-                    return Ok(Self { path: lock_path });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    // Break stale locks older than 30s (e.g. from a hard crash).
-                    if let Ok(meta) = fs::metadata(&lock_path) {
-                        if let Ok(modified) = meta.modified() {
-                            if modified.elapsed().unwrap_or_default() > Duration::from_secs(30) {
-                                let _ = fs::remove_file(&lock_path);
-                                continue;
-                            }
-                        }
-                    }
-                    if Instant::now() >= deadline {
-                        bail!("timed out acquiring lock {}", lock_path.display());
-                    }
-                    std::thread::sleep(Duration::from_millis(15));
-                }
-                Err(e) => return Err(e).with_context(|| format!("acquire lock {}", lock_path.display())),
-            }
-        }
-    }
-}
-
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .with_context(|| format!("open lock {}", lock_path.display()))?;
+        file.lock()
+            .with_context(|| format!("acquire exclusive flock {}", lock_path.display()))?;
+        Ok(Self { _file: file })
     }
 }
 
@@ -269,13 +247,24 @@ pub struct SpendRecord {
     pub recorded_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeySpendRecord {
+    pub budget_id: Uuid,
+    pub billed_micros: i64,
+    pub recorded_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BudgetLedgerData {
     #[serde(default)]
     pub reservations: HashMap<Uuid, BudgetReservation>,
-    /// Finalized spend entries used to compute rolling 24h local spend after a budget is released.
+    /// Legacy finalized spend entries (for budgets with server-reported spend when no key_spends exist).
     #[serde(default)]
     pub daily_spends: Vec<SpendRecord>,
+    /// Authoritative per-key billed spends keyed by OpenRouter key hash.
+    /// Kept independently of reservations so mid-run cancels NEVER bypass the rolling 24h limit.
+    #[serde(default)]
+    pub key_spends: HashMap<String, KeySpendRecord>,
 }
 
 impl BudgetLedgerData {
@@ -283,6 +272,7 @@ impl BudgetLedgerData {
     fn prune(&mut self, now: DateTime<Utc>) {
         let cutoff = now - chrono::Duration::hours(24);
         self.daily_spends.retain(|s| s.recorded_at >= cutoff);
+        self.key_spends.retain(|_, s| s.recorded_at >= cutoff);
         self.reservations.retain(|_, r| {
             if r.released {
                 return false;
@@ -292,20 +282,44 @@ impl BudgetLedgerData {
         });
     }
 
-    pub fn rolling_24h_spend_micros(&self, now: DateTime<Utc>) -> i64 {
-        let cutoff = now - chrono::Duration::hours(24);
-        self.daily_spends
-            .iter()
-            .filter(|s| s.recorded_at >= cutoff)
+    fn key_spend_for_budget(&self, budget_id: Uuid, cutoff: DateTime<Utc>) -> i64 {
+        self.key_spends
+            .values()
+            .filter(|s| s.budget_id == budget_id && s.recorded_at >= cutoff)
             .map(|s| s.billed_micros)
             .sum()
     }
 
+    pub fn rolling_24h_spend_micros(&self, now: DateTime<Utc>) -> i64 {
+        let cutoff = now - chrono::Duration::hours(24);
+        let key_total: i64 = self
+            .key_spends
+            .values()
+            .filter(|s| s.recorded_at >= cutoff)
+            .map(|s| s.billed_micros)
+            .sum();
+        let legacy_extra: i64 = self
+            .daily_spends
+            .iter()
+            .filter(|s| s.recorded_at >= cutoff)
+            .map(|s| {
+                let recorded_by_key = self.key_spend_for_budget(s.budget_id, cutoff);
+                s.billed_micros.saturating_sub(recorded_by_key)
+            })
+            .sum();
+        key_total.saturating_add(legacy_extra)
+    }
+
+    /// Remaining unspent ceiling of active reservations (avoids double-counting spend already in key_spends).
     pub fn active_reservations_micros(&self) -> i64 {
+        let cutoff = Utc::now() - chrono::Duration::hours(24);
         self.reservations
             .values()
             .filter(|r| !r.released)
-            .map(|r| r.cap_micros)
+            .map(|r| {
+                let already_spent = self.key_spend_for_budget(r.budget_id, cutoff);
+                r.cap_micros.saturating_sub(already_spent)
+            })
             .sum()
     }
 }
@@ -439,11 +453,61 @@ impl BudgetLedger {
     }
 
     /// Mark a prepared budget as confirmed so local pre-ready expiry never drops it.
-    pub fn mark_confirmed(&self, budget_id: Uuid) -> Result<()> {
-        self.with_lock(|data, _| {
+    /// If the unconfirmed reservation was pruned while this worker was offline, atomically
+    /// re-reserves it under the same policy ceilings (returning Err if daily limit would be exceeded).
+    pub fn mark_confirmed(
+        &self,
+        budget_id: Uuid,
+        cap_micros: i64,
+        entry_cap_micros: i64,
+        entry_slots_total: i32,
+        judge_cap_micros: i64,
+        judge_slots_total: i32,
+    ) -> Result<()> {
+        self.with_lock(|data, policy| {
             if let Some(res) = data.reservations.get_mut(&budget_id) {
                 res.confirmed = true;
+                return Ok(());
             }
+            if !policy.enabled {
+                bail!("worker budget policy is disabled");
+            }
+            let max_per_run = usd_to_micros(policy.max_budget_usd);
+            let max_daily = usd_to_micros(policy.max_daily_spend_usd);
+            if cap_micros <= 0 || cap_micros > max_per_run {
+                bail!(
+                    "budget cap ${:.2} exceeds worker per-run ceiling ${:.2}",
+                    micros_to_usd(cap_micros),
+                    policy.max_budget_usd
+                );
+            }
+            let now = Utc::now();
+            let used = data.rolling_24h_spend_micros(now) + data.active_reservations_micros();
+            if used.saturating_add(cap_micros) > max_daily {
+                bail!(
+                    "late confirmation for budget {budget_id} would exceed worker 24h daily limit ${:.2}",
+                    policy.max_daily_spend_usd
+                );
+            }
+            data.reservations.insert(
+                budget_id,
+                BudgetReservation {
+                    budget_id,
+                    cap_micros,
+                    entry_cap_micros,
+                    entry_slots_total,
+                    judge_cap_micros,
+                    judge_slots_total,
+                    minted_entry_slots: 0,
+                    minted_judge_slots: 0,
+                    minted_limit_micros: 0,
+                    actual_billed_micros: 0,
+                    confirmed: true,
+                    released: false,
+                    expires_at: now + chrono::Duration::hours(24),
+                    created_at: now,
+                },
+            );
             Ok(())
         })
     }
@@ -530,14 +594,31 @@ impl BudgetLedger {
         })
     }
 
-    /// Record billed spend for a finished run while the budget is active.
-    pub fn record_billed_spend(&self, budget_id: Uuid, billed_micros: i64) -> Result<()> {
+    /// Record billed spend for a key (idempotent by key_hash).
+    /// Always records in key_spends even if the budget was already released/cancelled mid-run,
+    /// so repeated cancels can never bypass the rolling 24h daily limit.
+    pub fn record_billed_spend(&self, budget_id: Uuid, key_hash: &str, billed_micros: i64) -> Result<()> {
         if billed_micros <= 0 {
             return Ok(());
         }
         self.with_lock(|data, _| {
+            let now = Utc::now();
+            let prev = data
+                .key_spends
+                .get(key_hash)
+                .map(|k| k.billed_micros)
+                .unwrap_or(0);
+            let next = prev.max(billed_micros);
+            data.key_spends.insert(
+                key_hash.to_string(),
+                KeySpendRecord {
+                    budget_id,
+                    billed_micros: next,
+                    recorded_at: now,
+                },
+            );
             if let Some(res) = data.reservations.get_mut(&budget_id) {
-                res.actual_billed_micros = res.actual_billed_micros.saturating_add(billed_micros);
+                res.actual_billed_micros = res.actual_billed_micros.saturating_add(next.saturating_sub(prev));
             }
             Ok(())
         })
@@ -586,6 +667,10 @@ pub struct KeyLedgerEntry {
     pub state: KeyLedgerState,
     #[serde(default)]
     pub billed_micros: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_micros: Option<i64>,
+    #[serde(default)]
+    pub revoked: bool,
     #[serde(default)]
     pub spend_reported: bool,
     pub updated_at: DateTime<Utc>,
@@ -628,6 +713,8 @@ impl KeyLedger {
                 expires_at: None,
                 state: KeyLedgerState::Minting,
                 billed_micros: 0,
+                usage_micros: None,
+                revoked: false,
                 spend_reported: false,
                 updated_at: Utc::now(),
             });
@@ -652,11 +739,22 @@ impl KeyLedger {
         })
     }
 
-    pub fn mark_revoking(&self, key_name: &str, billed_micros: i64, spend_reported: bool) -> Result<()> {
+    pub fn mark_revoking(
+        &self,
+        key_name: &str,
+        usage_micros: Option<i64>,
+        revoked: bool,
+        spend_reported: bool,
+    ) -> Result<()> {
         self.with_lock(|entries| {
             if let Some(e) = entries.iter_mut().find(|e| e.key_name == key_name) {
                 e.state = KeyLedgerState::Revoking;
-                e.billed_micros = billed_micros.max(e.billed_micros);
+                if let Some(u) = usage_micros {
+                    let next = u.max(e.billed_micros);
+                    e.billed_micros = next;
+                    e.usage_micros = Some(next);
+                }
+                e.revoked = e.revoked || revoked;
                 e.spend_reported = e.spend_reported || spend_reported;
                 e.updated_at = Utc::now();
             }
@@ -778,13 +876,13 @@ mod tests {
         ledger.prepare_and_reserve(bid, 10_000_000, 5_000_000, 2, 0, 0, exp).unwrap();
 
         // Confirm, then even if expires_at is in the past, reservation stays alive.
-        ledger.mark_confirmed(bid).unwrap();
+        ledger.mark_confirmed(bid, 10_000_000, 5_000_000, 2, 0, 0).unwrap();
         let past = Utc::now() - chrono::Duration::minutes(5);
         ledger.prepare_and_reserve(bid, 10_000_000, 5_000_000, 2, 0, 0, past).unwrap();
         ledger.authorize_mint(bid, 5_000_000, false).unwrap();
 
         // Release converts actual billed spend ($1.25) to rolling 24h spend and frees unused $8.75.
-        ledger.record_billed_spend(bid, 1_250_000).unwrap();
+        ledger.record_billed_spend(bid, "kh-test", 1_250_000).unwrap();
         ledger.release_budget(bid, 1_250_000).unwrap();
         let (rolling, active, count) = ledger.snapshot().unwrap();
         assert_eq!(rolling, 1_250_000);
@@ -832,5 +930,39 @@ mod tests {
             classify_budget_error("connection reset by peer", 100_000, 2_000_000, false),
             BudgetFailureKind::Other
         );
+    }
+
+    #[test]
+    fn mid_run_cancel_still_counts_spend_against_daily_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = BudgetPolicy { enabled: true, max_budget_usd: 25.0, max_daily_spend_usd: 15.0 };
+        policy.save(dir.path()).unwrap();
+        let ledger = BudgetLedger::new(dir.path().to_path_buf());
+        let b1 = Uuid::new_v4();
+        ledger.prepare_and_reserve(b1, 10_000_000, 5_000_000, 2, 0, 0, Utc::now() + chrono::Duration::minutes(10)).unwrap();
+        ledger.mark_confirmed(b1, 10_000_000, 5_000_000, 2, 0, 0).unwrap();
+        // Cancel arrives while run is still stopping -> releases reservation.
+        ledger.release_budget(b1, 0).unwrap();
+        // Late billed spend arrives after cancel -> MUST still count toward rolling 24h limit!
+        ledger.record_billed_spend(b1, "kh-cancel-1", 10_000_000).unwrap();
+        // A new $6 budget would push 24h spend to $16 > $15 daily limit -> MUST fail!
+        let b2 = Uuid::new_v4();
+        assert!(ledger.prepare_and_reserve(b2, 6_000_000, 3_000_000, 2, 0, 0, Utc::now() + chrono::Duration::minutes(10)).is_err());
+        // A $5 budget fits ($10 + $5 = $15 <= $15) -> succeeds.
+        assert!(ledger.prepare_and_reserve(b2, 5_000_000, 2_500_000, 2, 0, 0, Utc::now() + chrono::Duration::minutes(10)).is_ok());
+    }
+
+    #[test]
+    fn late_confirmation_after_offline_expiry_re_reserves_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = BudgetPolicy { enabled: true, max_budget_usd: 25.0, max_daily_spend_usd: 20.0 };
+        policy.save(dir.path()).unwrap();
+        let ledger = BudgetLedger::new(dir.path().to_path_buf());
+        let b1 = Uuid::new_v4();
+        // Prepare with already-expired timestamp (simulates worker offline past expires_at).
+        ledger.prepare_and_reserve(b1, 10_000_000, 5_000_000, 2, 0, 0, Utc::now() - chrono::Duration::minutes(1)).unwrap();
+        // Late Confirm re-reserves atomically so subsequent authorize_mint succeeds!
+        ledger.mark_confirmed(b1, 10_000_000, 5_000_000, 2, 0, 0).unwrap();
+        assert!(ledger.authorize_mint(b1, 5_000_000, false).is_ok());
     }
 }

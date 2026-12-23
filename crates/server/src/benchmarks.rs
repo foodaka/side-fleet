@@ -696,8 +696,8 @@ async fn create_benchmark(
 
         if idx == 0 {
             sqlx::query(
-                "INSERT INTO benchmarks (id, org_id, source_run_id, repo, task, reviewer, created_by)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                "INSERT INTO benchmarks (id, org_id, source_run_id, repo, task, reviewer, judge_note, created_by)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             )
             .bind(benchmark_id)
             .bind(org)
@@ -705,6 +705,7 @@ async fn create_benchmark(
             .bind(repo)
             .bind(task)
             .bind(&stored_reviewer)
+            .bind(&judge_note)
             .bind(caller.user_id())
             .execute(&mut *tx)
             .await?;
@@ -826,6 +827,25 @@ async fn delete_benchmark(
     }
     // Cancel any non-terminal budget and stop/cancel queued & running benchmark runs transactionally
     // while preserving budgets (benchmark_id -> NULL via ON DELETE SET NULL) and budget_key_spends.
+    if let Some(active_budget) = crate::budgets::load_budget_for_benchmark(&state.pool, org, id).await? {
+        if !matches!(
+            active_budget.status,
+            sidefleet_core::BudgetStatus::Completed
+                | sidefleet_core::BudgetStatus::Cancelled
+                | sidefleet_core::BudgetStatus::Expired
+                | sidefleet_core::BudgetStatus::Failed
+                | sidefleet_core::BudgetStatus::Exhausted
+        ) {
+            let is_creator = active_budget.created_by.is_some() && active_budget.created_by == caller.user_id();
+            let is_owner = caller.is_owner();
+            if !is_creator && !is_owner {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "only the budget creator or org owner can delete a benchmark with an active budget".into(),
+                ));
+            }
+        }
+    }
     crate::budgets::cancel_benchmark_budget_tx(&mut tx, org, id, crate::control::audit::Actor::caller(&caller)).await?;
     sqlx::query(
         "UPDATE runs SET status = 'stopped', finished_at = now(), result = jsonb_build_object('error', 'benchmark deleted')
@@ -835,7 +855,7 @@ async fn delete_benchmark(
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "UPDATE runs SET stop_requested = true
+        "UPDATE runs SET stop_requested = true, stop_requested_at = COALESCE(stop_requested_at, now())
           WHERE id IN (SELECT run_id FROM benchmark_runs WHERE benchmark_id = $1) AND status = 'running'",
     )
     .bind(id)
@@ -892,7 +912,7 @@ async fn load_benchmark_with_overrides(
     overrides: &HashMap<String, ModelRate>,
 ) -> sqlx::Result<Option<BenchmarkDetail>> {
     let Some(b) = sqlx::query(
-        "SELECT id, source_run_id, repo, task, title, reviewer, created_at
+        "SELECT id, source_run_id, repo, task, title, reviewer, judge_note, created_at
          FROM benchmarks WHERE id = $1 AND org_id = $2",
     )
     .bind(id)
@@ -1038,7 +1058,7 @@ async fn load_benchmark_with_overrides(
         judges_differ,
         created_at: b.get("created_at"),
         budget: crate::budgets::load_budget_for_benchmark(&state.pool, org, id).await?,
-        judge_note: None,
+        judge_note: b.get("judge_note"),
         entries,
     }))
 }

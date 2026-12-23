@@ -1586,8 +1586,14 @@ pub enum BudgetJob {
         expires_at: DateTime<Utc>,
     },
     /// Notify worker that the budget was confirmed by its creator (clears local pre-ready expiry).
+    /// Carries cap parameters so a late-delivered confirmation after offline expiry can safely re-reserve.
     Confirm {
         budget_id: Uuid,
+        cap_micros: i64,
+        entry_cap_micros: i64,
+        entry_slots_total: i32,
+        judge_cap_micros: i64,
+        judge_slots_total: i32,
     },
     /// Notify worker that a budget reached a terminal state so it can release unused local reservation.
     Release {

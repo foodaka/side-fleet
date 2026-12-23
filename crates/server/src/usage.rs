@@ -331,7 +331,10 @@ pub async fn record_run_usage(
                 cache_write_tokens = EXCLUDED.cache_write_tokens,
                 output_tokens = EXCLUDED.output_tokens,
                 reasoning_tokens = EXCLUDED.reasoning_tokens,
-                cost_usd = EXCLUDED.cost_usd,
+                cost_usd = CASE
+                    WHEN run_usage.cost_source = 'openrouter_key' THEN run_usage.cost_usd
+                    ELSE EXCLUDED.cost_usd
+                END,
                 recorded_at = EXCLUDED.recorded_at",
         )
         .bind(org_id)

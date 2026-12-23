@@ -255,5 +255,8 @@ pub async fn reaper(state: AppState) {
             }
             Err(e) => tracing::warn!(error = %e, "stopping unresponsive runs failed"),
         }
+        if let Err(e) = budgets::expire_stale_budgets(&state.pool).await {
+            tracing::warn!(error = %e, "expiring stale budgets failed");
+        }
     }
 }

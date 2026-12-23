@@ -23,7 +23,7 @@
 		open = false;
 		inbox.open(id);
 		// A machine's item opens Machines, where its banner is.
-		void goto(kind === 'machine' ? '#/machines' : '#/runs/' + id);
+		void goto(kind === 'machine' ? '#/machines' : kind === 'budget' ? '#/benchmarks/' + id : '#/runs/' + id);
 	}
 
 	function openMachines() {

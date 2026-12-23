@@ -177,6 +177,15 @@ struct BenchmarksScreen: View {
                 }
             }
 
+            if let note = bench.judgeNote, !note.isEmpty {
+                Label(note, systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             if let budget = bench.budget {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -190,15 +199,32 @@ struct BenchmarksScreen: View {
                     Text(String(format: "%d models · $%.2f each on %@", budget.entrySlotsTotal, budget.entryCapUsd, budget.workerId))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let err = budget.error, !err.isEmpty {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                     if budget.status == .awaitingConfirmation {
                         HStack(spacing: 8) {
                             Button("Confirm & start") {
-                                Task { try? await store.confirmBudget(id: budget.id, benchmarkID: bench.id) }
+                                Task {
+                                    do {
+                                        try await store.confirmBudget(id: budget.id, benchmarkID: bench.id)
+                                    } catch {
+                                        stores.toasts.show(error.localizedDescription)
+                                    }
+                                }
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
                             Button("Cancel") {
-                                Task { try? await store.cancelBudget(id: budget.id, benchmarkID: bench.id) }
+                                Task {
+                                    do {
+                                        try await store.cancelBudget(id: budget.id, benchmarkID: bench.id)
+                                    } catch {
+                                        stores.toasts.show(error.localizedDescription)
+                                    }
+                                }
                             }
                             .controlSize(.small)
                         }
@@ -207,7 +233,13 @@ struct BenchmarksScreen: View {
                             Link("Top up on OpenRouter", destination: URL(string: "https://openrouter.ai/settings/credits")!)
                                 .font(.caption.weight(.medium))
                             Button("Recheck balance") {
-                                Task { try? await store.recheckBudget(id: budget.id, benchmarkID: bench.id) }
+                                Task {
+                                    do {
+                                        try await store.recheckBudget(id: budget.id, benchmarkID: bench.id)
+                                    } catch {
+                                        stores.toasts.show(error.localizedDescription)
+                                    }
+                                }
                             }
                             .controlSize(.small)
                         }

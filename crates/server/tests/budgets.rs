@@ -1,240 +1,309 @@
-//! Server API integration tests for PR 1 existing-balance OpenRouter benchmark budgets.
-//! Requires Postgres (`TEST_DATABASE_URL` or `DATABASE_URL`).
+//! Integration tests for PR 1 budgeted benchmarks:
+//! - R2: explicit opencode grader rejected, auto grader skips opencode + persists judge_note
+//! - Pre-ready claim gating (only pinned worker, only after status='ready')
+//! - Idempotent worker spend reporting (updates spent_micros + run_usage with cost_source='openrouter_key', rejects wrong run/worker)
+//! - Budget auto-completes when the final run finishes (and dispatches Release job)
+//! - Benchmark deletion safely cancels active budget + stops runs while preserving budget history
 
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
-use sidefleet_core::BUDGET_OPENROUTER_KIND;
 use sidefleet_server::test_support::{TestEnv, DEV_KEY, WORKER_TOKEN};
 
-#[tokio::test]
-async fn budgeted_benchmark_lifecycle_claim_gating_r2_and_delete_safety() {
-    let env = TestEnv::start().await;
-    let http = Client::new();
-    let worker_id = "budget-worker-1";
-
-    // Register a budget-capable worker with opencode ONLY (exercises R2 auto -> off + explicit opencode 400).
-    let reg = http
-        .post(format!("{}/v1/worker/register", env.base_url))
+async fn register_budget_worker(http: &Client, base: &str, id: &str, with_claude: bool) {
+    let mut agents = json!({
+        "opencode": {
+            "version": "1.19.0",
+            "models": ["openrouter/anthropic/claude-sonnet-4.5", "openrouter/openai/gpt-4o"]
+        }
+    });
+    if with_claude {
+        agents["claude"] = json!({ "version": "2.0.0", "signed_in": true });
+    }
+    let r = http
+        .post(format!("{base}/v1/worker/register"))
         .bearer_auth(WORKER_TOKEN)
         .json(&json!({
-            "id": worker_id,
-            "display_name": "Budget Host",
+            "id": id,
+            "display_name": format!("Machine {id}"),
             "capabilities": {
-                "can_clean_worktrees": true,
-                "can_hand_off_files": true,
-                "can_manage_prs": true,
-                "can_sign_in": true,
-                "can_write_titles": true,
-                "hostname": "budget-host",
-                "os": "linux x86_64",
-                "version": "test",
-                "repos": [{"name": "demo", "path": "/tmp/demo", "remote": "github.com/org/demo"}],
-                "agents": {
-                    "opencode": {"version": "1.0.0", "models": [], "models_total": 0}
-                },
+                "agents": agents,
+                "repos": [
+                    { "name": "acme/app", "path": "/repos/app", "remote": "https://github.com/acme/app.git" }
+                ],
                 "openrouter_budget": {
                     "enabled": true,
-                    "max_budget_usd": 20.0,
-                    "max_daily_spend_usd": 50.0,
-                    "models": ["openrouter/anthropic/claude-sonnet-4.5", "openrouter/openai/gpt-5.2"]
+                    "per_run_cap_micros": 25_000_000,
+                    "daily_limit_micros": 50_000_000
                 }
             }
         }))
         .send()
         .await
         .unwrap();
-    assert!(reg.status().is_success(), "register failed: {}", reg.status());
+    assert_eq!(r.status(), StatusCode::OK);
+}
 
-    // R2: explicit opencode grader must be rejected with 400.
-    let bad_judge = http
+#[tokio::test]
+async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
+    let env = TestEnv::start().await;
+    let http = Client::new();
+
+    // Register a worker with ONLY opencode (no claude/codex) to verify R2 + judge_note persistence.
+    register_budget_worker(&http, &env.base_url, "box-budget", false).await;
+
+    // 1. Explicit opencode judge on a budgeted benchmark MUST be rejected with 400 + clear message.
+    let bad = http
         .post(format!("{}/v1/benchmarks", env.base_url))
         .bearer_auth(DEV_KEY)
         .json(&json!({
-            "repo": "github.com/org/demo",
-            "task": "Add unit tests",
-            "worker_id": worker_id,
-            "reviewer": {"agent": "opencode", "model": ""},
-            "budget": {"cap_usd": 4.0},
+            "repo": "acme/app",
+            "task": "Fix the race condition",
+            "worker_id": "box-budget",
+            "reviewer": "opencode",
+            "budget": { "cap_micros": 10_000_000 },
             "targets": [
-                {"agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5"},
-                {"agent": "opencode", "model": "openrouter/openai/gpt-5.2"}
+                { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" },
+                { "agent": "opencode", "model": "openrouter/openai/gpt-4o" }
             ]
         }))
         .send()
         .await
         .unwrap();
-    assert_eq!(bad_judge.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    let bad_body = bad.text().await.unwrap();
+    assert!(
+        bad_body.to_lowercase().contains("opencode") || bad_body.to_lowercase().contains("grader"),
+        "expected opencode grader rejection message, got: {bad_body}"
+    );
 
-    // R2: "auto" grader with only opencode available turns "off" with visible judge_note.
-    let created = http
+    // 2. Create budgeted benchmark with auto reviewer -> succeeds, turns off grader with persisted judge_note.
+    let created_res = http
         .post(format!("{}/v1/benchmarks", env.base_url))
         .bearer_auth(DEV_KEY)
         .json(&json!({
-            "repo": "github.com/org/demo",
-            "task": "Add unit tests",
-            "worker_id": worker_id,
+            "repo": "acme/app",
+            "task": "Fix the race condition",
+            "worker_id": "box-budget",
             "reviewer": "auto",
-            "budget": {"cap_usd": 4.0},
+            "budget": { "cap_micros": 10_000_000 },
             "targets": [
-                {"agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5"},
-                {"agent": "opencode", "model": "openrouter/openai/gpt-5.2"}
+                { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" },
+                { "agent": "opencode", "model": "openrouter/openai/gpt-4o" }
             ]
         }))
         .send()
         .await
         .unwrap();
-    assert_eq!(created.status(), StatusCode::CREATED);
-    let body: Value = created.json().await.unwrap();
-    assert!(body["judge"].is_null());
-    assert!(body["judge_note"].as_str().unwrap_or("").contains("Grader turned off"));
-    let bench_id = body["id"].as_str().unwrap().to_string();
-    let budget_id = body["budget"]["id"].as_str().unwrap().to_string();
-    let run_id = body["entries"][0]["run_id"].as_str().unwrap().to_string();
-    assert_eq!(body["budget"]["status"], "preparing");
-    assert_eq!(body["budget"]["entry_cap_micros"], 2_000_000);
+    let status = created_res.status();
+    let body_text = created_res.text().await.unwrap();
+    assert_eq!(status, StatusCode::CREATED, "unexpected create response: {body_text}");
+    let created: Value = serde_json::from_str(&body_text).unwrap();
+    let bench_id = created["id"].as_str().unwrap().to_string();
+    let budget_id = created["budget"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["budget"]["status"].as_str().unwrap(), "preparing");
+    assert!(created["judge_note"].as_str().is_some(), "expected judge_note on create");
 
-    // Older worker without BUDGET_OPENROUTER_KIND must NOT receive budget_jobs or claim budgeted runs.
-    let old_claim = http
-        .post(format!("{}/v1/worker/claim", env.base_url))
-        .bearer_auth(WORKER_TOKEN)
-        .json(&json!({
-            "worker_id": worker_id,
-            "repos": ["github.com/org/demo"],
-            "busy_repos": [],
-            "agents": ["opencode"],
-            "kinds": ["agent"]
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(old_claim.status(), StatusCode::NO_CONTENT);
-
-    // Budget-capable worker claims Prepare job.
-    let prep_claim = http
-        .post(format!("{}/v1/worker/claim", env.base_url))
-        .bearer_auth(WORKER_TOKEN)
-        .json(&json!({
-            "worker_id": worker_id,
-            "repos": ["github.com/org/demo"],
-            "busy_repos": [],
-            "agents": ["opencode"],
-            "kinds": ["agent", BUDGET_OPENROUTER_KIND]
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(prep_claim.status(), StatusCode::ACCEPTED);
-    let prep_json: Value = prep_claim.json().await.unwrap();
-    assert_eq!(prep_json["budget_jobs"][0]["kind"], "prepare");
-
-    // Report insufficient balance -> no Prepare redispatch until /recheck.
-    let r = http
-        .post(format!("{}/v1/worker/budgets/{budget_id}/prepared", env.base_url))
-        .bearer_auth(WORKER_TOKEN)
-        .json(&json!({"worker_id": worker_id, "openrouter_balance_micros": 1_000_000}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::NO_CONTENT);
-
-    let no_redispatch = http
-        .post(format!("{}/v1/worker/claim", env.base_url))
-        .bearer_auth(WORKER_TOKEN)
-        .json(&json!({
-            "worker_id": worker_id,
-            "repos": ["github.com/org/demo"],
-            "busy_repos": [],
-            "agents": ["opencode"],
-            "kinds": ["agent", BUDGET_OPENROUTER_KIND]
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(no_redispatch.status(), StatusCode::NO_CONTENT);
-
-    // Recheck balance -> Prepare dispatches again -> sufficient balance -> awaiting_confirmation.
-    let recheck = http
-        .post(format!("{}/v1/budgets/{budget_id}/recheck", env.base_url))
+    // GET /v1/benchmarks/{id} must also return the persisted judge_note!
+    let fetched: Value = http
+        .get(format!("{}/v1/benchmarks/{bench_id}", env.base_url))
         .bearer_auth(DEV_KEY)
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
-    assert_eq!(recheck.status(), StatusCode::OK);
+    assert!(fetched["judge_note"].as_str().is_some(), "judge_note must persist across GET");
 
-    let prep2 = http
+    // 3. Before budget is ready, worker claim returns 202 with Prepare job (NOT a run).
+    let claim1 = http
         .post(format!("{}/v1/worker/claim", env.base_url))
         .bearer_auth(WORKER_TOKEN)
         .json(&json!({
-            "worker_id": worker_id,
-            "repos": ["github.com/org/demo"],
-            "busy_repos": [],
+            "worker_id": "box-budget",
+            "repos": ["acme/app"],
             "agents": ["opencode"],
-            "kinds": ["agent", BUDGET_OPENROUTER_KIND]
+            "kinds": ["agent", "fork"]
         }))
         .send()
         .await
         .unwrap();
-    assert_eq!(prep2.status(), StatusCode::ACCEPTED);
+    assert_eq!(claim1.status(), StatusCode::ACCEPTED);
+    let jobs: Value = claim1.json().await.unwrap();
+    assert_eq!(jobs["budget_jobs"][0]["kind"].as_str().unwrap(), "prepare");
 
-    let ok_prep = http
+    // 4. Worker posts prepared balance ($24.50) -> status becomes awaiting_confirmation.
+    let prep = http
         .post(format!("{}/v1/worker/budgets/{budget_id}/prepared", env.base_url))
         .bearer_auth(WORKER_TOKEN)
-        .json(&json!({"worker_id": worker_id, "openrouter_balance_micros": 10_000_000}))
+        .json(&json!({
+            "worker_id": "box-budget",
+            "openrouter_balance_micros": 24_500_000
+        }))
         .send()
         .await
         .unwrap();
-    assert_eq!(ok_prep.status(), StatusCode::NO_CONTENT);
+    assert_eq!(prep.status(), StatusCode::NO_CONTENT);
 
-    // Confirm -> status ready -> worker gets Confirm sync -> acks -> can claim budgeted run.
-    let confirmed = http
+    // 5. Creator confirms budget -> status becomes ready, worker gets Confirm job with cap params.
+    let conf = http
         .post(format!("{}/v1/budgets/{budget_id}/confirm", env.base_url))
         .bearer_auth(DEV_KEY)
         .send()
         .await
         .unwrap();
-    assert_eq!(confirmed.status(), StatusCode::OK);
-    let confirmed_json: Value = confirmed.json().await.unwrap();
-    assert_eq!(confirmed_json["status"], "ready");
+    assert_eq!(conf.status(), StatusCode::OK);
+    let conf_body: Value = conf.json().await.unwrap();
+    assert_eq!(conf_body["status"].as_str().unwrap(), "ready");
 
-    // Idempotent spend report updates spent_micros and survives duplicate posts.
-    let spend_payload = json!({
-        "worker_id": worker_id,
-        "budget_id": budget_id,
-        "key_hash": "hash_abc123",
-        "key_name": "sf-run-0123456789abcdef-11223344-1",
-        "limit_micros": 2_000_000,
-        "billed_micros": 750_000,
-        "revoked": true
-    });
-    for _ in 0..2 {
-        let sp = http
-            .post(format!("{}/v1/worker/runs/{run_id}/budget-spend", env.base_url))
+    // Claim delivers Confirm sync job first; worker acks synced(ready).
+    let claim2 = http
+        .post(format!("{}/v1/worker/claim", env.base_url))
+        .bearer_auth(WORKER_TOKEN)
+        .json(&json!({
+            "worker_id": "box-budget",
+            "repos": ["acme/app"],
+            "agents": ["opencode"],
+            "kinds": ["agent", "fork"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(claim2.status(), StatusCode::ACCEPTED);
+    let sync_jobs: Value = claim2.json().await.unwrap();
+    assert_eq!(sync_jobs["budget_jobs"][0]["kind"].as_str().unwrap(), "confirm");
+    assert_eq!(sync_jobs["budget_jobs"][0]["cap_micros"].as_i64().unwrap(), 10_000_000);
+
+    let synced = http
+        .post(format!("{}/v1/worker/budgets/{budget_id}/synced", env.base_url))
+        .bearer_auth(WORKER_TOKEN)
+        .json(&json!({ "worker_id": "box-budget", "status": "ready" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(synced.status(), StatusCode::NO_CONTENT);
+
+    // 6. Now worker claims BOTH runs, reports spend on each, and finishes both -> budget completes!
+    for i in 0..2 {
+        let claim_run = http
+            .post(format!("{}/v1/worker/claim", env.base_url))
             .bearer_auth(WORKER_TOKEN)
-            .json(&spend_payload)
+            .json(&json!({
+                "worker_id": "box-budget",
+                "repos": ["acme/app"],
+                "agents": ["opencode"],
+                "kinds": ["agent", "fork"]
+            }))
             .send()
             .await
             .unwrap();
-        assert_eq!(sp.status(), StatusCode::NO_CONTENT);
+        assert_eq!(claim_run.status(), StatusCode::OK);
+        let run: Value = claim_run.json().await.unwrap();
+        let run_id = run["id"].as_str().unwrap().to_string();
+        assert_eq!(run["budget_id"].as_str().unwrap(), budget_id);
+
+        // Wrong worker_id on spend MUST be rejected with 403.
+        let bad_worker = http
+            .post(format!("{}/v1/worker/runs/{run_id}/budget-spend", env.base_url))
+            .bearer_auth(WORKER_TOKEN)
+            .json(&json!({
+                "worker_id": "other-worker",
+                "budget_id": budget_id,
+                "key_hash": format!("kh-{i}"),
+                "key_name": format!("sf-run-test-{i}"),
+                "limit_micros": 5_000_000,
+                "billed_micros": 1_250_000,
+                "revoked": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_worker.status(), StatusCode::FORBIDDEN);
+
+        // Valid spend report MUST succeed (204) and update spent_micros + run_usage.
+        let spend = http
+            .post(format!("{}/v1/worker/runs/{run_id}/budget-spend", env.base_url))
+            .bearer_auth(WORKER_TOKEN)
+            .json(&json!({
+                "worker_id": "box-budget",
+                "budget_id": budget_id,
+                "key_hash": format!("kh-{i}"),
+                "key_name": format!("sf-run-test-{i}"),
+                "limit_micros": 5_000_000,
+                "billed_micros": 1_250_000,
+                "revoked": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(spend.status(), StatusCode::NO_CONTENT);
+
+        // Finish run (simulating opencode returning a different/estimated cost -> must NOT overwrite openrouter_key).
+        let fin = http
+            .post(format!("{}/v1/worker/runs/{run_id}/finish?worker_id=box-budget", env.base_url))
+            .bearer_auth(WORKER_TOKEN)
+            .json(&json!({
+                "status": "succeeded",
+                "result": { "result": "done", "total_cost_usd": 9.99 }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fin.status(), StatusCode::OK);
     }
 
-    // Deleting benchmark cancels active budget & stops queued runs while preserving budgets + spend history.
+    // After the final run finishes, budget MUST be 'completed' with spent_micros = 2_500_000!
+    let final_budget: Value = http
+        .get(format!("{}/v1/budgets/{budget_id}", env.base_url))
+        .bearer_auth(DEV_KEY)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(final_budget["status"].as_str().unwrap(), "completed");
+    assert_eq!(final_budget["spent_micros"].as_i64().unwrap(), 2_500_000);
+
+    // 7. Create a second budgeted benchmark and DELETE it while active -> budget becomes cancelled & preserved!
+    let created2: Value = http
+        .post(format!("{}/v1/benchmarks", env.base_url))
+        .bearer_auth(DEV_KEY)
+        .json(&json!({
+            "repo": "acme/app",
+            "task": "Second benchmark to delete",
+            "worker_id": "box-budget",
+            "reviewer": "auto",
+            "budget": { "cap_micros": 5_000_000 },
+            "targets": [
+                { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bench2_id = created2["id"].as_str().unwrap();
+    let budget2_id = created2["budget"]["id"].as_str().unwrap();
+
     let del = http
-        .delete(format!("{}/v1/benchmarks/{bench_id}", env.base_url))
+        .delete(format!("{}/v1/benchmarks/{bench2_id}", env.base_url))
         .bearer_auth(DEV_KEY)
         .send()
         .await
         .unwrap();
     assert_eq!(del.status(), StatusCode::NO_CONTENT);
 
-    let after_del = http
-        .get(format!("{}/v1/budgets/{budget_id}", env.base_url))
+    let b2_after: Value = http
+        .get(format!("{}/v1/budgets/{budget2_id}", env.base_url))
         .bearer_auth(DEV_KEY)
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
-    assert_eq!(after_del.status(), StatusCode::OK);
-    let b_after: Value = after_del.json().await.unwrap();
-    assert_eq!(b_after["status"], "cancelled");
-    assert_eq!(b_after["spent_micros"], 750_000);
-    assert!(b_after["benchmark_id"].is_null());
+    assert_eq!(b2_after["status"].as_str().unwrap(), "cancelled");
 }

@@ -180,7 +180,7 @@ impl OpenRouterClient {
             "limit": limit_usd,
         });
         if let Some(exp) = expires_at {
-            body["expires_at"] = json!(exp.to_rfc3339());
+            body["expires_at"] = json!(exp.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
         }
         let r = self
             .http
@@ -265,26 +265,41 @@ impl OpenRouterClient {
         bail!("OpenRouter DELETE /keys/{hash} returned {status}: {}", sidefleet_core::redact(&text));
     }
 
-    /// List existing keys (for startup orphan sweep).
+    /// List all existing keys across paginated OpenRouter pages (100 per page).
     pub async fn list_keys(&self, mgmt_key: &SecretString) -> Result<Vec<ListedKey>> {
         #[derive(Deserialize)]
         struct Resp {
             data: Vec<ListedKey>,
         }
-        let r = self
-            .http
-            .get(self.url("/keys"))
-            .bearer_auth(mgmt_key.expose_secret())
-            .send()
-            .await
-            .context("GET /keys failed")?;
-        if !r.status().is_success() {
-            let status = r.status();
-            let text = r.text().await.unwrap_or_default();
-            bail!("OpenRouter GET /keys returned {status}: {}", sidefleet_core::redact(&text));
+        let mut all = Vec::new();
+        let mut offset = 0usize;
+        for _ in 0..50 {
+            let path = if offset == 0 {
+                "/keys".to_string()
+            } else {
+                format!("/keys?offset={offset}")
+            };
+            let r = self
+                .http
+                .get(self.url(&path))
+                .bearer_auth(mgmt_key.expose_secret())
+                .send()
+                .await
+                .context("GET /keys failed")?;
+            if !r.status().is_success() {
+                let status = r.status();
+                let text = r.text().await.unwrap_or_default();
+                bail!("OpenRouter GET /keys returned {status}: {}", sidefleet_core::redact(&text));
+            }
+            let parsed: Resp = r.json().await.context("parse GET /keys")?;
+            let count = parsed.data.len();
+            all.extend(parsed.data);
+            if count < 100 {
+                break;
+            }
+            offset += count;
         }
-        let parsed: Resp = r.json().await.context("parse GET /keys")?;
-        Ok(parsed.data)
+        Ok(all)
     }
 }
 
@@ -307,6 +322,13 @@ pub async fn reap_orphan_keys(
     let remote_keys = client.list_keys(mgmt_key).await?;
     let mut reaped = Vec::new();
 
+    let local_by_name: std::collections::HashMap<String, crate::budget::KeyLedgerEntry> = key_ledger
+        .list()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| (e.key_name.clone(), e))
+        .collect();
+
     for k in remote_keys {
         if !k.name.starts_with(&prefix) {
             continue;
@@ -322,22 +344,39 @@ pub async fn reap_orphan_keys(
             tracing::warn!(key = %k.name, hash = %k.hash, error = %e, "failed to revoke orphan OpenRouter key");
             continue;
         }
-        let _ = key_ledger.remove_by_name(&k.name);
+        if let Some(local) = local_by_name.get(&k.name) {
+            let _ = key_ledger.mark_revoking(&k.name, Some(usage_micros), true, local.spend_reported);
+            if local.spend_reported {
+                let _ = key_ledger.remove_by_name(&k.name);
+            }
+        }
         reaped.push((k.hash, k.name, usage_micros));
     }
 
-    // Also retry any pending local ledger entries that still have a hash.
+    // Retry any pending local ledger entries that were not already revoked above.
     if let Ok(local_entries) = key_ledger.list() {
         for e in local_entries {
             if active_run_ids.contains(&e.run_id) {
                 continue;
             }
             if let Some(hash) = &e.key_hash {
-                if client.delete_key(mgmt_key, hash).await.is_ok() {
+                if !e.revoked {
+                    let usage = match e.usage_micros {
+                        Some(u) => Some(u),
+                        None => client.get_key_usage(mgmt_key, hash).await.ok().map(|u| u.usage_micros),
+                    };
+                    if let Some(u) = usage {
+                        let _ = key_ledger.mark_revoking(&e.key_name, Some(u), false, e.spend_reported);
+                        if client.delete_key(mgmt_key, hash).await.is_ok() {
+                            let _ = key_ledger.mark_revoking(&e.key_name, Some(u), true, e.spend_reported);
+                            reaped.push((hash.clone(), e.key_name.clone(), u));
+                        }
+                    }
+                }
+                if e.revoked && e.spend_reported {
                     let _ = key_ledger.remove_by_name(&e.key_name);
                 }
             } else {
-                // Minting never completed and no remote key matched above -> safe to prune.
                 let _ = key_ledger.remove_by_name(&e.key_name);
             }
         }

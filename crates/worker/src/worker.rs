@@ -173,7 +173,8 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
     let or_client = crate::openrouter::OpenRouterClient::default_client().ok();
     let budget_enabled = refresh_openrouter_budget_capability(&mut caps, &budget_dir, or_client.as_ref()).await;
 
-    // Startup orphan reaper (R3): revokes ONLY keys matching this install's exact sf-run-<install_id>-* prefix.
+    // Startup orphan reaper (R3): revokes ONLY keys matching this install's exact sf-run-<install_id>-* prefix,
+    // records billed spend into local rolling 24h ledger, and flushes any unreported spends to the server.
     if budget_enabled {
         if let (Some(or_c), Ok(Some(mgmt))) = (or_client.as_ref(), crate::budget::load_management_key(&budget_dir)) {
             match crate::openrouter::reap_orphan_keys(or_c, &mgmt, &install_id, &key_ledger, &std::collections::HashSet::new()).await {
@@ -182,6 +183,32 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 }
                 Ok(_) => {}
                 Err(e) => tracing::warn!(error = %e, "startup OpenRouter orphan key sweep failed"),
+            }
+            if let Ok(entries) = key_ledger.list() {
+                for e in entries {
+                    let Some(hash) = e.key_hash.as_deref() else { continue };
+                    let Some(usage_micros) = e.usage_micros else { continue };
+                    let _ = budget_ledger.record_billed_spend(e.budget_id, hash, usage_micros);
+                    if !e.spend_reported {
+                        let req = sidefleet_core::BudgetSpendRequest {
+                            worker_id: cfg.worker_id.clone(),
+                            budget_id: e.budget_id,
+                            key_hash: hash.to_string(),
+                            key_name: e.key_name.clone(),
+                            limit_micros: e.limit_micros,
+                            billed_micros: usage_micros,
+                            revoked: e.revoked,
+                        };
+                        if client.report_budget_spend(e.run_id, &req).await.is_ok() {
+                            let _ = key_ledger.mark_revoking(&e.key_name, Some(usage_micros), e.revoked, true);
+                            if e.revoked {
+                                let _ = key_ledger.remove_by_name(&e.key_name);
+                            }
+                        }
+                    } else if e.revoked {
+                        let _ = key_ledger.remove_by_name(&e.key_name);
+                    }
+                }
             }
         }
     }
@@ -701,17 +728,17 @@ async fn add_worktree(repo: &Path, repo_name: &str, root_id: Uuid, worktrees_dir
     let p = path.to_string_lossy().to_string();
     if let Some(from) = resume_from {
         let start = crate::checkpoint::fetch_branch(repo, from).await?;
-        git(repo, &["worktree", "add", "-B", &branch, &p, &start]).await?;
+        git_with_hooks_policy(repo, &["worktree", "add", "-B", &branch, &p, &start], disable_hooks).await?;
         return Ok(Worktree { path, branch, from: None });
     }
     // Create the branch at HEAD, or reuse it when it already exists (worker restarted).
-    let branch_exists = git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).await.is_ok();
+    let branch_exists = git_with_hooks_policy(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")], disable_hooks).await.is_ok();
     if branch_exists {
-        git(repo, &["worktree", "add", &p, &branch]).await?;
+        git_with_hooks_policy(repo, &["worktree", "add", &p, &branch], disable_hooks).await?;
     } else if let Some(snap) = start {
-        git(repo, &["cat-file", "-e", &format!("{snap}^{{commit}}")]).await.context("the snapshot to fork from is not in this repo")?;
-        let base = git(repo, &["rev-parse", "--verify", "--quiet", &format!("{snap}^1")]).await.unwrap_or_else(|_| "HEAD".into());
-        git(repo, &["worktree", "add", "-b", &branch, &p, &base]).await?;
+        git_with_hooks_policy(repo, &["cat-file", "-e", &format!("{snap}^{{commit}}")], disable_hooks).await.context("the snapshot to fork from is not in this repo")?;
+        let base = git_with_hooks_policy(repo, &["rev-parse", "--verify", "--quiet", &format!("{snap}^1")], disable_hooks).await.unwrap_or_else(|_| "HEAD".into());
+        git_with_hooks_policy(repo, &["worktree", "add", "-b", &branch, &p, &base], disable_hooks).await?;
         snapshot::restore(&path, snap).await.context("setting up the forked files")?;
     } else {
         let from = latest_default_branch(repo).await;
@@ -1280,64 +1307,83 @@ async fn execute_run(
     // Outer non-aborted async budget finalizer: ALWAYS reads billed usage, posts idempotent spend,
     // classifies key_expired vs budget_exhausted on failure, and revokes the scoped OpenRouter key.
     if let Some((budget_id, minted)) = minted_budget_key {
-        let mut usage_micros = 0i64;
-        let mut key_expired = false;
-        let mut revoked = false;
         if let (Some(or_c), Ok(Some(mgmt_key))) = (or_client, crate::budget::load_management_key(budget_dir)) {
-            if let Ok(u) = or_c.get_key_usage(&mgmt_key, &minted.hash).await {
-                usage_micros = u.usage_micros;
-                key_expired = u.expired;
-            }
-            if outcome.status == RunStatus::Failed {
-                let err_text = outcome.result.to_string();
-                let kind = crate::budget::classify_budget_error(&err_text, usage_micros, minted.limit_micros, key_expired);
-                if let Some(reason) = kind.reason() {
-                    outcome.result = json!({
-                        "error": reason,
-                        "budget_failure": match kind {
-                            crate::budget::BudgetFailureKind::KeyExpired => "key_expired",
-                            crate::budget::BudgetFailureKind::BudgetExhausted => "budget_exhausted",
-                            crate::budget::BudgetFailureKind::Other => "other",
-                        },
-                        "billed_usd": crate::budget::micros_to_usd(usage_micros),
-                        "cap_usd": crate::budget::micros_to_usd(minted.limit_micros),
-                        "partial_result": outcome.result,
-                    });
-                }
-            }
-            let _ = budget_ledger.record_billed_spend(budget_id, usage_micros);
-            let spend_req = sidefleet_core::BudgetSpendRequest {
-                worker_id: cfg.worker_id.clone(),
-                budget_id,
-                key_hash: minted.hash.clone(),
-                key_name: minted.name.clone(),
-                limit_micros: minted.limit_micros,
-                billed_micros: usage_micros,
-                revoked: false,
-            };
-            let spend_reported = client.report_budget_spend(run_id, &spend_req).await.is_ok();
-            let _ = key_ledger.mark_revoking(&minted.name, usage_micros, spend_reported);
-
-            // Revoke with brief retry; if still failing, leave in openrouter-keys.json for retry queue.
+            let mut usage_read: Option<crate::openrouter::KeyUsage> = None;
             for attempt in 0..3u64 {
-                match or_c.delete_key(&mgmt_key, &minted.hash).await {
-                    Ok(()) => {
-                        revoked = true;
+                match or_c.get_key_usage(&mgmt_key, &minted.hash).await {
+                    Ok(u) => {
+                        usage_read = Some(u);
                         break;
                     }
                     Err(e) => {
-                        tracing::warn!(key = %minted.name, attempt, error = %e, "OpenRouter key revoke failed; retrying");
+                        tracing::warn!(key = %minted.name, attempt, error = %e, "OpenRouter usage read failed; retrying");
                         tokio::time::sleep(Duration::from_millis(300 * (attempt + 1))).await;
                     }
                 }
             }
-            if revoked {
-                if !spend_reported {
-                    let mut final_req = spend_req;
-                    final_req.revoked = true;
-                    let _ = client.report_budget_spend(run_id, &final_req).await;
+
+            if let Some(u) = usage_read {
+                let usage_micros = u.usage_micros;
+                let key_expired = u.expired;
+                if outcome.status == RunStatus::Failed {
+                    let err_text = outcome.result.to_string();
+                    let kind = crate::budget::classify_budget_error(&err_text, usage_micros, minted.limit_micros, key_expired);
+                    if let Some(reason) = kind.reason() {
+                        outcome.result = json!({
+                            "error": reason,
+                            "budget_failure": match kind {
+                                crate::budget::BudgetFailureKind::KeyExpired => "key_expired",
+                                crate::budget::BudgetFailureKind::BudgetExhausted => "budget_exhausted",
+                                crate::budget::BudgetFailureKind::Other => "other",
+                            },
+                            "billed_usd": crate::budget::micros_to_usd(usage_micros),
+                            "cap_usd": crate::budget::micros_to_usd(minted.limit_micros),
+                            "partial_result": outcome.result,
+                        });
+                    }
                 }
-                let _ = key_ledger.remove_by_name(&minted.name);
+                let _ = budget_ledger.record_billed_spend(budget_id, &minted.hash, usage_micros);
+                let _ = key_ledger.mark_revoking(&minted.name, Some(usage_micros), false, false);
+
+                let mut revoked = false;
+                for attempt in 0..3u64 {
+                    match or_c.delete_key(&mgmt_key, &minted.hash).await {
+                        Ok(()) => {
+                            revoked = true;
+                            break;
+                        }
+                        Err(e) => {
+                            tracing::warn!(key = %minted.name, attempt, error = %e, "OpenRouter key revoke failed; retrying");
+                            tokio::time::sleep(Duration::from_millis(300 * (attempt + 1))).await;
+                        }
+                    }
+                }
+
+                let spend_req = sidefleet_core::BudgetSpendRequest {
+                    worker_id: cfg.worker_id.clone(),
+                    budget_id,
+                    key_hash: minted.hash.clone(),
+                    key_name: minted.name.clone(),
+                    limit_micros: minted.limit_micros,
+                    billed_micros: usage_micros,
+                    revoked,
+                };
+                let mut spend_reported = false;
+                for attempt in 0..3u64 {
+                    if client.report_budget_spend(run_id, &spend_req).await.is_ok() {
+                        spend_reported = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(300 * (attempt + 1))).await;
+                }
+                let _ = key_ledger.mark_revoking(&minted.name, Some(usage_micros), revoked, spend_reported);
+
+                if revoked && spend_reported {
+                    let _ = key_ledger.remove_by_name(&minted.name);
+                }
+            } else {
+                tracing::warn!(key = %minted.name, "keeping OpenRouter key record for later usage recovery");
+                let _ = key_ledger.mark_revoking(&minted.name, None, false, false);
             }
         }
     }
@@ -1887,9 +1933,29 @@ fn handle_budget_jobs(
                         }
                     }
                 }
-                sidefleet_core::BudgetJob::Confirm { budget_id } => {
-                    let _ = ledger.mark_confirmed(budget_id);
-                    let _ = client.budget_synced(budget_id, sidefleet_core::BudgetStatus::Ready).await;
+                sidefleet_core::BudgetJob::Confirm {
+                    budget_id,
+                    cap_micros,
+                    entry_cap_micros,
+                    entry_slots_total,
+                    judge_cap_micros,
+                    judge_slots_total,
+                } => {
+                    match ledger.mark_confirmed(
+                        budget_id,
+                        cap_micros,
+                        entry_cap_micros,
+                        entry_slots_total,
+                        judge_cap_micros,
+                        judge_slots_total,
+                    ) {
+                        Ok(()) => {
+                            let _ = client.budget_synced(budget_id, sidefleet_core::BudgetStatus::Ready).await;
+                        }
+                        Err(e) => {
+                            tracing::warn!(budget = %budget_id, error = %e, "failed to confirm/re-reserve budget locally");
+                        }
+                    }
                 }
                 sidefleet_core::BudgetJob::Release { budget_id, status, spent_micros } => {
                     let _ = ledger.release_budget(budget_id, spent_micros);
@@ -1905,13 +1971,28 @@ pub async fn flush_pending_key_revocations(timeout: Duration) {
     let dir = crate::budget::config_dir();
     let Ok(Some(mgmt)) = crate::budget::load_management_key(&dir) else { return };
     let Ok(or_c) = crate::openrouter::OpenRouterClient::default_client() else { return };
+    let budget_ledger = crate::budget::BudgetLedger::new(dir.clone());
     let ledger = crate::budget::KeyLedger::new(dir);
     let _ = tokio::time::timeout(timeout, async move {
         if let Ok(entries) = ledger.list() {
             for e in entries {
+                if e.revoked {
+                    continue;
+                }
                 if let Some(hash) = &e.key_hash {
-                    if or_c.delete_key(&mgmt, hash).await.is_ok() {
-                        let _ = ledger.remove_by_name(&e.key_name);
+                    let usage = match e.usage_micros {
+                        Some(u) => Some(u),
+                        None => or_c.get_key_usage(&mgmt, hash).await.ok().map(|u| u.usage_micros),
+                    };
+                    if let Some(u) = usage {
+                        let _ = budget_ledger.record_billed_spend(e.budget_id, hash, u);
+                        let _ = ledger.mark_revoking(&e.key_name, Some(u), false, e.spend_reported);
+                        if or_c.delete_key(&mgmt, hash).await.is_ok() {
+                            let _ = ledger.mark_revoking(&e.key_name, Some(u), true, e.spend_reported);
+                            if e.spend_reported {
+                                let _ = ledger.remove_by_name(&e.key_name);
+                            }
+                        }
                     }
                 }
             }

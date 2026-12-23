@@ -148,7 +148,7 @@ async fn halt_budget_runs_tx(
     .execute(&mut **tx)
     .await?;
     if stop_running {
-        sqlx::query("UPDATE runs SET stop_requested = true WHERE budget_id = $1 AND status = 'running'")
+        sqlx::query("UPDATE runs SET stop_requested = true, stop_requested_at = COALESCE(stop_requested_at, now()) WHERE budget_id = $1 AND status = 'running'")
             .bind(budget_id)
             .execute(&mut **tx)
             .await?;
@@ -352,7 +352,7 @@ pub async fn take_jobs(pool: &PgPool, orgs: &[Uuid], worker_id: &str) -> sqlx::R
                LIMIT 8
                FOR UPDATE SKIP LOCKED
           )
-          RETURNING id, status, spent_micros",
+          RETURNING id, status, spent_micros, cap_micros, entry_cap_micros, entry_slots_total, judge_cap_micros, judge_slots_total",
     )
     .bind(orgs)
     .bind(worker_id)
@@ -365,7 +365,14 @@ pub async fn take_jobs(pool: &PgPool, orgs: &[Uuid], worker_id: &str) -> sqlx::R
         let status_s: String = r.get("status");
         let spent_micros: i64 = r.get("spent_micros");
         match BudgetStatus::parse(&status_s) {
-            Some(BudgetStatus::Ready) => jobs.push(BudgetJob::Confirm { budget_id }),
+            Some(BudgetStatus::Ready) => jobs.push(BudgetJob::Confirm {
+                budget_id,
+                cap_micros: r.get("cap_micros"),
+                entry_cap_micros: r.get("entry_cap_micros"),
+                entry_slots_total: r.get("entry_slots_total"),
+                judge_cap_micros: r.get("judge_cap_micros"),
+                judge_slots_total: r.get("judge_slots_total"),
+            }),
             Some(st) if st.is_terminal() => {
                 jobs.push(BudgetJob::Release { budget_id, status: st, spent_micros });
             }
@@ -599,6 +606,10 @@ async fn worker_prepared(
     Path(id): Path<Uuid>,
     Json(req): Json<BudgetPreparedRequest>,
 ) -> Result<StatusCode, ApiError> {
+    let auth = auth
+        .for_machine(&state.pool, &req.worker_id)
+        .await?
+        .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "this token doesn't belong to that machine".into()))?;
     let mut tx = state.pool.begin().await?;
     let row = sqlx::query(
         "SELECT org_id, worker_id, cap_micros, status FROM budgets WHERE id = $1 AND org_id = ANY($2) FOR UPDATE",
@@ -662,6 +673,10 @@ async fn worker_synced(
     Path(id): Path<Uuid>,
     Json(req): Json<BudgetSyncedRequest>,
 ) -> Result<StatusCode, ApiError> {
+    let auth = auth
+        .for_machine(&state.pool, &req.worker_id)
+        .await?
+        .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "this token doesn't belong to that machine".into()))?;
     sqlx::query(
         "UPDATE budgets
             SET worker_synced_status = $3, updated_at = now()
@@ -685,6 +700,10 @@ async fn worker_budget_spend(
     if req.limit_micros <= 0 || req.billed_micros < 0 || req.key_hash.trim().is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "invalid spend report".into()));
     }
+    let auth = auth
+        .for_machine(&state.pool, &req.worker_id)
+        .await?
+        .ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "this token doesn't belong to that machine".into()))?;
     let mut tx = state.pool.begin().await?;
     let row = sqlx::query(
         "SELECT org_id, worker_id, cap_micros, status FROM budgets WHERE id = $1 AND org_id = ANY($2) FOR UPDATE",
@@ -739,33 +758,51 @@ async fn worker_budget_spend(
         .execute(&mut *tx)
         .await?;
 
+    // Verify run belongs to this budget and org before recording spend.
+    let run_row = sqlx::query(
+        "SELECT parent_id, agent, model, worker_id, repo, created_by, budget_id
+           FROM runs WHERE id = $1 AND org_id = $2",
+    )
+    .bind(run_id)
+    .bind(org)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(rr) = run_row else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "run not found".into()));
+    };
+    let run_budget_id: Option<Uuid> = rr.get("budget_id");
+    if run_budget_id != Some(req.budget_id) {
+        return Err(ApiError(StatusCode::FORBIDDEN, "run does not belong to this budget".into()));
+    }
+
     // Authoritative billed USD on run_usage with cost_source = 'openrouter_key'.
     let billed_usd = (req.billed_micros as f64) / 1_000_000.0;
-    let run_row = sqlx::query("SELECT agent, model, repo FROM runs WHERE id = $1 AND org_id = $2")
-        .bind(run_id)
-        .bind(org)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if let Some(rr) = run_row {
-        let agent: String = rr.get("agent");
-        let model: String = rr.get("model");
-        let repo: String = rr.get("repo");
-        sqlx::query(
-            "INSERT INTO run_usage (run_id, org_id, agent, model, repo, cost_usd, cost_source)
-             VALUES ($1, $2, $3, $4, $5, $6, 'openrouter_key')
-             ON CONFLICT (run_id) DO UPDATE SET
-                 cost_usd = EXCLUDED.cost_usd,
-                 cost_source = 'openrouter_key'",
-        )
-        .bind(run_id)
-        .bind(org)
-        .bind(&agent)
-        .bind(&model)
-        .bind(&repo)
-        .bind(billed_usd)
-        .execute(&mut *tx)
-        .await?;
-    }
+    let thread_id: Uuid = rr.get::<Option<Uuid>, _>("parent_id").unwrap_or(run_id);
+    let agent: String = rr.get("agent");
+    let raw_model: String = rr.get("model");
+    let model = if raw_model.trim().is_empty() { agent.clone() } else { raw_model };
+    let run_worker: Option<String> = rr.get("worker_id");
+    let repo: String = rr.get("repo");
+    let created_by: Option<Uuid> = rr.get("created_by");
+    sqlx::query(
+        "INSERT INTO run_usage (org_id, run_id, thread_id, agent, model, worker_id, repo, created_by, cost_usd, cost_source)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'openrouter_key')
+         ON CONFLICT (run_id, model) DO UPDATE SET
+             cost_usd = EXCLUDED.cost_usd,
+             cost_source = 'openrouter_key',
+             recorded_at = now()",
+    )
+    .bind(org)
+    .bind(run_id)
+    .bind(thread_id)
+    .bind(&agent)
+    .bind(&model)
+    .bind(run_worker.as_deref().unwrap_or(&req.worker_id))
+    .bind(&repo)
+    .bind(created_by)
+    .bind(billed_usd)
+    .execute(&mut *tx)
+    .await?;
 
     // Whole-budget exhaustion (Note #3): ONLY when cumulative budget spent_micros >= cap_micros.
     // A single run hitting its own entry_cap_micros does NOT fail other queued entries!

@@ -1852,6 +1852,9 @@ pub async fn request_stop(pool: &PgPool, org: Uuid, run_id: Uuid) -> sqlx::Resul
             .bind(json!({"reason": "stopped before a worker claimed it"}))
             .fetch_one(&mut *tx)
             .await?;
+            if let Some(budget_id) = run.budget_id {
+                let _ = crate::budgets::maybe_complete_budget_tx(&mut tx, budget_id).await?;
+            }
             let ev =
                 append_event_locked(&mut tx, run_id, "status", &status_payload(RunStatus::Stopped))
                     .await?;
@@ -1879,6 +1882,9 @@ pub async fn request_stop(pool: &PgPool, org: Uuid, run_id: Uuid) -> sqlx::Resul
                 .fetch_one(&mut *tx)
                 .await?;
                 crate::approvals::cancel_pending(&mut tx, run_id).await?;
+                if let Some(budget_id) = run.budget_id {
+                    let _ = crate::budgets::maybe_complete_budget_tx(&mut tx, budget_id).await?;
+                }
                 let ev = append_event_locked(&mut tx, run_id, "status", &json!({"status": "stopped", "reason": "worker offline"})).await?;
                 tx.commit().await?;
                 return Ok(Some((row_to_run(&row), Some(ev))));
@@ -2314,6 +2320,9 @@ pub async fn finish_run(
     .await?;
     let finished = row_to_run(&row);
     crate::usage::record_run_usage(&mut tx, org, &finished, result.as_ref()).await?;
+    if let Some(budget_id) = finished.budget_id {
+        let _ = crate::budgets::maybe_complete_budget_tx(&mut tx, budget_id).await?;
+    }
     if let Some(v) = &verdict {
         let mut payload = v.clone();
         payload["review_of"] = json!(run.review_of);
@@ -2406,6 +2415,9 @@ pub async fn reap_orphaned_runs(pool: &PgPool, stale_secs: i64) -> sqlx::Result<
         .bind(json!({"error": reason}))
         .execute(&mut *tx)
         .await?;
+        if let Some(budget_id) = run.budget_id {
+            let _ = crate::budgets::maybe_complete_budget_tx(&mut tx, budget_id).await?;
+        }
         let ev = append_event_locked(&mut tx, id, "status", &json!({"status": "failed", "reason": "worker lost"})).await?;
         tx.commit().await?;
         out.push(ev);
@@ -2439,6 +2451,9 @@ pub async fn stop_unresponsive_runs(pool: &PgPool, grace_secs: i64) -> sqlx::Res
             .bind(json!({"reason": "stopped; the worker did not act on the stop"}))
             .execute(&mut *tx)
             .await?;
+        if let Some(budget_id) = run.budget_id {
+            let _ = crate::budgets::maybe_complete_budget_tx(&mut tx, budget_id).await?;
+        }
         let ev = append_event_locked(&mut tx, id, "status", &json!({"status": "stopped", "reason": "worker unresponsive"})).await?;
         tx.commit().await?;
         out.push(ev);

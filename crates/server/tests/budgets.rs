@@ -483,7 +483,7 @@ async fn budgeted_openrouter_judge_inheritance_and_replay() {
             .send()
             .await
             .unwrap();
-        assert_eq!(ev.status(), StatusCode::NO_CONTENT);
+        assert_eq!(ev.status(), StatusCode::OK);
 
         let fin = http
             .post(format!("{}/v1/worker/runs/{rid}/finish?worker_id=box-judge", env.base_url))
@@ -494,15 +494,14 @@ async fn budgeted_openrouter_judge_inheritance_and_replay() {
             .unwrap();
         assert_eq!(fin.status(), StatusCode::OK);
 
-        let work_run: Value = http
+        let work_run_resp = http
             .get(format!("{}/v1/runs/{rid}", env.base_url))
             .bearer_auth(DEV_KEY)
             .send()
             .await
-            .unwrap()
-            .json()
-            .await
             .unwrap();
+        assert_eq!(work_run_resp.status(), StatusCode::OK);
+        let work_run: Value = work_run_resp.json().await.unwrap();
         assert_eq!(
             work_run["session_id"].as_str(),
             Some(work_sid.as_str()),

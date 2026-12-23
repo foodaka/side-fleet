@@ -269,4 +269,23 @@ mod tests {
         assert_eq!(entries[0].cost_usd, Some(0.42));
         assert_eq!(entries[0].total_tokens(), 0);
     }
+
+    #[test]
+    fn null_top_level_usage_falls_back_to_partial_result() {
+        let r = json!({
+            "usage": null,
+            "total_cost_usd": null,
+            "partial_result": {
+                "total_cost_usd": 0.0321,
+                "usage": { "input": 12000, "output": 500, "cache": { "read": 4000, "write": 200 } }
+            }
+        });
+        let entries = extract_run_usage(Agent::Opencode, "openrouter/anthropic/claude-sonnet-4.5", &r);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].input, 12000);
+        assert_eq!(entries[0].output, 500);
+        assert_eq!(entries[0].cache_read, 4000);
+        assert_eq!(entries[0].cache_write, 200);
+        assert_eq!(entries[0].cost_usd, Some(0.0321));
+    }
 }

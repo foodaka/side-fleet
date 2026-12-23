@@ -222,6 +222,7 @@
 			(w) =>
 				w.online &&
 				(w.capabilities.repos ?? []).some((x) => repoKey(x) === r.repo || x.name === r.repo) &&
+				hasAgent(w, 'opencode') &&
 				w.capabilities.openrouter_budget?.enabled
 		);
 		if (useBudget) {
@@ -264,6 +265,7 @@
 			(w) =>
 				w.online &&
 				(!activeRepo || (w.capabilities.repos ?? []).some((x) => repoKey(x) === activeRepo || x.name === activeRepo)) &&
+				hasAgent(w, 'opencode') &&
 				w.capabilities.openrouter_budget?.enabled
 		)
 	);
@@ -330,22 +332,25 @@
 	$effect(() => {
 		// When switching tabs while useBudget is enabled, coerce the active tab's targets to OpenRouter opencode.
 		if (!useBudget) return;
-		const ms = budgetModels;
-		if (tab === 'new' && newTargets.some((t) => t.agent !== 'opencode' || !t.model.startsWith('openrouter/'))) {
-			newTargets = newTargets.map((t, idx) => ({
-				...t,
-				agent: 'opencode',
-				model: t.model.startsWith('openrouter/') ? t.model : (ms[idx] ?? ms[0] ?? 'openrouter/anthropic/claude-sonnet-4.5'),
-				effort: ''
-			}));
-		} else if (tab === 'replay' && replayTargets.some((t) => t.agent !== 'opencode' || !t.model.startsWith('openrouter/'))) {
-			replayTargets = replayTargets.map((t, idx) => ({
-				...t,
-				agent: 'opencode',
-				model: t.model.startsWith('openrouter/') ? t.model : (ms[idx] ?? ms[0] ?? 'openrouter/anthropic/claude-sonnet-4.5'),
-				effort: ''
-			}));
-		}
+		const activeTab = tab;
+		untrack(() => {
+			const ms = budgetModels;
+			if (activeTab === 'new' && newTargets.some((t) => t.agent !== 'opencode' || !t.model.startsWith('openrouter/'))) {
+				newTargets = newTargets.map((t, idx) => ({
+					...t,
+					agent: 'opencode',
+					model: t.model.startsWith('openrouter/') ? t.model : (ms[idx] ?? ms[0] ?? 'openrouter/anthropic/claude-sonnet-4.5'),
+					effort: ''
+				}));
+			} else if (activeTab === 'replay' && replayTargets.some((t) => t.agent !== 'opencode' || !t.model.startsWith('openrouter/'))) {
+				replayTargets = replayTargets.map((t, idx) => ({
+					...t,
+					agent: 'opencode',
+					model: t.model.startsWith('openrouter/') ? t.model : (ms[idx] ?? ms[0] ?? 'openrouter/anthropic/claude-sonnet-4.5'),
+					effort: ''
+				}));
+			}
+		});
 	});
 
 	$effect(() => {
@@ -476,7 +481,7 @@
 				await goto(`#/benchmarks/${bench.id}`);
 			} catch (err) {
 				const msg = (err as Error).message || '';
-				if (useBudget && /allow_without_snapshot|before snapshot/i.test(msg)) {
+				if (tab === 'replay' && useBudget && /allow_without_snapshot|before snapshot/i.test(msg)) {
 					replaySnapshotRejected = true;
 				}
 				toast.error('Could not start benchmark', { description: msg });
@@ -630,11 +635,13 @@
 									models={useBudget && t.agent === 'opencode' ? budgetModels : machineModels(newRepoMachines, t.agent)}
 									id={`new-bench-model-${t.key}`}
 									unavailable={(a) =>
-										newRepoMachines.some((w) => hasAgent(w, a))
-											? ''
-											: `Not installed on online machines${repo ? ` with ${repoLabel(repo)}` : ''}`}
+										useBudget && a !== 'opencode'
+											? 'Budgeted benchmarks require opencode with OpenRouter models'
+											: newRepoMachines.some((w) => hasAgent(w, a))
+												? ''
+												: `Not installed on online machines${repo ? ` with ${repoLabel(repo)}` : ''}`}
 									onagent={(a) => {
-										const ms = machineModels(newRepoMachines, a);
+										const ms = useBudget && a === 'opencode' ? budgetModels : machineModels(newRepoMachines, a);
 										const unused = ms.find(
 											(m) => !newTargets.some((o) => o.key !== t.key && o.agent === a && o.model === m)
 										);
@@ -772,7 +779,7 @@
 							</div>
 							{#if replayMissingBaselineSnapshot}
 								<div class="rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-300">
-									<p>The baseline's before snapshot lives on another machine, so replayed models will start from current HEAD (<code>same_start</code> will be false).</p>
+									<p>The baseline's before snapshot is unavailable on this machine (missing or on another machine), so replayed models will start from current HEAD (<code>same_start</code> will be false).</p>
 									<label class="mt-1.5 flex cursor-pointer items-center gap-1.5 font-medium">
 										<input type="checkbox" class="size-3.5 accent-foreground" bind:checked={allowWithoutSnapshot} />
 										<span>Continue without baseline snapshot</span>
@@ -810,7 +817,7 @@
 												? ''
 												: `Not installed on machines with ${repoLabel(selectedRun!.repo)}`}
 									onagent={(a) => {
-										const ms = machineModels(replayRepoMachines, a);
+										const ms = useBudget && a === 'opencode' ? budgetModels : machineModels(replayRepoMachines, a);
 										const unused = ms.find(
 											(m) => !replayTargets.some((o) => o.key !== t.key && o.agent === a && o.model === m)
 										);

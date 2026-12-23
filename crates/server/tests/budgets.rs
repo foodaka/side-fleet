@@ -473,14 +473,41 @@ async fn budgeted_openrouter_judge_inheritance_and_replay() {
         let rid = run["id"].as_str().unwrap().to_string();
         work_run_ids.push(rid.clone());
 
+        let work_sid = format!("sess-work-{rid}");
+        let ev = http
+            .post(format!("{}/v1/worker/runs/{rid}/events?worker_id=box-judge", env.base_url))
+            .bearer_auth(WORKER_TOKEN)
+            .json(&json!({
+                "events": [{ "kind": "agent_init", "payload": { "session_id": work_sid } }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ev.status(), StatusCode::NO_CONTENT);
+
         let fin = http
             .post(format!("{}/v1/worker/runs/{rid}/finish?worker_id=box-judge", env.base_url))
             .bearer_auth(WORKER_TOKEN)
-            .json(&json!({ "status": "succeeded", "result": { "result": "ok", "session_id": format!("sess-work-{rid}") } }))
+            .json(&json!({ "status": "succeeded", "result": { "result": "ok", "session_id": work_sid } }))
             .send()
             .await
             .unwrap();
         assert_eq!(fin.status(), StatusCode::OK);
+
+        let work_run: Value = http
+            .get(format!("{}/v1/runs/{rid}", env.base_url))
+            .bearer_auth(DEV_KEY)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            work_run["session_id"].as_str(),
+            Some(work_sid.as_str()),
+            "work run must persist session_id so judge fresh-session check is meaningful"
+        );
     }
 
     // Budget MUST still be 'ready' (not prematurely completed!) with judge_slots_used == 2.

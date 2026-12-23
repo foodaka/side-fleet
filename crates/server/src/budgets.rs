@@ -181,15 +181,11 @@ pub async fn expire_stale_budgets(pool: &PgPool) -> sqlx::Result<u64> {
           WHERE b.status = 'ready'
             AND NOT EXISTS (
                 SELECT 1 FROM runs r
-                 WHERE r.budget_id = b.id AND r.status IN ('queued', 'running')
-            )
-            AND (
-                b.judge_slots_total = 0
-                OR NOT EXISTS (
-                    SELECT 1 FROM runs r
-                     WHERE r.budget_id = b.id
-                       AND r.finished_at > now() - interval '30 seconds'
-                )
+                 WHERE r.budget_id = b.id
+                   AND (
+                       r.status IN ('queued', 'running')
+                       OR (r.review_pending = true AND r.finished_at > now() - interval '60 seconds')
+                   )
             )",
     )
     .execute(&mut *tx)
@@ -213,7 +209,12 @@ pub async fn maybe_complete_budget_tx(tx: &mut Transaction<'_, Postgres>, budget
         return Ok(false);
     }
     let active_runs: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM runs WHERE budget_id = $1 AND status IN ('queued', 'running')",
+        "SELECT COUNT(*) FROM runs
+          WHERE budget_id = $1
+            AND (
+                status IN ('queued', 'running')
+                OR (review_pending = true AND finished_at > now() - interval '60 seconds')
+            )",
     )
     .bind(budget_id)
     .fetch_one(&mut **tx)

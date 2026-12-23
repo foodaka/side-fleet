@@ -204,12 +204,25 @@
 
 	function selectPastTask(r: RunSummary) {
 		selectedRun = r;
+		allowWithoutSnapshot = false;
+		budgetWorkerId = '';
 		const machines = fleet.mine.filter(
 			(w) =>
 				w.id === r.worker_id ||
 				(w.online && (w.capabilities.repos ?? []).some((x) => repoKey(x) === r.repo || x.name === r.repo))
 		);
-		replayTargets = [pickNext(machines, [], { agent: r.agent, model: r.model }, false)];
+		const bMachines = machines.filter((w) => w.capabilities.openrouter_budget?.enabled);
+		if (useBudget && bMachines.length === 0) {
+			useBudget = false;
+		}
+		if (useBudget && bMachines.length > 0) {
+			const bw = bMachines.find((w) => w.id === r.worker_id) ?? bMachines[0];
+			budgetWorkerId = bw.id;
+			const ms = bw.capabilities.openrouter_budget?.models ?? [];
+			replayTargets = [{ key: nextKey++, agent: 'opencode', model: ms[0] ?? 'openrouter/anthropic/claude-sonnet-4.5', effort: '' }];
+		} else {
+			replayTargets = [pickNext(machines, [], { agent: r.agent, model: r.model }, false)];
+		}
 	}
 
 	function addNewTarget() {
@@ -292,8 +305,21 @@
 	});
 
 	$effect(() => {
-		if (reviewerMode === 'opencode' && opencodeReviewerModels.length > 0) {
-			if (!reviewerModel || (useBudget && !reviewerModel.startsWith('openrouter/'))) {
+		if (useBudget && budgetMachines.length === 0) {
+			useBudget = false;
+		}
+	});
+
+	$effect(() => {
+		// Reset snapshot consent whenever the selected budget machine or tab changes.
+		void budgetWorkerId;
+		void tab;
+		allowWithoutSnapshot = false;
+	});
+
+	$effect(() => {
+		if (useBudget && reviewerMode === 'opencode' && opencodeReviewerModels.length > 0) {
+			if (!reviewerModel || !reviewerModel.startsWith('openrouter/')) {
 				reviewerModel = opencodeReviewerModels[0];
 			}
 		}
@@ -798,6 +824,9 @@
 									bind:value={reviewerModel}
 									aria-label="opencode grader model"
 								>
+									{#if !useBudget}
+										<option value="">Default model</option>
+									{/if}
 									{#each opencodeReviewerModels as m (m)}
 										<option value={m}>{m}</option>
 									{/each}

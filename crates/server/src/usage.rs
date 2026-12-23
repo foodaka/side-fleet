@@ -828,22 +828,22 @@ async fn get_usage(
         let is_openrouter_key = r.cost_source == "openrouter_key";
         let (row_cost, row_cat, row_savings, is_priced, is_provider, is_override) = if is_openrouter_key {
             let billed = r.cost_usd.unwrap_or(0.0);
-            let cat = if let Some(rt) = rate.as_ref() {
-                let (est, mut cat, _) = calc_rate_cost(r, rt);
+            let (cat, sav) = if let Some(rt) = rate.as_ref() {
+                let (est, mut cat, sav) = calc_rate_cost(r, rt);
                 if est > 0.0 {
                     let k = billed / est;
                     cat.input *= k;
                     cat.cache_read *= k;
                     cat.cache_write *= k;
                     cat.output *= k;
-                    cat
+                    (cat, sav)
                 } else {
-                    CategoryCost { unsplit: billed, ..Default::default() }
+                    (CategoryCost { unsplit: billed, ..Default::default() }, sav)
                 }
             } else {
-                CategoryCost { unsplit: billed, ..Default::default() }
+                (CategoryCost { unsplit: billed, ..Default::default() }, 0.0)
             };
-            (billed, cat, 0.0, true, true, false)
+            (billed, cat, sav, true, true, false)
         } else if openrouter_billed_runs.contains(&r.run_id) {
             (0.0, CategoryCost::default(), 0.0, true, false, false)
         } else {
@@ -1009,7 +1009,7 @@ async fn get_usage(
         .into_values()
         .map(|m| {
             let unpriced = m.total_rows > 0 && m.priced_rows == 0;
-            let cost_source = if m.openrouter_rows > 0 {
+            let cost_source = if m.openrouter_rows > 0 && m.openrouter_rows == m.total_rows {
                 "openrouter_key"
             } else if unpriced {
                 "unpriced"
@@ -1143,6 +1143,19 @@ async fn get_usage(
         limits,
         price_overrides,
     }))
+}
+
+pub(crate) fn calc_token_cost_usd(
+    input_tokens: i64,
+    cache_read_tokens: i64,
+    cache_write_tokens: i64,
+    output_tokens: i64,
+    rt: &ResolvedRate,
+) -> f64 {
+    (input_tokens as f64 / 1_000_000.0) * rt.input_per_m
+        + (cache_read_tokens as f64 / 1_000_000.0) * rt.cache_read_m
+        + (cache_write_tokens as f64 / 1_000_000.0) * rt.cache_write_m
+        + (output_tokens as f64 / 1_000_000.0) * rt.output_per_m
 }
 
 fn calc_rate_cost(r: &UsageDbRow, rt: &ResolvedRate) -> (f64, CategoryCost, f64) {

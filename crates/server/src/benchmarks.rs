@@ -549,16 +549,16 @@ async fn replay_run(
         let (bp, resolved_rev, note) =
             resolve_budgeted_benchmark(&state, &caller, &source.repo, &targets, explicit_worker, &reviewer, b_req)
                 .await?;
-        if let Some(ref fw) = files_on {
-            if bp.worker_id != *fw && !req.allow_without_snapshot {
-                return Err(ApiError(
-                    StatusCode::BAD_REQUEST,
-                    format!(
-                        "baseline's before snapshot is on {fw} (not {}); pass allow_without_snapshot: true to replay without the baseline snapshot",
-                        bp.worker_id
-                    ),
-                ));
-            }
+        let has_baseline_snapshot = files_on.as_deref() == Some(bp.worker_id.as_str());
+        if !has_baseline_snapshot && !req.allow_without_snapshot {
+            let detail = match &files_on {
+                Some(fw) => format!("baseline's before snapshot is on {fw} (not {})", bp.worker_id),
+                None => "baseline has no accessible before snapshot on this machine".to_string(),
+            };
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("{detail}; pass allow_without_snapshot: true to replay without the baseline snapshot"),
+            ));
         }
         (Some(bp), resolved_rev.to_stored(), note)
     } else {
@@ -637,7 +637,7 @@ async fn replay_run(
         .bind(&source.repo)
         .bind(mode)
         .bind(&pinned)
-        .bind(budget_plan.is_none())
+        .bind(false)
         .bind(t.agent.as_str())
         .bind(source.id)
         .bind(&commit)
@@ -1300,12 +1300,7 @@ async fn load_run_usage_totals(
 
         let rate = state.usage_rates.lookup(&model, overrides);
         if let Some(rt) = rate.as_ref().filter(|rt| rt.is_override) {
-            let est = (i as f64 * rt.input_per_m
-                + (o + rs) as f64 * rt.output_per_m
-                + c_r as f64 * rt.cache_read_m
-                + c_w as f64 * rt.cache_write_m)
-                / 1_000_000.0;
-            total_cost += est;
+            total_cost += crate::usage::calc_token_cost_usd(i, c_r, c_w, o, rt);
             has_cost = true;
             used_override = true;
         } else if let Some(c) = direct {
@@ -1313,12 +1308,7 @@ async fn load_run_usage_totals(
             has_cost = true;
             used_provider = true;
         } else if let Some(rt) = rate.as_ref() {
-            let est = (i as f64 * rt.input_per_m
-                + (o + rs) as f64 * rt.output_per_m
-                + c_r as f64 * rt.cache_read_m
-                + c_w as f64 * rt.cache_write_m)
-                / 1_000_000.0;
-            total_cost += est;
+            total_cost += crate::usage::calc_token_cost_usd(i, c_r, c_w, o, rt);
             has_cost = true;
             used_model_priced = true;
         }

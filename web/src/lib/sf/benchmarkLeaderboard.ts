@@ -30,7 +30,7 @@ export function benchmarkLeaderboard(benchmarks: { entries: Entry[] }[]) {
 		return {
 			key, agent, model, effort, shipped, reviewed: runs.length, rate: shipped / runs.length,
 			cost: mean(runs.map((e) => e.cost_usd)),
-			hasActualCost: runs.some((e) => e.cost_source === 'openrouter_key'),
+			allActualCost: runs.length > 0 && runs.every((e) => e.cost_source === 'openrouter_key'),
 			duration: mean(runs.map((e) => e.duration_ms))
 		};
 	}).sort((a, b) => b.rate - a.rate || b.reviewed - a.reviewed || a.key.localeCompare(b.key));

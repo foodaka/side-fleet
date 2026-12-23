@@ -579,7 +579,8 @@ pub(crate) async fn create_follow_up_tx(
     }
     // Without one (another agent spoke since, or none ever started), the message starts its own
     // with a transcript, written when it is claimed.
-    let session = session_for(&thread, agent, None);
+    // Review runs start in a fresh session (never resuming the author's conversation).
+    let session = if review_of.is_some() { None } else { session_for(&thread, agent, None) };
     let machine = thread.iter().rev().find_map(|r| r.worker_id.clone());
     if agent != latest.agent || agent != work_latest.agent {
         if let Some(w) = &machine {
@@ -2085,7 +2086,12 @@ pub async fn claim_run(
                 .into_iter()
                 .filter(|r| r.id != run.id && (r.created_at < run.created_at || r.moved_from.is_some()))
                 .collect();
-            let fail = match session_for(&earlier, run.agent, Some(worker_id)) {
+            let resumed = if run.review_of.is_some() {
+                None
+            } else {
+                session_for(&earlier, run.agent, Some(worker_id))
+            };
+            let fail = match resumed {
                 Some(sid) => {
                     sqlx::query("UPDATE runs SET resume_session_id = $2, pinned_worker_id = $3 WHERE id = $1")
                         .bind(run.id)
@@ -2333,7 +2339,13 @@ pub async fn finish_run(
         None
     };
     let row = sqlx::query(&format!(
-        "UPDATE runs SET status = $2, finished_at = now(), result = $3, verdict = $4 WHERE id = $1 RETURNING {RUN_COLS}"
+        "UPDATE runs
+            SET status = $2,
+                finished_at = now(),
+                result = $3,
+                verdict = $4,
+                review_pending = (budget_id IS NOT NULL AND $2 = 'succeeded' AND kind = 'agent' AND review_of IS NULL)
+          WHERE id = $1 RETURNING {RUN_COLS}"
     ))
     .bind(run_id)
     .bind(status.as_str())

@@ -699,13 +699,25 @@ pub struct AfterFinish {
 /// all conditions hold, or records `review_skipped` when a review should start but can't.
 /// Errors are logged and never fail the worker's finish call.
 pub async fn after_finish(state: &AppState, org: Uuid, run: &Run) -> AfterFinish {
-    match after_finish_inner(state, org, run).await {
+    let out = match after_finish_inner(state, org, run).await {
         Ok(res) => res,
         Err(e) => {
             tracing::warn!(run_id = %run.id, error = %e, "automatic review failed after finish");
             AfterFinish { queued_review: false, skip_event: None }
         }
+    };
+    // Always clear review_pending on exit (even on early returns, skips, or errors) so the budget
+    // can complete immediately once no active runs remain.
+    if run.budget_id.is_some() && !out.queued_review {
+        if let Err(e) = sqlx::query("UPDATE runs SET review_pending = false WHERE id = $1 AND review_pending = true")
+            .bind(run.id)
+            .execute(&state.pool)
+            .await
+        {
+            tracing::warn!(run_id = %run.id, error = %e, "failed to clear review_pending flag");
+        }
     }
+    out
 }
 
 async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Result<AfterFinish> {
@@ -887,6 +899,12 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
                 .bind(b.budget_id)
                 .execute(&mut *tx)
                 .await?;
+            }
+            if run.budget_id.is_some() {
+                sqlx::query("UPDATE runs SET review_pending = false WHERE id = $1")
+                    .bind(run.id)
+                    .execute(&mut *tx)
+                    .await?;
             }
             tx.commit().await?;
             if inherited_budget.is_some() {

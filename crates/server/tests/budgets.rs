@@ -426,6 +426,32 @@ async fn budgeted_openrouter_judge_inheritance_and_replay() {
         .unwrap();
     assert_eq!(conf.status(), StatusCode::OK);
 
+    // Worker claims the Confirm job (202) and marks the budget ready before claiming runs.
+    let claim_confirm = http
+        .post(format!("{}/v1/worker/claim", env.base_url))
+        .bearer_auth(WORKER_TOKEN)
+        .json(&json!({
+            "worker_id": "box-judge",
+            "repos": ["acme/app"],
+            "agents": ["opencode"],
+            "kinds": ["agent", "fork", "budget_openrouter"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(claim_confirm.status(), StatusCode::ACCEPTED);
+    let cjobs: Value = claim_confirm.json().await.unwrap();
+    assert_eq!(cjobs["budget_jobs"][0]["kind"].as_str(), Some("confirm"));
+
+    let ready = http
+        .post(format!("{}/v1/worker/budgets/{budget_id}/ready", env.base_url))
+        .bearer_auth(WORKER_TOKEN)
+        .json(&json!({ "worker_id": "box-judge" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ready.status(), StatusCode::NO_CONTENT);
+
     // 2. Claim & finish both work runs; each succeeded work run must queue a budgeted opencode judge!
     let mut work_run_ids = Vec::new();
     for _ in 0..2 {
@@ -491,6 +517,7 @@ async fn budgeted_openrouter_judge_inheritance_and_replay() {
         assert_eq!(jrun["budget_cap_micros"].as_i64(), Some(750_000));
         assert_eq!(jrun["pinned_worker_id"].as_str(), Some("box-judge"));
         assert_eq!(jrun["failover"].as_bool(), Some(false));
+        assert!(jrun["resume_session_id"].is_null(), "judge run must start in a fresh session");
         let jid = jrun["id"].as_str().unwrap();
 
         let fin = http
@@ -515,7 +542,48 @@ async fn budgeted_openrouter_judge_inheritance_and_replay() {
         .unwrap();
     assert_eq!(done_budget["status"].as_str(), Some("completed"));
 
-    // 4. Budgeted Replay on work_run_ids[0]: creates budgeted replay with 1 entry + 1 judge slot.
+    // 4. Manual review on a budgeted work run MUST NOT inherit budget_id.
+    let manual_rev = http
+        .post(format!("{}/v1/runs/{}/review", env.base_url, work_run_ids[0]))
+        .bearer_auth(DEV_KEY)
+        .json(&json!({ "agent": "opencode", "model": "openrouter/openai/gpt-4o" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(manual_rev.status(), StatusCode::ACCEPTED);
+    let manual_body: Value = manual_rev.json().await.unwrap();
+    let manual_id = manual_body["id"].as_str().unwrap();
+    let manual_run: Value = http
+        .get(format!("{}/v1/runs/{manual_id}", env.base_url))
+        .bearer_auth(DEV_KEY)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(manual_run["budget_id"].is_null(), "manual review must never inherit budget_id");
+    assert!(manual_run["resume_session_id"].is_null(), "review run must start in a fresh session");
+
+    // 5. Budgeted Replay on work_run_ids[0] (which has no before snapshot):
+    //    - MUST reject with 400 when allow_without_snapshot is false/omitted.
+    let replay_no_snap = http
+        .post(format!("{}/v1/runs/{}/replay", env.base_url, work_run_ids[0]))
+        .bearer_auth(DEV_KEY)
+        .json(&json!({
+            "worker_id": "box-judge",
+            "reviewer": { "agent": "opencode", "model": "openrouter/openai/gpt-4o" },
+            "budget": { "cap_usd": 4.0 },
+            "targets": [
+                { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay_no_snap.status(), StatusCode::BAD_REQUEST);
+
+    //    - MUST succeed with 201 when allow_without_snapshot: true!
     let replay_res = http
         .post(format!("{}/v1/runs/{}/replay", env.base_url, work_run_ids[0]))
         .bearer_auth(DEV_KEY)
@@ -523,6 +591,7 @@ async fn budgeted_openrouter_judge_inheritance_and_replay() {
             "worker_id": "box-judge",
             "reviewer": { "agent": "opencode", "model": "openrouter/openai/gpt-4o" },
             "budget": { "cap_usd": 4.0 },
+            "allow_without_snapshot": true,
             "targets": [
                 { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" }
             ]

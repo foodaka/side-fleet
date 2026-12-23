@@ -46,8 +46,8 @@
 					<div class="text-right">
 						<span class="block text-xs text-muted-foreground md:sr-only">Avg. cost</span>
 						{fmtUsd(row.cost)}
-						{#if row.hasActualCost}
-							<span class="ml-1 rounded bg-emerald-500/10 px-1 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400" title="Includes authoritative OpenRouter billed cost">Actual</span>
+						{#if row.allActualCost}
+							<span class="ml-1 rounded bg-emerald-500/10 px-1 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400" title="Authoritative OpenRouter billed cost">Actual</span>
 						{/if}
 					</div>
 					<div class="text-right">

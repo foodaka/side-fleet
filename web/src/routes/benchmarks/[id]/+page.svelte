@@ -369,7 +369,7 @@
 
 							<td class="tnum px-4 py-3 text-xs">
 								{#if e.cost_usd != null}
-									<div class="font-medium">{fmtUsd(e.cost_usd)}</div>
+									<div class="flex items-center gap-1 font-medium"><span>{fmtUsd(e.cost_usd)}</span>{#if e.cost_source === 'openrouter_key'}<span class="rounded bg-emerald-500/10 px-1 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400" title="Authoritative OpenRouter billed cost">Actual</span>{/if}</div>
 									{#if delta}
 										<div class="text-[11px] {delta.startsWith('-') ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}">
 											{delta}
@@ -492,7 +492,7 @@
 						<div class="tnum">
 							<div class="text-[10px] text-muted-foreground">Cost</div>
 							<div class="font-medium">
-								{e.cost_usd != null ? fmtUsd(e.cost_usd) : '—'}
+								{e.cost_usd != null ? fmtUsd(e.cost_usd) : '—'}{#if e.cost_source === 'openrouter_key'}<span class="ml-1 rounded bg-emerald-500/10 px-1 py-0.5 text-[9.5px] font-medium text-emerald-700 dark:text-emerald-400">Actual</span>{/if}
 								{#if delta}
 									<span class="ml-0.5 text-[10px] {delta.startsWith('-') ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}">{delta}</span>
 								{/if}

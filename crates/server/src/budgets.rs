@@ -182,6 +182,14 @@ pub async fn expire_stale_budgets(pool: &PgPool) -> sqlx::Result<u64> {
             AND NOT EXISTS (
                 SELECT 1 FROM runs r
                  WHERE r.budget_id = b.id AND r.status IN ('queued', 'running')
+            )
+            AND (
+                b.judge_slots_total = 0
+                OR NOT EXISTS (
+                    SELECT 1 FROM runs r
+                     WHERE r.budget_id = b.id
+                       AND r.finished_at > now() - interval '30 seconds'
+                )
             )",
     )
     .execute(&mut *tx)
@@ -261,8 +269,8 @@ pub async fn cancel_benchmark_budget_tx(
     for r in rows {
         let bid: Uuid = r.get("id");
         let status_s: String = r.get("status");
-        let st = BudgetStatus::parse(&status_s).unwrap_or(BudgetStatus::Failed);
-        if !st.is_terminal() {
+        let is_terminal = BudgetStatus::parse(&status_s).is_some_and(|st| st.is_terminal());
+        if !is_terminal {
             sqlx::query(
                 "UPDATE budgets SET status = 'cancelled', error = 'benchmark deleted', updated_at = now()
                   WHERE id = $1",

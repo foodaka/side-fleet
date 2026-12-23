@@ -63,7 +63,7 @@ export interface ModelUsageRow {
 	cache_savings_usd: number;
 	runs: number;
 	unpriced: boolean;
-	cost_source: 'provider_reported' | 'model_priced' | 'override' | 'unpriced';
+	cost_source: 'openrouter_key' | 'provider_reported' | 'model_priced' | 'override' | 'unpriced';
 	cost_share: number;
 	token_share: number;
 	category_cost: CategoryCost;

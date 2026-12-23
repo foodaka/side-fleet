@@ -65,8 +65,35 @@ fn resolve_model(agent: Agent, result: &Value, fallback_model: &str) -> String {
         .to_string()
 }
 
+fn unwrap_usage_payload(result: &Value) -> &Value {
+    let has_direct = result.get("model_usage").is_some()
+        || result.get("usage").is_some()
+        || result.get("total_cost_usd").is_some();
+    if has_direct {
+        return result;
+    }
+    if let Some(partial) = result.get("partial_result").filter(|v| v.is_object()) {
+        let partial_direct = partial.get("model_usage").is_some()
+            || partial.get("usage").is_some()
+            || partial.get("total_cost_usd").is_some();
+        if partial_direct {
+            return partial;
+        }
+        if let Some(nested) = partial.get("result").filter(|v| v.is_object()) {
+            return nested;
+        }
+        return partial;
+    }
+    if let Some(nested) = result.get("result").filter(|v| v.is_object()) {
+        return nested;
+    }
+    result
+}
+
 /// Extract zero or more normalized per-model usage entries from a finished run's `result` JSON.
+/// Unwraps `partial_result` / nested `result` objects for stopped or failed runs.
 pub fn extract_run_usage(agent: Agent, fallback_model: &str, result: &Value) -> Vec<ModelUsageEntry> {
+    let result = unwrap_usage_payload(result);
     // Claude Code multi-model breakdown (`model_usage` produced by `stream.rs`).
     if let Some(mu) = result.get("model_usage").and_then(Value::as_object) {
         let mut entries = Vec::new();
@@ -129,6 +156,38 @@ pub fn extract_run_usage(agent: Agent, fallback_model: &str, result: &Value) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extract_run_usage_unwraps_partial_and_nested_results() {
+        let stopped = serde_json::json!({
+            "reason": "stopped by request",
+            "partial_result": {
+                "model": "openrouter/anthropic/claude-sonnet-4.5",
+                "total_cost_usd": 0.42,
+                "usage": { "input": 1200, "output": 300, "cache": { "read": 500, "write": 100 } }
+            }
+        });
+        let entries = extract_run_usage(Agent::Opencode, "openrouter/anthropic/claude-sonnet-4.5", &stopped);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].input, 1200);
+        assert_eq!(entries[0].output, 300);
+        assert_eq!(entries[0].cache_read, 500);
+        assert_eq!(entries[0].cost_usd, Some(0.42));
+
+        let nested = serde_json::json!({
+            "error": "budget exceeded",
+            "partial_result": {
+                "result": {
+                    "usage": { "input": 800, "output": 150 },
+                    "total_cost_usd": 0.15
+                }
+            }
+        });
+        let entries2 = extract_run_usage(Agent::Opencode, "openrouter/openai/gpt-4o", &nested);
+        assert_eq!(entries2.len(), 1);
+        assert_eq!(entries2[0].input, 800);
+        assert_eq!(entries2[0].cost_usd, Some(0.15));
+    }
+
     use super::*;
     use crate::redact::redact_json;
     use crate::stream::{ClaudeStream, MappedLine};

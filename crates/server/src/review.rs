@@ -625,6 +625,8 @@ pub struct StartReview {
     pub base_ref: Option<String>,
     pub work_messages: Vec<String>,
     pub focus: Option<String>,
+    /// Budget inheritance for automatic benchmark judge runs only; always \`None\` for manual reviews.
+    pub(crate) budget: Option<db::FollowUpBudget>,
 }
 
 /// Result of queueing a review run.
@@ -663,6 +665,7 @@ pub(crate) async fn start_review_tx(
         req.created_by,
         None,
         Some(req.work_run.id),
+        req.budget,
     )
     .await?
     {
@@ -711,8 +714,42 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
     }
     let root_id = run.parent_id.unwrap_or(run.id);
 
-    // Serialize review checks and queueing per thread by locking the root row.
+    // Serialize review checks and queueing per thread.
+    // When the work run is budgeted, lock the budget row FIRST (FOR UPDATE) before locking the
+    // root run row so global lock order remains strictly budgets -> runs -> run_usage.
     let mut tx = state.pool.begin().await?;
+    let budget_judge_slot: Option<db::FollowUpBudget> = if let Some(budget_id) = run.budget_id {
+        let brow = sqlx::query(
+            "SELECT status, worker_id, cap_micros, spent_micros, judge_cap_micros, judge_slots_total, judge_slots_used
+               FROM budgets
+              WHERE id = $1 AND org_id = $2
+              FOR UPDATE",
+        )
+        .bind(budget_id)
+        .bind(org)
+        .fetch_optional(&mut *tx)
+        .await?;
+        brow.and_then(|r| {
+            let status: String = r.get("status");
+            let worker_id: String = r.get("worker_id");
+            let cap_micros: i64 = r.get("cap_micros");
+            let spent_micros: i64 = r.get("spent_micros");
+            let judge_cap_micros: i64 = r.get("judge_cap_micros");
+            let judge_slots_total: i32 = r.get("judge_slots_total");
+            let judge_slots_used: i32 = r.get("judge_slots_used");
+            if status == "ready"
+                && judge_cap_micros > 0
+                && judge_slots_used < judge_slots_total
+                && spent_micros < cap_micros
+            {
+                Some(db::FollowUpBudget { budget_id, cap_micros: judge_cap_micros, pinned_worker_id: worker_id })
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
     let Some(root) = db::lock_run(&mut tx, Some(org), root_id).await? else {
         return Ok(AfterFinish { queued_review: false, skip_event: None });
     };
@@ -764,13 +801,22 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
     }
 
     let (available, _, _) = runnable_reviewers(&state.pool, org, worker_id, &caps).await?;
-    // PR 1 R2 guard: budgeted benchmark runs must never fall back to an unbudgeted opencode judge.
-    let judge_available: Vec<Agent> = if run.budget_id.is_some() {
+    let bench_judge = benchmark_judge(&state.pool, org, run.id).await?;
+    // Guard: an opencode judge on a budgeted benchmark run ONLY runs when the benchmark explicitly
+    // resolved an OpenRouter opencode judge AND the budget has an available judge slot. Never queue
+    // an unbudgeted opencode judge on a budgeted run.
+    let allow_budgeted_opencode_judge = run.budget_id.is_some()
+        && budget_judge_slot.is_some()
+        && matches!(
+            &bench_judge,
+            Some(ReviewSetting::Agent { agent: Agent::Opencode, model, .. }) if model.starts_with("openrouter/")
+        );
+    let judge_available: Vec<Agent> = if run.budget_id.is_some() && !allow_budgeted_opencode_judge {
         available.iter().copied().filter(|a| *a != Agent::Opencode).collect()
     } else {
         available.clone()
     };
-    let pick = match benchmark_judge(&state.pool, org, run.id).await? {
+    let pick = match bench_judge {
         Some(judge) => pick_judge(run.agent, &judge, pairing.as_ref(), &judge_available),
         None => pick_reviewer(run.agent, &setting, pairing.as_ref(), &judge_available),
     };
@@ -805,6 +851,14 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
             .map(|r| r.branch),
         None => None,
     };
+    let inherited_budget = if picked.agent == Agent::Opencode
+        && picked.model.starts_with("openrouter/")
+        && allow_budgeted_opencode_judge
+    {
+        budget_judge_slot.clone()
+    } else {
+        None
+    };
     let messages = work_messages(&thread);
     match start_review_tx(
         &mut tx,
@@ -818,12 +872,26 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
             base_ref,
             work_messages: messages,
             focus: None,
+            budget: inherited_budget.clone(),
         },
     )
     .await?
     {
         StartOutcome::Started(review_run, evs) => {
+            if let Some(ref b) = inherited_budget {
+                sqlx::query(
+                    "UPDATE budgets
+                        SET judge_slots_used = judge_slots_used + 1, updated_at = now()
+                      WHERE id = $1",
+                )
+                .bind(b.budget_id)
+                .execute(&mut *tx)
+                .await?;
+            }
             tx.commit().await?;
+            if inherited_budget.is_some() {
+                state.claims.signal(org);
+            }
             for ev in evs {
                 state.events.publish(ev);
             }

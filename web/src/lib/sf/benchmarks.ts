@@ -39,6 +39,7 @@ export interface BenchmarkEntry {
 	cache_write_tokens: number;
 	reasoning_tokens: number;
 	cost_usd?: number;
+	cost_source?: 'openrouter_key' | 'provider_reported' | 'model_priced' | 'override' | string;
 	diff_files: number;
 	diff_added: number;
 	diff_removed: number;
@@ -130,7 +131,8 @@ export function replayRun(
 	runId: string,
 	targets: ReplayTarget[],
 	reviewer: unknown = 'auto',
-	workerId?: string
+	workerId?: string,
+	opts?: { budget?: { cap_usd: number }; allowWithoutSnapshot?: boolean }
 ): Promise<BenchmarkDetail> {
 	return api<BenchmarkDetail>(`/v1/runs/${runId}/replay`, {
 		method: 'POST',
@@ -141,7 +143,9 @@ export function replayRun(
 				effort: t.effort || undefined
 			})),
 			reviewer,
-			worker_id: workerId || undefined
+			worker_id: workerId || undefined,
+			budget: opts?.budget || undefined,
+			allow_without_snapshot: opts?.allowWithoutSnapshot || undefined
 		})
 	});
 }

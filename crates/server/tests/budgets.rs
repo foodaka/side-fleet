@@ -52,7 +52,7 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
     // Register a worker with ONLY opencode (no claude/codex) to verify R2 + judge_note persistence.
     register_budget_worker(&http, &env.base_url, "box-budget", false).await;
 
-    // 1. Explicit opencode judge on a budgeted benchmark MUST be rejected with 400 + clear message.
+    // 1. Explicit non-OpenRouter opencode judge on a budgeted benchmark MUST be rejected with 400.
     let bad = http
         .post(format!("{}/v1/benchmarks", env.base_url))
         .bearer_auth(DEV_KEY)
@@ -60,7 +60,7 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
             "repo": "acme/app",
             "task": "Fix the race condition",
             "worker_id": "box-budget",
-            "reviewer": { "agent": "opencode" },
+            "reviewer": { "agent": "opencode", "model": "ollama/llama3" },
             "budget": { "cap_usd": 10.0 },
             "targets": [
                 { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" },
@@ -73,11 +73,11 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
     let bad_body = bad.text().await.unwrap();
     assert!(
-        bad_body.to_lowercase().contains("opencode") || bad_body.to_lowercase().contains("grader"),
-        "expected opencode grader rejection message, got: {bad_body}"
+        bad_body.to_lowercase().contains("openrouter") || bad_body.to_lowercase().contains("grader"),
+        "expected OpenRouter grader rejection message, got: {bad_body}"
     );
 
-    // 2. Create budgeted benchmark with auto reviewer -> succeeds, turns off grader with persisted judge_note.
+    // 2. Create budgeted benchmark with reviewer=off for the core spend/completion/delete lifecycle test.
     let created_res = http
         .post(format!("{}/v1/benchmarks", env.base_url))
         .bearer_auth(DEV_KEY)
@@ -85,7 +85,7 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
             "repo": "acme/app",
             "task": "Fix the race condition",
             "worker_id": "box-budget",
-            "reviewer": "auto",
+            "reviewer": "off",
             "budget": { "cap_usd": 10.0 },
             "targets": [
                 { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" },
@@ -102,19 +102,6 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
     let bench_id = created["id"].as_str().unwrap().to_string();
     let budget_id = created["budget"]["id"].as_str().unwrap().to_string();
     assert_eq!(created["budget"]["status"].as_str().unwrap(), "preparing");
-    assert!(created["judge_note"].as_str().is_some(), "expected judge_note on create");
-
-    // GET /v1/benchmarks/{id} must also return the persisted judge_note!
-    let fetched: Value = http
-        .get(format!("{}/v1/benchmarks/{bench_id}", env.base_url))
-        .bearer_auth(DEV_KEY)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(fetched["judge_note"].as_str().is_some(), "judge_note must persist across GET");
 
     // 3. Before budget is ready, worker claim returns 202 with Prepare job (NOT a run).
     let claim1 = http
@@ -297,7 +284,19 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
     assert_eq!(final_budget["status"].as_str().unwrap(), "completed");
     assert_eq!(final_budget["spent_micros"].as_i64().unwrap(), 2_500_000);
 
-    // Verify openrouter_key billed cost ($1.25 each) survived finish_run's 9.99 total_cost_usd.
+    // Verify openrouter_key billed cost ($1.25 each) survived finish_run's 9.99 total_cost_usd
+    // AND set inflated org price overrides on both full and provider-stripped model names.
+    // Unified precedence: openrouter_key billed USD MUST still win on both /v1/benchmarks and /v1/usage!
+    for m in ["openrouter/anthropic/claude-sonnet-4.5", "anthropic/claude-sonnet-4.5", "openai/gpt-4o"] {
+        let ov = http
+            .put(format!("{}/v1/usage/prices", env.base_url))
+            .bearer_auth(DEV_KEY)
+            .json(&json!({ "model": m, "input_per_m": 5000.0, "output_per_m": 5000.0 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ov.status(), StatusCode::OK);
+    }
     let bench_after: Value = http
         .get(format!("{}/v1/benchmarks/{bench_id}", env.base_url))
         .bearer_auth(DEV_KEY)
@@ -309,8 +308,23 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
         .unwrap();
     for entry in bench_after["entries"].as_array().unwrap() {
         let cost = entry["cost_usd"].as_f64().expect("entry cost_usd present");
-        assert!((cost - 1.25).abs() < 0.001, "expected openrouter_key cost 1.25, got {cost}");
+        assert!((cost - 1.25).abs() < 0.001, "expected openrouter_key cost 1.25 despite override, got {cost}");
+        assert_eq!(entry["cost_source"].as_str(), Some("openrouter_key"));
     }
+    let usage_after: Value = http
+        .get(format!("{}/v1/usage?days=7", env.base_url))
+        .bearer_auth(DEV_KEY)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let total_usage_cost = usage_after["totals"]["cost_usd"].as_f64().unwrap();
+    assert!(
+        (total_usage_cost - 2.50).abs() < 0.01,
+        "expected /v1/usage total_cost 2.50 (openrouter_key beats override), got {total_usage_cost}"
+    );
 
     // 7. Create a second budgeted benchmark and DELETE it while active -> budget becomes cancelled & preserved!
     let created2: Value = http
@@ -354,4 +368,172 @@ async fn budgeted_benchmark_lifecycle_spend_completion_r2_and_delete_safety() {
         .await
         .unwrap();
     assert_eq!(b2_after["status"].as_str().unwrap(), "cancelled");
+}
+
+
+#[tokio::test]
+async fn budgeted_openrouter_judge_inheritance_and_replay() {
+    let env = TestEnv::start().await;
+    let http = Client::new();
+
+    register_budget_worker(&http, &env.base_url, "box-judge", false).await;
+
+    // 1. Create budgeted benchmark with reviewer="auto" on an opencode-only worker.
+    // PR 2: must resolve an explicit openrouter/... judge and reserve the 15% judge pool!
+    let created_res = http
+        .post(format!("{}/v1/benchmarks", env.base_url))
+        .bearer_auth(DEV_KEY)
+        .json(&json!({
+            "repo": "acme/app",
+            "task": "Implement rate limiter",
+            "worker_id": "box-judge",
+            "reviewer": "auto",
+            "budget": { "cap_usd": 10.0 },
+            "targets": [
+                { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" },
+                { "agent": "opencode", "model": "openrouter/openai/gpt-4o" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created_res.status(), StatusCode::CREATED);
+    let created: Value = created_res.json().await.unwrap();
+    let budget_id = created["budget"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["judge"]["agent"].as_str(), Some("opencode"));
+    assert!(
+        created["judge"]["model"].as_str().unwrap_or("").starts_with("openrouter/"),
+        "expected explicit openrouter judge model, got: {}",
+        created["judge"]
+    );
+    assert_eq!(created["budget"]["judge_slots_total"].as_i64(), Some(2));
+    assert_eq!(created["budget"]["judge_cap_micros"].as_i64(), Some(750_000));
+    assert_eq!(created["budget"]["entry_cap_micros"].as_i64(), Some(4_250_000));
+
+    // Prepare + confirm budget
+    let _ = http
+        .post(format!("{}/v1/worker/budgets/{budget_id}/prepared", env.base_url))
+        .bearer_auth(WORKER_TOKEN)
+        .json(&json!({ "worker_id": "box-judge", "openrouter_balance_micros": 20_000_000 }))
+        .send()
+        .await
+        .unwrap();
+    let conf = http
+        .post(format!("{}/v1/budgets/{budget_id}/confirm", env.base_url))
+        .bearer_auth(DEV_KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conf.status(), StatusCode::OK);
+
+    // 2. Claim & finish both work runs; each succeeded work run must queue a budgeted opencode judge!
+    let mut work_run_ids = Vec::new();
+    for _ in 0..2 {
+        let claim = http
+            .post(format!("{}/v1/worker/claim", env.base_url))
+            .bearer_auth(WORKER_TOKEN)
+            .json(&json!({
+                "worker_id": "box-judge",
+                "repos": ["acme/app"],
+                "agents": ["opencode"],
+                "kinds": ["agent", "fork", "budget_openrouter"]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(claim.status(), StatusCode::OK);
+        let run: Value = claim.json().await.unwrap();
+        assert!(run["review_of"].is_null());
+        let rid = run["id"].as_str().unwrap().to_string();
+        work_run_ids.push(rid.clone());
+
+        let fin = http
+            .post(format!("{}/v1/worker/runs/{rid}/finish?worker_id=box-judge", env.base_url))
+            .bearer_auth(WORKER_TOKEN)
+            .json(&json!({ "status": "succeeded", "result": { "result": "ok" } }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fin.status(), StatusCode::OK);
+    }
+
+    // Budget MUST still be 'ready' (not prematurely completed!) with judge_slots_used == 2.
+    let mid_budget: Value = http
+        .get(format!("{}/v1/budgets/{budget_id}", env.base_url))
+        .bearer_auth(DEV_KEY)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mid_budget["status"].as_str(), Some("ready"));
+    assert_eq!(mid_budget["judge_slots_used"].as_i64(), Some(2));
+
+    // 3. Claim & finish both queued judge runs; verify budget inheritance & failover=false.
+    for _ in 0..2 {
+        let claim = http
+            .post(format!("{}/v1/worker/claim", env.base_url))
+            .bearer_auth(WORKER_TOKEN)
+            .json(&json!({
+                "worker_id": "box-judge",
+                "repos": ["acme/app"],
+                "agents": ["opencode"],
+                "kinds": ["agent", "fork", "budget_openrouter"]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(claim.status(), StatusCode::OK);
+        let jrun: Value = claim.json().await.unwrap();
+        assert!(jrun["review_of"].as_str().is_some(), "expected review_of on judge run");
+        assert_eq!(jrun["budget_id"].as_str(), Some(budget_id.as_str()));
+        assert_eq!(jrun["budget_cap_micros"].as_i64(), Some(750_000));
+        assert_eq!(jrun["pinned_worker_id"].as_str(), Some("box-judge"));
+        assert_eq!(jrun["failover"].as_bool(), Some(false));
+        let jid = jrun["id"].as_str().unwrap();
+
+        let fin = http
+            .post(format!("{}/v1/worker/runs/{jid}/finish?worker_id=box-judge", env.base_url))
+            .bearer_auth(WORKER_TOKEN)
+            .json(&json!({ "status": "succeeded", "result": { "result": "VERDICT: SHIP" } }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fin.status(), StatusCode::OK);
+    }
+
+    // After both judge runs finish, budget MUST now be 'completed'!
+    let done_budget: Value = http
+        .get(format!("{}/v1/budgets/{budget_id}", env.base_url))
+        .bearer_auth(DEV_KEY)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(done_budget["status"].as_str(), Some("completed"));
+
+    // 4. Budgeted Replay on work_run_ids[0]: creates budgeted replay with 1 entry + 1 judge slot.
+    let replay_res = http
+        .post(format!("{}/v1/runs/{}/replay", env.base_url, work_run_ids[0]))
+        .bearer_auth(DEV_KEY)
+        .json(&json!({
+            "worker_id": "box-judge",
+            "reviewer": { "agent": "opencode", "model": "openrouter/openai/gpt-4o" },
+            "budget": { "cap_usd": 4.0 },
+            "targets": [
+                { "agent": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay_res.status(), StatusCode::CREATED);
+    let replay_bench: Value = replay_res.json().await.unwrap();
+    assert_eq!(replay_bench["budget"]["status"].as_str(), Some("preparing"));
+    assert_eq!(replay_bench["budget"]["entry_slots_total"].as_i64(), Some(1));
+    assert_eq!(replay_bench["budget"]["judge_slots_total"].as_i64(), Some(1));
+    assert_eq!(replay_bench["judge"]["model"].as_str(), Some("openrouter/openai/gpt-4o"));
 }

@@ -490,12 +490,22 @@ pub async fn create_follow_up(
         created_by,
         context,
         review_of,
+        None,
     )
     .await?;
     if matches!(outcome, FollowUpOutcome::Created(..)) {
         tx.commit().await?;
     }
     Ok(outcome)
+}
+
+/// Budget inheritance for automatic benchmark judge reviews. Manual reviews, replies, and forks
+/// always pass `None` so they never consume a benchmark budget.
+#[derive(Debug, Clone)]
+pub(crate) struct FollowUpBudget {
+    pub budget_id: Uuid,
+    pub cap_micros: i64,
+    pub pinned_worker_id: String,
 }
 
 /// Inner [`create_follow_up`] running inside `tx`, with the thread's root row already locked.
@@ -514,6 +524,7 @@ pub(crate) async fn create_follow_up_tx(
     created_by: Option<Uuid>,
     context: Option<&str>,
     review_of: Option<Uuid>,
+    budget: Option<FollowUpBudget>,
 ) -> sqlx::Result<FollowUpOutcome> {
     let Some(root_id) = sqlx::query_scalar::<_, Uuid>("SELECT COALESCE(parent_id, id) FROM runs WHERE id = $1 AND org_id = $2")
         .bind(run_id)
@@ -568,7 +579,8 @@ pub(crate) async fn create_follow_up_tx(
     }
     // Without one (another agent spoke since, or none ever started), the message starts its own
     // with a transcript, written when it is claimed.
-    let session = session_for(&thread, agent, None);
+    // Review runs start in a fresh session (never resuming the author's conversation).
+    let session = if review_of.is_some() { None } else { session_for(&thread, agent, None) };
     let machine = thread.iter().rev().find_map(|r| r.worker_id.clone());
     if agent != latest.agent || agent != work_latest.agent {
         if let Some(w) = &machine {
@@ -579,14 +591,22 @@ pub(crate) async fn create_follow_up_tx(
     }
     // Behind a busy run the session and machine may still change (or not exist yet): settle them at claim time.
     let session = if busy { None } else { session };
-    let worker = if busy { None } else { machine };
-    // Review runs never fail over to another machine (moving one would lose review_of / context).
-    let failover = if review_of.is_some() { false } else { work_latest.failover };
+    let worker = if let Some(ref b) = budget {
+        Some(b.pinned_worker_id.clone())
+    } else if busy {
+        None
+    } else {
+        machine
+    };
+    // Review runs and budgeted runs never fail over to another machine.
+    let failover = if review_of.is_some() || budget.is_some() { false } else { work_latest.failover };
+    let budget_id = budget.as_ref().map(|b| b.budget_id);
+    let budget_cap_micros = budget.as_ref().map(|b| b.cap_micros);
     let id = Uuid::new_v4();
     let row = sqlx::query(&format!(
         "INSERT INTO runs (id, task, model, repo, status, parent_id, resume_session_id, pinned_worker_id, permission_mode, isolation, agent, failover, images, org_id, effort,
-                           created_by, room_id, context, review_of)
-         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING {RUN_COLS}"
+                           created_by, room_id, context, review_of, budget_id, budget_cap_micros)
+         VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) RETURNING {RUN_COLS}"
     ))
     .bind(id)
     .bind(task)
@@ -606,6 +626,8 @@ pub(crate) async fn create_follow_up_tx(
     .bind(latest.room_id)
     .bind(context)
     .bind(review_of)
+    .bind(budget_id)
+    .bind(budget_cap_micros)
     .fetch_one(&mut **tx)
     .await?;
     let mut run = row_to_run(&row);
@@ -2064,7 +2086,12 @@ pub async fn claim_run(
                 .into_iter()
                 .filter(|r| r.id != run.id && (r.created_at < run.created_at || r.moved_from.is_some()))
                 .collect();
-            let fail = match session_for(&earlier, run.agent, Some(worker_id)) {
+            let resumed = if run.review_of.is_some() {
+                None
+            } else {
+                session_for(&earlier, run.agent, Some(worker_id))
+            };
+            let fail = match resumed {
                 Some(sid) => {
                     sqlx::query("UPDATE runs SET resume_session_id = $2, pinned_worker_id = $3 WHERE id = $1")
                         .bind(run.id)
@@ -2312,7 +2339,13 @@ pub async fn finish_run(
         None
     };
     let row = sqlx::query(&format!(
-        "UPDATE runs SET status = $2, finished_at = now(), result = $3, verdict = $4 WHERE id = $1 RETURNING {RUN_COLS}"
+        "UPDATE runs
+            SET status = $2,
+                finished_at = now(),
+                result = $3,
+                verdict = $4,
+                review_pending = (budget_id IS NOT NULL AND $2 = 'succeeded' AND kind = 'agent' AND review_of IS NULL)
+          WHERE id = $1 RETURNING {RUN_COLS}"
     ))
     .bind(run_id)
     .bind(status.as_str())
@@ -2330,8 +2363,15 @@ pub async fn finish_run(
     }
     events.push(append_event_locked(&mut tx, run_id, "status", &status_payload(status)).await?);
     tx.commit().await?;
-    if let Some(budget_id) = finished.budget_id {
-        crate::budgets::maybe_complete_budget_best_effort(pool, budget_id).await;
+    // For succeeded agent work runs, routes::finish_run runs review::after_finish first (which may
+    // queue a budgeted judge run) and then calls maybe_complete_budget_best_effort.
+    let may_queue_judge = finished.status == RunStatus::Succeeded
+        && finished.kind == "agent"
+        && finished.review_of.is_none();
+    if !may_queue_judge {
+        if let Some(budget_id) = finished.budget_id {
+            crate::budgets::maybe_complete_budget_best_effort(pool, budget_id).await;
+        }
     }
     Ok(FinishOutcome::Finished(finished, events))
 }

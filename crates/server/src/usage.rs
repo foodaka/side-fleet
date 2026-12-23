@@ -543,6 +543,7 @@ struct UsageDbRow {
     output_tokens: i64,
     reasoning_tokens: i64,
     cost_usd: Option<f64>,
+    cost_source: String,
     recorded_at: DateTime<Utc>,
 }
 
@@ -681,7 +682,7 @@ async fn get_usage(
     let rows = sqlx::query(
         "SELECT run_id, thread_id, agent, model, worker_id, repo,
                 input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens,
-                cost_usd, recorded_at
+                cost_usd, cost_source, recorded_at
            FROM run_usage
           WHERE org_id = $1 AND recorded_at >= $2
           ORDER BY recorded_at ASC",
@@ -706,6 +707,7 @@ async fn get_usage(
             output_tokens: r.get("output_tokens"),
             reasoning_tokens: r.get("reasoning_tokens"),
             cost_usd: r.get("cost_usd"),
+            cost_source: r.get("cost_source"),
             recorded_at: r.get("recorded_at"),
         })
         .collect();
@@ -761,6 +763,7 @@ async fn get_usage(
         cache_savings: f64,
         runs: HashSet<Uuid>,
         priced_rows: usize,
+        openrouter_rows: usize,
         provider_rows: usize,
         override_rows: usize,
         total_rows: usize,
@@ -788,6 +791,13 @@ async fn get_usage(
     let mut series_map: BTreeMap<String, (f64, i64, BTreeMap<String, AgentBucket>)> =
         bucket_keys.iter().map(|k| (k.clone(), (0.0, 0, BTreeMap::new()))).collect();
     let mut model_series_map: BTreeMap<String, BTreeMap<String, (f64, i64)>> = BTreeMap::new();
+    // Runs with an authoritative openrouter_key billed row must never be repriced/double-counted
+    // on sibling rows (e.g. provider-stripped model_usage rows) even when price overrides exist.
+    let openrouter_billed_runs: HashSet<Uuid> = db_rows
+        .iter()
+        .filter(|r| r.cost_source == "openrouter_key")
+        .map(|r| r.run_id)
+        .collect();
 
     for r in &db_rows {
         if let Some(mf) = &machine_filter {
@@ -809,38 +819,63 @@ async fn get_usage(
         let row_tokens = r.input_tokens + r.cache_read_tokens + r.cache_write_tokens + r.output_tokens;
         let rate = state.usage_rates.lookup(&r.model, &overrides_map);
 
-        // Compute cost & category breakdown:
-        // * If an org override exists, always apply the override so user edits immediately take effect.
-        // * Otherwise prefer provider-reported `cost_usd`, and still use the rate table (when known) to split categories & cache savings.
-        // * Otherwise calculate API-equivalent cost from the rate table.
-        let (row_cost, row_cat, row_savings, is_priced, is_provider, is_override) = match (rate.as_ref(), r.cost_usd) {
-            (Some(rt), _) if rt.is_override => {
-                let (c, cat, sav) = calc_rate_cost(r, rt);
-                (c, cat, sav, true, false, true)
-            }
-            (Some(rt), Some(reported)) => {
+        // Unified cost precedence (identical to benchmarks.rs):
+        // 1. cost_source == "openrouter_key" (authoritative billed USD) ALWAYS wins over overrides.
+        //    Sibling rows on the same run_id contribute $0 so overrides cannot double-count them.
+        // 2. Org custom price override (usage_price_overrides).
+        // 3. Provider-reported cost_usd.
+        // 4. Built-in / LiteLLM rate table estimate.
+        let is_openrouter_key = r.cost_source == "openrouter_key";
+        let (row_cost, row_cat, row_savings, is_priced, is_provider, is_override) = if is_openrouter_key {
+            let billed = r.cost_usd.unwrap_or(0.0);
+            let (cat, sav) = if let Some(rt) = rate.as_ref() {
                 let (est, mut cat, sav) = calc_rate_cost(r, rt);
                 if est > 0.0 {
-                    // Scale category components proportionally so they sum to the reported USD.
-                    let k = reported / est;
+                    let k = billed / est;
                     cat.input *= k;
                     cat.cache_read *= k;
                     cat.cache_write *= k;
                     cat.output *= k;
+                    (cat, sav)
                 } else {
-                    cat.unsplit = reported;
+                    (CategoryCost { unsplit: billed, ..Default::default() }, sav)
                 }
-                (reported, cat, sav, true, true, false)
+            } else {
+                (CategoryCost { unsplit: billed, ..Default::default() }, 0.0)
+            };
+            (billed, cat, sav, true, true, false)
+        } else if openrouter_billed_runs.contains(&r.run_id) {
+            (0.0, CategoryCost::default(), 0.0, true, false, false)
+        } else {
+            match (rate.as_ref(), r.cost_usd) {
+                (Some(rt), _) if rt.is_override => {
+                    let (c, cat, sav) = calc_rate_cost(r, rt);
+                    (c, cat, sav, true, false, true)
+                }
+                (Some(rt), Some(reported)) => {
+                    let (est, mut cat, sav) = calc_rate_cost(r, rt);
+                    if est > 0.0 {
+                        // Scale category components proportionally so they sum to the reported USD.
+                        let k = reported / est;
+                        cat.input *= k;
+                        cat.cache_read *= k;
+                        cat.cache_write *= k;
+                        cat.output *= k;
+                    } else {
+                        cat.unsplit = reported;
+                    }
+                    (reported, cat, sav, true, true, false)
+                }
+                (None, Some(reported)) => {
+                    let cat = CategoryCost { unsplit: reported, ..Default::default() };
+                    (reported, cat, 0.0, true, true, false)
+                }
+                (Some(rt), None) => {
+                    let (c, cat, sav) = calc_rate_cost(r, rt);
+                    (c, cat, sav, true, false, false)
+                }
+                (None, None) => (0.0, CategoryCost::default(), 0.0, false, false, false),
             }
-            (None, Some(reported)) => {
-                let cat = CategoryCost { unsplit: reported, ..Default::default() };
-                (reported, cat, 0.0, true, true, false)
-            }
-            (Some(rt), None) => {
-                let (c, cat, sav) = calc_rate_cost(r, rt);
-                (c, cat, sav, true, false, false)
-            }
-            (None, None) => (0.0, CategoryCost::default(), 0.0, false, false, false),
         };
 
         total_cost += row_cost;
@@ -882,6 +917,7 @@ async fn get_usage(
             cache_savings: 0.0,
             runs: HashSet::new(),
             priced_rows: 0,
+            openrouter_rows: 0,
             provider_rows: 0,
             override_rows: 0,
             total_rows: 0,
@@ -900,6 +936,9 @@ async fn get_usage(
         m_acc.total_rows += 1;
         if is_priced {
             m_acc.priced_rows += 1;
+        }
+        if is_openrouter_key {
+            m_acc.openrouter_rows += 1;
         }
         if is_provider {
             m_acc.provider_rows += 1;
@@ -970,7 +1009,9 @@ async fn get_usage(
         .into_values()
         .map(|m| {
             let unpriced = m.total_rows > 0 && m.priced_rows == 0;
-            let cost_source = if unpriced {
+            let cost_source = if m.openrouter_rows > 0 && m.openrouter_rows == m.total_rows {
+                "openrouter_key"
+            } else if unpriced {
                 "unpriced"
             } else if m.override_rows > 0 {
                 "override"
@@ -1104,13 +1145,26 @@ async fn get_usage(
     }))
 }
 
+pub(crate) fn calc_token_cost_usd(
+    input_tokens: i64,
+    cache_read_tokens: i64,
+    cache_write_tokens: i64,
+    output_tokens: i64,
+    rt: &ResolvedRate,
+) -> f64 {
+    (input_tokens as f64 / 1_000_000.0) * rt.input_per_m
+        + (cache_read_tokens as f64 / 1_000_000.0) * rt.cache_read_m
+        + (cache_write_tokens as f64 / 1_000_000.0) * rt.cache_write_m
+        + (output_tokens as f64 / 1_000_000.0) * rt.output_per_m
+}
+
 fn calc_rate_cost(r: &UsageDbRow, rt: &ResolvedRate) -> (f64, CategoryCost, f64) {
     let input = (r.input_tokens as f64 / 1_000_000.0) * rt.input_per_m;
     let cache_read = (r.cache_read_tokens as f64 / 1_000_000.0) * rt.cache_read_m;
     let cache_write = (r.cache_write_tokens as f64 / 1_000_000.0) * rt.cache_write_m;
     let output = (r.output_tokens as f64 / 1_000_000.0) * rt.output_per_m;
     let savings = ((r.cache_read_tokens as f64 / 1_000_000.0) * (rt.input_per_m - rt.cache_read_m)).max(0.0);
-    let total = input + cache_read + cache_write + output;
+    let total = calc_token_cost_usd(r.input_tokens, r.cache_read_tokens, r.cache_write_tokens, r.output_tokens, rt);
     (total, CategoryCost { input, cache_read, cache_write, output, unsplit: 0.0 }, savings)
 }
 

@@ -65,6 +65,7 @@ public struct BenchmarkEntry: Sendable, Hashable, Decodable, Identifiable {
     public var cacheWriteTokens: Int64
     public var reasoningTokens: Int64
     public var costUsd: Double?
+    public var costSource: String?
     public var diffFiles: Int64
     public var diffAdded: Int64
     public var diffRemoved: Int64
@@ -103,6 +104,7 @@ public struct BenchmarkEntry: Sendable, Hashable, Decodable, Identifiable {
         case cacheWriteTokens = "cache_write_tokens"
         case reasoningTokens = "reasoning_tokens"
         case costUsd = "cost_usd"
+        case costSource = "cost_source"
         case diffFiles = "diff_files"
         case diffAdded = "diff_added"
         case diffRemoved = "diff_removed"

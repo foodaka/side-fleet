@@ -984,7 +984,7 @@
 											</span>
 										{:else}
 											<span class="font-medium text-foreground">{fmtUsd(m.cost_usd)}</span>
-											{#if m.cost_source === 'model_priced'}<span class="ml-1 text-[10.5px] text-faint" title="Estimated from API rate card">est.</span>{/if}
+											{#if m.cost_source === 'openrouter_key'}<span class="ml-1 rounded bg-emerald-500/10 px-1 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400" title="Authoritative OpenRouter billed cost">Actual</span>{:else if m.cost_source === 'model_priced'}<span class="ml-1 text-[10.5px] text-faint" title="Estimated from API rate card">est.</span>{/if}
 										{/if}
 									</td>
 									<td class="hidden py-2.5 pl-4 sm:table-cell">{share === null ? '–' : fmtPct(share)}</td>

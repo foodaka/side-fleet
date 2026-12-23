@@ -1,7 +1,7 @@
 import type { BenchmarkEntry } from './benchmarks';
 
 type Entry = Pick<BenchmarkEntry, 'run_id' | 'agent' | 'model' | 'effort' | 'status' |
-	'review_status' | 'verdict' | 'cost_usd' | 'duration_ms'>;
+	'review_status' | 'verdict' | 'cost_usd' | 'cost_source' | 'duration_ms'>;
 
 function mean(values: (number | undefined)[]) {
 	const known = values.filter((x): x is number => x != null && Number.isFinite(x) && x >= 0);
@@ -30,6 +30,7 @@ export function benchmarkLeaderboard(benchmarks: { entries: Entry[] }[]) {
 		return {
 			key, agent, model, effort, shipped, reviewed: runs.length, rate: shipped / runs.length,
 			cost: mean(runs.map((e) => e.cost_usd)),
+			allActualCost: runs.length > 0 && runs.every((e) => e.cost_source === 'openrouter_key'),
 			duration: mean(runs.map((e) => e.duration_ms))
 		};
 	}).sort((a, b) => b.rate - a.rate || b.reviewed - a.reviewed || a.key.localeCompare(b.key));

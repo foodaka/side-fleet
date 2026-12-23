@@ -1407,6 +1407,7 @@ async fn start_run_review(
             base_ref,
             work_messages,
             focus,
+            budget: None,
         },
     )
     .await?
@@ -2209,6 +2210,9 @@ async fn finish_run(
             // Queue any automatic review before publishing the work run's events so the
             // inbox never sees the thread as "Finished, waiting for your reply" in between.
             let after = crate::review::after_finish(&state, org, &run).await;
+            if let Some(budget_id) = run.budget_id {
+                crate::budgets::maybe_complete_budget_best_effort(&state.pool, budget_id).await;
+            }
             for ev in evs {
                 state.events.publish(ev);
             }

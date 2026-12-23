@@ -293,8 +293,19 @@ struct BenchmarksScreen: View {
                                     .foregroundStyle(.secondary)
                             }
                             if let cost = entry.costUsd {
-                                Text(String(format: "$%.2f", cost))
-                                    .font(.caption.monospacedDigit())
+                                HStack(spacing: 4) {
+                                    Text(String(format: "$%.2f", cost))
+                                        .font(.caption.monospacedDigit())
+                                    if entry.costSource == "openrouter_key" {
+                                        Text("Actual")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.green)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(.green.opacity(0.12), in: Capsule())
+                                            .help("Authoritative OpenRouter billed cost")
+                                    }
+                                }
                             }
                             Button("Open") {
                                 stores.route = .thread(entry.runId)

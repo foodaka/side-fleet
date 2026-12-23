@@ -350,6 +350,9 @@ async fn resolve_budgeted_benchmark(
     if !has_repo {
         return Err(ApiError(StatusCode::BAD_REQUEST, format!("machine {w} does not have repo {repo}")));
     }
+    if worker.capabilities.agents.opencode.is_none() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, format!("machine {w} does not have opencode installed")));
+    }
     let Some(or_cap) = &worker.capabilities.openrouter_budget else {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,

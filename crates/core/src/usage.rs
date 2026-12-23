@@ -66,16 +66,16 @@ fn resolve_model(agent: Agent, result: &Value, fallback_model: &str) -> String {
 }
 
 fn unwrap_usage_payload(result: &Value) -> &Value {
-    let has_direct = result.get("model_usage").is_some()
-        || result.get("usage").is_some()
-        || result.get("total_cost_usd").is_some();
+    let has_direct = result.get("model_usage").is_some_and(|v| !v.is_null())
+        || result.get("usage").is_some_and(|v| !v.is_null())
+        || result.get("total_cost_usd").is_some_and(|v| !v.is_null());
     if has_direct {
         return result;
     }
     if let Some(partial) = result.get("partial_result").filter(|v| v.is_object()) {
-        let partial_direct = partial.get("model_usage").is_some()
-            || partial.get("usage").is_some()
-            || partial.get("total_cost_usd").is_some();
+        let partial_direct = partial.get("model_usage").is_some_and(|v| !v.is_null())
+            || partial.get("usage").is_some_and(|v| !v.is_null())
+            || partial.get("total_cost_usd").is_some_and(|v| !v.is_null());
         if partial_direct {
             return partial;
         }

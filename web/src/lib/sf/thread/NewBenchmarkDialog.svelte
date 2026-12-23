@@ -65,6 +65,7 @@
 	let reviewerMode = $state<'auto' | 'off' | AgentId>('auto');
 	let reviewerModel = $state('');
 	let allowWithoutSnapshot = $state(false);
+	let replaySnapshotRejected = $state(false);
 	let busy = $state(false);
 
 	const availableRepos = $derived.by(() => {
@@ -190,6 +191,11 @@
 			const second = pickNext(machines, [first], undefined, false);
 			newTargets = [first, second];
 			replayTargets = [];
+			useBudget = false;
+			budgetWorkerId = '';
+			reviewerModel = '';
+			allowWithoutSnapshot = false;
+			replaySnapshotRejected = false;
 		});
 	});
 
@@ -205,20 +211,23 @@
 	function selectPastTask(r: RunSummary) {
 		selectedRun = r;
 		allowWithoutSnapshot = false;
+		replaySnapshotRejected = false;
 		budgetWorkerId = '';
 		const machines = fleet.mine.filter(
 			(w) =>
 				w.id === r.worker_id ||
 				(w.online && (w.capabilities.repos ?? []).some((x) => repoKey(x) === r.repo || x.name === r.repo))
 		);
-		const bMachines = machines.filter((w) => w.capabilities.openrouter_budget?.enabled);
-		if (useBudget && bMachines.length === 0) {
-			useBudget = false;
-		}
-		if (useBudget && bMachines.length > 0) {
+		const bMachines = machines.filter(
+			(w) =>
+				w.online &&
+				(w.capabilities.repos ?? []).some((x) => repoKey(x) === r.repo || x.name === r.repo) &&
+				w.capabilities.openrouter_budget?.enabled
+		);
+		if (useBudget) {
 			const bw = bMachines.find((w) => w.id === r.worker_id) ?? bMachines[0];
-			budgetWorkerId = bw.id;
-			const ms = bw.capabilities.openrouter_budget?.models ?? [];
+			if (bw) budgetWorkerId = bw.id;
+			const ms = bw?.capabilities.openrouter_budget?.models ?? [];
 			replayTargets = [{ key: nextKey++, agent: 'opencode', model: ms[0] ?? 'openrouter/anthropic/claude-sonnet-4.5', effort: '' }];
 		} else {
 			replayTargets = [pickNext(machines, [], { agent: r.agent, model: r.model }, false)];
@@ -248,9 +257,15 @@
 		replayTargets = replayTargets.filter((t) => t.key !== key);
 	}
 
+	const activeRepo = $derived(tab === 'new' ? repo : (selectedRun?.repo ?? ''));
 	const activeRepoMachines = $derived(tab === 'new' ? newRepoMachines : replayRepoMachines);
 	const budgetMachines = $derived.by(() =>
-		activeRepoMachines.filter((w) => w.capabilities.openrouter_budget?.enabled)
+		activeRepoMachines.filter(
+			(w) =>
+				w.online &&
+				(!activeRepo || (w.capabilities.repos ?? []).some((x) => repoKey(x) === activeRepo || x.name === activeRepo)) &&
+				w.capabilities.openrouter_budget?.enabled
+		)
 	);
 
 	const selectedBudgetWorker = $derived.by(() => {
@@ -293,9 +308,9 @@
 	const replayMissingBaselineSnapshot = $derived(
 		tab === 'replay' &&
 			useBudget &&
-			!!selectedRun?.worker_id &&
-			!!selectedBudgetWorker &&
-			selectedBudgetWorker.id !== selectedRun.worker_id
+			(!selectedRun?.worker_id ||
+				(!!selectedBudgetWorker && selectedBudgetWorker.id !== selectedRun.worker_id) ||
+				replaySnapshotRejected)
 	);
 
 	$effect(() => {
@@ -305,16 +320,32 @@
 	});
 
 	$effect(() => {
-		if (useBudget && budgetMachines.length === 0) {
-			useBudget = false;
-		}
-	});
-
-	$effect(() => {
 		// Reset snapshot consent whenever the selected budget machine or tab changes.
 		void budgetWorkerId;
 		void tab;
 		allowWithoutSnapshot = false;
+		replaySnapshotRejected = false;
+	});
+
+	$effect(() => {
+		// When switching tabs while useBudget is enabled, coerce the active tab's targets to OpenRouter opencode.
+		if (!useBudget) return;
+		const ms = budgetModels;
+		if (tab === 'new' && newTargets.some((t) => t.agent !== 'opencode' || !t.model.startsWith('openrouter/'))) {
+			newTargets = newTargets.map((t, idx) => ({
+				...t,
+				agent: 'opencode',
+				model: t.model.startsWith('openrouter/') ? t.model : (ms[idx] ?? ms[0] ?? 'openrouter/anthropic/claude-sonnet-4.5'),
+				effort: ''
+			}));
+		} else if (tab === 'replay' && replayTargets.some((t) => t.agent !== 'opencode' || !t.model.startsWith('openrouter/'))) {
+			replayTargets = replayTargets.map((t, idx) => ({
+				...t,
+				agent: 'opencode',
+				model: t.model.startsWith('openrouter/') ? t.model : (ms[idx] ?? ms[0] ?? 'openrouter/anthropic/claude-sonnet-4.5'),
+				effort: ''
+			}));
+		}
 	});
 
 	$effect(() => {
@@ -351,7 +382,7 @@
 
 	const budgetGraderValid = $derived(
 		!budgetUsesOpenRouterJudge ||
-			(budgetJudgeCapUsd >= 0.05 &&
+			(budgetJudgeCapUsd >= 0.05 - 1e-9 &&
 				(reviewerMode !== 'opencode' || !reviewerModel || reviewerModel.startsWith('openrouter/')))
 	);
 
@@ -366,7 +397,7 @@
 					Number.isFinite(budgetCapNum) &&
 					budgetCapNum > 0 &&
 					budgetCapNum <= budgetMaxUsd &&
-					budgetPerEntryUsd >= 0.1 &&
+					budgetPerEntryUsd >= 0.1 - 1e-9 &&
 					budgetGraderValid &&
 					newTargets.every((t) => t.agent === 'opencode' && t.model.startsWith('openrouter/'))
 				: newTargets.every((t) => modelValid(t.agent, t.model) && newRepoMachines.some((w) => hasAgent(w, t.agent))))
@@ -382,7 +413,7 @@
 					Number.isFinite(budgetCapNum) &&
 					budgetCapNum > 0 &&
 					budgetCapNum <= budgetMaxUsd &&
-					budgetPerEntryUsd >= 0.1 &&
+					budgetPerEntryUsd >= 0.1 - 1e-9 &&
 					budgetGraderValid &&
 					(!replayMissingBaselineSnapshot || allowWithoutSnapshot) &&
 					replayTargets.every((t) => t.agent === 'opencode' && t.model.startsWith('openrouter/'))
@@ -444,7 +475,11 @@
 				void fleet.refresh();
 				await goto(`#/benchmarks/${bench.id}`);
 			} catch (err) {
-				toast.error('Could not start benchmark', { description: (err as Error).message });
+				const msg = (err as Error).message || '';
+				if (useBudget && /allow_without_snapshot|before snapshot/i.test(msg)) {
+					replaySnapshotRejected = true;
+				}
+				toast.error('Could not start benchmark', { description: msg });
 			} finally {
 				busy = false;
 			}
@@ -507,7 +542,7 @@
 						placeholder="Describe the coding task to race across models (e.g. Add rate limiting to POST /v1/login and cover it with unit tests)..."
 						class="resize-none text-sm"
 					/>
-					{#if budgetMachines.length > 0}
+					{#if budgetMachines.length > 0 || useBudget}
 						<div class="flex flex-col gap-2 rounded-lg border bg-muted/30 p-3">
 							<div class="flex items-center justify-between gap-2">
 								<label class="flex cursor-pointer items-center gap-2 text-xs font-medium">
@@ -528,6 +563,9 @@
 							</div>
 							{#if useBudget}
 								<div class="flex flex-wrap items-center gap-2 text-xs">
+									{#if budgetMachines.length === 0}
+										<p class="text-[11px] text-amber-700 dark:text-amber-300">No online budget-capable machine has this repo. Uncheck budget or bring a budget machine online.</p>
+									{:else}
 									<select
 										class="h-7 rounded-md border bg-background px-2 text-xs"
 										bind:value={budgetWorkerId}
@@ -537,6 +575,7 @@
 											<option value={w.id}>{w.display_name || w.id} (max ${w.capabilities.openrouter_budget?.max_budget_usd.toFixed(0)})</option>
 										{/each}
 									</select>
+									{/if}
 									<div class="flex items-center gap-1">
 										{#each ['5', '10', '20'] as preset (preset)}
 											{#if Number(preset) <= budgetMaxUsd}
@@ -674,7 +713,7 @@
 					</button>
 				</div>
 
-				{#if budgetMachines.length > 0}
+				{#if budgetMachines.length > 0 || useBudget}
 					<div class="flex flex-col gap-2 rounded-lg border bg-muted/30 p-3">
 						<div class="flex items-center justify-between gap-2">
 							<label class="flex cursor-pointer items-center gap-2 text-xs font-medium">
@@ -695,6 +734,9 @@
 						</div>
 						{#if useBudget}
 							<div class="flex flex-wrap items-center gap-2 text-xs">
+								{#if budgetMachines.length === 0}
+									<p class="text-[11px] text-amber-700 dark:text-amber-300">No online budget-capable machine has this repo. Uncheck budget or bring a budget machine online.</p>
+								{:else}
 								<select
 									class="h-7 rounded-md border bg-background px-2 text-xs"
 									bind:value={budgetWorkerId}
@@ -704,6 +746,7 @@
 										<option value={w.id}>{w.display_name || w.id} (max ${w.capabilities.openrouter_budget?.max_budget_usd.toFixed(0)})</option>
 									{/each}
 								</select>
+								{/if}
 								<div class="flex items-center gap-1">
 									{#each ['5', '10', '20'] as preset (preset)}
 										{#if Number(preset) <= budgetMaxUsd}
@@ -761,9 +804,11 @@
 									models={useBudget && t.agent === 'opencode' ? budgetModels : machineModels(replayRepoMachines, t.agent)}
 									id={`replay-bench-model-${t.key}`}
 									unavailable={(a) =>
-										replayRepoMachines.some((w) => hasAgent(w, a))
-											? ''
-											: `Not installed on machines with ${repoLabel(selectedRun!.repo)}`}
+										useBudget && a !== 'opencode'
+											? 'Budgeted benchmarks require opencode with OpenRouter models'
+											: replayRepoMachines.some((w) => hasAgent(w, a))
+												? ''
+												: `Not installed on machines with ${repoLabel(selectedRun!.repo)}`}
 									onagent={(a) => {
 										const ms = machineModels(replayRepoMachines, a);
 										const unused = ms.find(

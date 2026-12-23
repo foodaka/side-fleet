@@ -1164,7 +1164,7 @@ fn calc_rate_cost(r: &UsageDbRow, rt: &ResolvedRate) -> (f64, CategoryCost, f64)
     let cache_write = (r.cache_write_tokens as f64 / 1_000_000.0) * rt.cache_write_m;
     let output = (r.output_tokens as f64 / 1_000_000.0) * rt.output_per_m;
     let savings = ((r.cache_read_tokens as f64 / 1_000_000.0) * (rt.input_per_m - rt.cache_read_m)).max(0.0);
-    let total = input + cache_read + cache_write + output;
+    let total = calc_token_cost_usd(r.input_tokens, r.cache_read_tokens, r.cache_write_tokens, r.output_tokens, rt);
     (total, CategoryCost { input, cache_read, cache_write, output, unsplit: 0.0 }, savings)
 }
 

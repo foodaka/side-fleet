@@ -444,9 +444,9 @@ async fn budgeted_openrouter_judge_inheritance_and_replay() {
     assert_eq!(cjobs["budget_jobs"][0]["kind"].as_str(), Some("confirm"));
 
     let ready = http
-        .post(format!("{}/v1/worker/budgets/{budget_id}/ready", env.base_url))
+        .post(format!("{}/v1/worker/budgets/{budget_id}/synced", env.base_url))
         .bearer_auth(WORKER_TOKEN)
-        .json(&json!({ "worker_id": "box-judge" }))
+        .json(&json!({ "worker_id": "box-judge", "status": "ready" }))
         .send()
         .await
         .unwrap();
@@ -476,7 +476,7 @@ async fn budgeted_openrouter_judge_inheritance_and_replay() {
         let fin = http
             .post(format!("{}/v1/worker/runs/{rid}/finish?worker_id=box-judge", env.base_url))
             .bearer_auth(WORKER_TOKEN)
-            .json(&json!({ "status": "succeeded", "result": { "result": "ok" } }))
+            .json(&json!({ "status": "succeeded", "result": { "result": "ok", "session_id": format!("sess-work-{rid}") } }))
             .send()
             .await
             .unwrap();
@@ -542,11 +542,12 @@ async fn budgeted_openrouter_judge_inheritance_and_replay() {
         .unwrap();
     assert_eq!(done_budget["status"].as_str(), Some("completed"));
 
-    // 4. Manual review on a budgeted work run MUST NOT inherit budget_id.
+    // 4. Manual review on a budgeted work run (with another agent) MUST NOT inherit budget_id.
+    register_budget_worker(&http, &env.base_url, "box-judge", true).await;
     let manual_rev = http
         .post(format!("{}/v1/runs/{}/review", env.base_url, work_run_ids[0]))
         .bearer_auth(DEV_KEY)
-        .json(&json!({ "agent": "opencode", "model": "openrouter/openai/gpt-4o" }))
+        .json(&json!({ "agent": "claude" }))
         .send()
         .await
         .unwrap();

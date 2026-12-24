@@ -202,9 +202,11 @@ go into a path.
 | `GET` | `/v1/inbox/events` | SSE: an `inbox` event with the same `{items}` at once and whenever the list changes |
 | `POST` | `/v1/inbox/:id/dismiss` | `204`: mark the task seen (any run id of the thread); the page does this when it opens a task |
 | `POST` | `/v1/inbox/dismiss-all` | `204`: everything waiting now counts as seen |
-| `GET` | `/v1/push` | `{available, public_key}`: whether this control plane can send web push, and its VAPID public key (base64url) |
+| `GET` | `/v1/push` | `{available, public_key, phones}`: whether this control plane can send web push, its VAPID public key (base64url), and whether it can push to iPhones |
 | `POST` | `/v1/push/subscriptions` `{endpoint, keys: {p256dh, auth}}` | `201`: notify this browser (`PushSubscription.toJSON()`); the endpoint must be a browser push service; `409` without a VAPID key |
 | `DELETE` | `/v1/push/subscriptions` `{endpoint}` | `204`: stop notifying it |
+| `POST` | `/v1/push/phones` `{token, sandbox?}` | `201`: notify this iPhone (its APNs device token in hex; `sandbox` for a development build); `409` without an Apple key. Whoever registered it last gets its notifications |
+| `DELETE` | `/v1/push/phones` `{token}` | `204`: stop notifying it |
 
 **The inbox.** A task (thread) waits on you when its latest message has one of these `reason`s:
 `finished` (succeeded; waiting for a reply), `failed`, `usage_limit` (failed on the machine's

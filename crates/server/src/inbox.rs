@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use crate::attention::{self, Attention, Reason, ThreadFacts};
 use crate::auth::Caller;
-use crate::push;
+use crate::{apns, push};
 use crate::AppState;
 
 /// Run event kinds that can move a task in or out of the inbox. The inbox
@@ -368,20 +368,44 @@ async fn machine_items(pool: &PgPool, org: Uuid) -> sqlx::Result<Vec<InboxItem>>
 /// signed-out one to whoever it waits on, once.
 pub async fn machines_changed(state: &AppState, org: Uuid) -> sqlx::Result<()> {
     state.inbox.signal(org);
-    let Some(vapid) = state.config.vapid.clone() else { return Ok(()) };
+    if state.config.vapid.is_none() && state.config.apns.is_none() {
+        return Ok(());
+    }
     for m in machine_items(&state.pool, org).await? {
         if Utc::now() - m.since > chrono::Duration::seconds(PUSH_FRESH_SECS) || !state.inbox.mark_pushed(m.id, (m.reason, m.since)) {
             continue;
         }
-        let subs = push::recipients_for(&state.pool, org, m.owner, m.id, m.since).await?;
-        let body = push::payload_to(m.id, &m.title, m.reason, "/#/machines");
-        for sub in subs {
-            if let push::Delivery::Gone = push::send(&state.inbox.inner.http, &vapid, &sub, &body).await {
-                let _ = push::forget_endpoint(&state.pool, &sub.endpoint).await;
+        if let Some(vapid) = &state.config.vapid {
+            let subs = push::recipients_for(&state.pool, org, m.owner, m.id, m.since).await?;
+            let body = push::payload_to(m.id, &m.title, m.reason, "/#/machines");
+            for sub in subs {
+                if let push::Delivery::Gone = push::send(&state.inbox.inner.http, vapid, &sub, &body).await {
+                    let _ = push::forget_endpoint(&state.pool, &sub.endpoint).await;
+                }
             }
+        }
+        if let Some(apns) = &state.config.apns {
+            let phones = apns::recipients_for(&state.pool, org, m.owner, m.id, m.since).await?;
+            push_phones(state, apns, org, phones, m.id, &m.title, m.reason, true).await;
         }
     }
     Ok(())
+}
+
+/// Push one inbox item to these phones, each with its owner's count on the app's icon.
+#[allow(clippy::too_many_arguments)]
+async fn push_phones(state: &AppState, apns: &apns::Apns, org: Uuid, phones: Vec<(Uuid, apns::Phone)>, id: Uuid, title: &str, reason: Reason, machine: bool) {
+    for (viewer, phone) in phones {
+        let badge = list(&state.pool, org, viewer).await.map_or(1, |l| l.len());
+        match apns::send(&state.inbox.inner.http, apns, &phone, id, &apns::payload(id, title, reason, machine, badge)).await {
+            push::Delivery::Sent => tracing::info!(item = %id, ?reason, "push sent to a phone"),
+            push::Delivery::Gone => {
+                tracing::info!(item = %id, "phone gone; forgetting it");
+                let _ = apns::forget(&state.pool, &phone.token).await;
+            }
+            push::Delivery::Failed(e) => tracing::warn!(item = %id, error = %e, "push to a phone failed"),
+        }
+    }
 }
 
 /// Give a viewer new to this org an empty inbox: what waited before they arrived is not theirs.
@@ -531,7 +555,9 @@ pub async fn touch(state: &AppState, org: Uuid, root: Uuid) -> sqlx::Result<()> 
         }
     }
     state.inbox.signal(org);
-    let Some(vapid) = state.config.vapid.clone() else { return Ok(()) };
+    if state.config.vapid.is_none() && state.config.apns.is_none() {
+        return Ok(());
+    }
     let Some(w) = w else { return Ok(()) };
     if Utc::now() - w.since > chrono::Duration::seconds(PUSH_FRESH_SECS) {
         return Ok(());
@@ -550,13 +576,21 @@ pub async fn touch(state: &AppState, org: Uuid, root: Uuid) -> sqlx::Result<()> 
         if !state.inbox.mark_pushed(root, key) {
             return;
         }
-        let subs = match push::recipients(&state.pool, org, root, item.since, item.reason == Reason::ApprovalNeeded).await {
+        let held = item.reason == Reason::ApprovalNeeded;
+        if let Some(apns) = &state.config.apns {
+            match apns::recipients(&state.pool, org, root, item.since, held).await {
+                Ok(phones) => push_phones(&state, apns, org, phones, root, &item.title, item.reason, false).await,
+                Err(e) => tracing::warn!(error = %e, "phone recipients failed"),
+            }
+        }
+        let Some(vapid) = &state.config.vapid else { return };
+        let subs = match push::recipients(&state.pool, org, root, item.since, held).await {
             Ok(s) => s,
             Err(e) => return tracing::warn!(error = %e, "push recipients failed"),
         };
         let body = push::payload(root, &item.title, item.reason);
         for sub in subs {
-            match push::send(&state.inbox.inner.http, &vapid, &sub, &body).await {
+            match push::send(&state.inbox.inner.http, vapid, &sub, &body).await {
                 push::Delivery::Sent => tracing::info!(task = %root, reason = ?item.reason, "push sent"),
                 push::Delivery::Gone => {
                     tracing::info!(task = %root, "push subscription gone; forgetting it");
@@ -580,6 +614,7 @@ pub fn router() -> Router<AppState> {
         .route("/v1/inbox/{id}/dismiss", post(post_dismiss))
         .route("/v1/push", get(get_push))
         .route("/v1/push/subscriptions", post(subscribe).delete(unsubscribe))
+        .route("/v1/push/phones", post(add_phone).delete(remove_phone))
 }
 
 struct ApiError(StatusCode, String);
@@ -658,7 +693,22 @@ async fn get_push(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(json!({
         "available": state.config.vapid.is_some(),
         "public_key": state.config.vapid.as_ref().map(|v| v.public_key.clone()),
+        "phones": state.config.apns.is_some(),
     }))
+}
+
+async fn add_phone(State(state): State<AppState>, Extension(caller): Extension<Caller>, Json(phone): Json<apns::Phone>) -> Result<StatusCode, ApiError> {
+    if state.config.apns.is_none() {
+        return Err(ApiError(StatusCode::CONFLICT, "this control plane can't push to phones (no Apple key)".into()));
+    }
+    apns::check(&phone.token).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.into()))?;
+    apns::save(&state.pool, viewer(&caller), &phone).await?;
+    Ok(StatusCode::CREATED)
+}
+
+async fn remove_phone(State(state): State<AppState>, Extension(caller): Extension<Caller>, Json(phone): Json<apns::Phone>) -> Result<StatusCode, ApiError> {
+    apns::delete(&state.pool, viewer(&caller), &phone.token).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn subscribe(State(state): State<AppState>, Extension(caller): Extension<Caller>, Json(sub): Json<push::Subscription>) -> Result<StatusCode, ApiError> {

@@ -550,12 +550,104 @@ async fn each_approval_wait_is_pushed_once() {
     api.decide(&a, &fifth, "approve").await;
 }
 
+/// A stand-in for Apple: records each request's path, headers and body, and says one phone is gone.
+async fn fake_apple() -> (String, mpsc::UnboundedReceiver<(String, axum::http::HeaderMap, Value)>) {
+    use axum::{extract::OriginalUri, http::HeaderMap, routing::post, Json, Router};
+    let (tx, rx) = mpsc::unbounded_channel();
+    let app = Router::new().route(
+        "/{*path}",
+        post(move |uri: OriginalUri, headers: HeaderMap, Json(body): Json<Value>| {
+            let tx = tx.clone();
+            async move {
+                let gone = uri.path().contains("dead");
+                let _ = tx.send((uri.path().to_string(), headers, body));
+                if gone { (StatusCode::GONE, Json(json!({"reason": "Unregistered"}))) } else { (StatusCode::OK, Json(json!({}))) }
+            }
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (format!("http://{addr}"), rx)
+}
+
+#[tokio::test]
+async fn phones_get_a_push_through_apple() {
+    use p256::pkcs8::{EncodePrivateKey, LineEnding};
+    let (apple, mut pushes) = fake_apple().await;
+    let pem = p256::SecretKey::random(&mut rand::rngs::OsRng).to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
+    let mut apns = sidefleet_server::apns::Apns::new(&pem, "KEY", "TEAM", "xyz.sidefleet.ios").unwrap();
+    apns.production_url = format!("{apple}/live");
+    apns.sandbox_url = format!("{apple}/sandbox");
+    // No VAPID key: phones don't need one.
+    let env = TestEnv::start_with(|c| c.apns = Some(apns)).await;
+    env.state.inbox.set_push_delay(Duration::from_millis(200));
+    let api = Api::dev(&env);
+    let m = Machine::start(&env, WORKER_TOKEN, "box").await;
+    assert_eq!(api.call(Method::GET, "/v1/push", None).await.1["phones"], true);
+
+    let (s, _) = api.call(Method::POST, "/v1/push/phones", Some(json!({"token": "../../etc", "sandbox": false}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (phone, dead) = ("ab".repeat(32), format!("dead{}", "00".repeat(30)));
+    for (t, sandbox) in [(&phone, true), (&dead, false)] {
+        let (s, v) = api.call(Method::POST, "/v1/push/phones", Some(json!({"token": t, "sandbox": sandbox}))).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+    }
+
+    let a = api.create_run("Clean the build\nwith token sk-live-123", json!({"permission_mode": "ask"})).await;
+    m.claim().await;
+    m.ask(&a, "Bash", json!({"command": "rm -rf build"}), None).await;
+    let mut got = Vec::new();
+    for _ in 0..2 {
+        got.push(tokio::time::timeout(Duration::from_secs(5), pushes.recv()).await.expect("a push").unwrap());
+    }
+    got.sort_by(|a, b| b.0.cmp(&a.0));
+    let (path, headers, body) = got.remove(0);
+    assert_eq!(path, format!("/sandbox/3/device/{phone}"));
+    assert_eq!(got[0].0, format!("/live/3/device/{dead}"));
+    assert!(headers["authorization"].to_str().unwrap().starts_with("bearer "));
+    assert_eq!(headers["apns-topic"], "xyz.sidefleet.ios");
+    assert_eq!(headers["apns-push-type"], "alert");
+    assert_eq!(headers["apns-collapse-id"], a.as_str());
+    assert_eq!(body["aps"]["alert"], json!({"title": "Clean the build…", "body": "Needs your approval"}));
+    assert_eq!(body["aps"]["category"], "held");
+    assert_eq!(body["aps"]["interruption-level"], "time-sensitive");
+    assert_eq!(body["aps"]["badge"], 1);
+    assert_eq!(body["id"], a.as_str());
+    let text = body.to_string();
+    assert!(!text.contains("rm -rf") && !text.contains("sk-live"), "only the title's first line and the reason: {text}");
+
+    // Apple said the second one is gone: it is forgotten.
+    let count = || async { sqlx::query_scalar::<_, i64>("SELECT count(*) FROM push_phones").fetch_one(&env.pool).await.unwrap() };
+    for _ in 0..50 {
+        if count().await == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(count().await, 1);
+
+    // Signed out: nothing more.
+    let (s, _) = api.call(Method::DELETE, "/v1/push/phones", Some(json!({"token": phone}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(count().await, 0);
+}
+
+#[tokio::test]
+async fn phones_are_turned_away_without_an_apple_key() {
+    let env = TestEnv::start().await;
+    let api = Api::dev(&env);
+    assert_eq!(api.call(Method::GET, "/v1/push", None).await.1["phones"], false);
+    let (s, _) = api.call(Method::POST, "/v1/push/phones", Some(json!({"token": "ab".repeat(32)}))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+}
+
 #[tokio::test]
 async fn push_is_off_without_a_vapid_key() {
     let env = TestEnv::start().await;
     let api = Api::dev(&env);
     let (_, v) = api.call(Method::GET, "/v1/push", None).await;
-    assert_eq!(v, json!({"available": false, "public_key": null}));
+    assert_eq!(v, json!({"available": false, "public_key": null, "phones": false}));
     let (_, _, sub) = browser("https://fcm.googleapis.com/fcm/send/x");
     let (s, _) = api.call(Method::POST, "/v1/push/subscriptions", Some(sub)).await;
     assert_eq!(s, StatusCode::CONFLICT);

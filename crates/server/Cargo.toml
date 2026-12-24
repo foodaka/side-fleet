@@ -32,6 +32,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 rand.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
 p256.workspace = true
 web-push-native.workspace = true
 

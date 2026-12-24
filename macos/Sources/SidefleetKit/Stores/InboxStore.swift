@@ -21,10 +21,16 @@ public final class InboxStore {
 
     /// Follow the inbox of whoever is signed in, in the current org. Call again after switching org.
     public func connect() {
-        task?.cancel()
         items = []
         opened = nil
         loaded = false
+        reconnect()
+    }
+
+    /// Open the stream again, keeping what's listed until it answers: back from the background, where
+    /// the connection was cut without a word.
+    public func reconnect() {
+        task?.cancel()
         let api = api
         task = Task { [weak self] in
             await api.followInbox { items in
@@ -113,7 +119,9 @@ public final class InboxStore {
 }
 
 /// Which notifications to post. Only title and reason, never agent output, as the page's web push.
-public struct NotificationPlanner: Sendable {
+///
+/// Codable so an app woken in the background can pick up from what it knew when it was last open.
+public struct NotificationPlanner: Sendable, Codable, Equatable {
     public struct Post: Sendable, Hashable {
         public var threadID: String
         public var title: String

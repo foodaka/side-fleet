@@ -1,0 +1,40 @@
+# Builds the iPhone app, drives it in demo mode (made-up data, no network) on a simulator, and saves a
+# picture of each screen, so how it works and looks can be checked from the run's artifacts.
+name: ios
+on:
+  push:
+    branches: [main, "sidefleet/**"]
+    paths: ["ios/**", "macos/Package.swift", "macos/Sources/SidefleetKit/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", "macos/Package.swift", "macos/Sources/SidefleetKit/**", ".github/workflows/ios.yml"]
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Which Xcode
+        run: xcodebuild -version
+      - name: Build, test and take pictures
+        run: |
+          set -o pipefail
+          rm -rf build/*.xcresult
+          scripts/test.sh build/screenshots 2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|unused)|Test Case|passed|failed|\*\*|\.png" || true
+          test "${PIPESTATUS[0]}" -eq 0
+      - name: What went wrong
+        if: failure()
+        run: grep -E "error:|XCTAssert|never appeared" build.log | sort -u | head -100
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sidefleet-ios
+          path: |
+            ios/build/screenshots
+            ios/build.log
+          if-no-files-found: warn

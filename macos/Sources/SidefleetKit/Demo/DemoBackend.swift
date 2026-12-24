@@ -147,6 +147,10 @@ private actor DemoWorld {
         if let data = try team.handle(method, seg, query: query, body: body, now: now) { return data }
         if let data = try control.handle(method, seg, query: query, body: body, now: now, mode: mode) {
             if method == "POST", seg.count == 4, seg[1] == "agents", seg[3] == "reactivate" { startUnblocked() }
+            // Answered from the list: the task's thread hears it too.
+            if method == "POST", seg.count == 4, seg[1] == "approvals", let t = DemoControl.threadApprovals.first(where: { $0.0 == seg[2] }) {
+                settle(run: t.1, approval: t.2, approved: seg[3] != "reject", now: now)
+            }
             return data
         }
         if let data = try usage.handle(method, seg, query: query, body: body, now: now) { return data }
@@ -239,6 +243,8 @@ private actor DemoWorld {
             return try encode(.array([]))
         case ("POST", "orgs"), ("PATCH", "orgs"), ("DELETE", "orgs"):
             return try encode(.object([:]))
+        case ("GET", "inbox"):
+            return try encode(["items": .array(inboxItems())])
         case ("POST", "inbox"):
             if seg.count == 4, seg[3] == "dismiss" {
                 inbox.removeAll { $0["id"]?.string == seg[2] }
@@ -274,9 +280,7 @@ private actor DemoWorld {
             }
             let scope = body?["scope"]?.string == "agent" ? "agent" : "repo"
             let decision: JSONValue = ["id": .string(seg[2]), "status": "approved", "decided_by": "you", "message": .null, "tool_name": "Bash"]
-            append(runID, "approval_decided", decision, now: now)
-            runs[runID]?.waitingOnApproval = false
-            play(runID, script: DemoData.afterApproval(run: runID, approved: true))
+            settle(run: runID, approval: seg[2], approved: true, now: now)
             let name = scope == "repo" ? "Always allow in github.com/acme/storefront" : "Always allow for Claude Code on mac-mini"
             return try encode(["approval": decision, "policy": ["id": .string("pol-always-\(nextID)"), "name": .string(name)]])
         case ("GET", "runs") where seg.count == 2:
@@ -466,13 +470,20 @@ private actor DemoWorld {
             let approve = rest[2] == "approve"
             let approvalID = rest[1]
             let decision: JSONValue = ["id": .string(approvalID), "status": approve ? "approved" : "denied", "decided_by": "you", "message": .null, "tool_name": "Bash"]
-            append(id, "approval_decided", decision, now: now)
-            runs[id]?.waitingOnApproval = false
-            play(id, script: DemoData.afterApproval(run: id, approved: approve))
+            settle(run: id, approval: approvalID, approved: approve, now: now)
             return try encode(decision)
         default:
             throw APIError.status(404, "Not in the demo")
         }
+    }
+
+    /// A held call is answered: its thread hears it and the agent carries on.
+    private func settle(run id: String, approval: String, approved: Bool, now: Date) {
+        guard runs[id]?.waitingOnApproval == true else { return }
+        append(id, "approval_decided", ["id": .string(approval), "status": approved ? "approved" : "denied", "decided_by": "you", "message": .null, "tool_name": "Bash"], now: now)
+        runs[id]?.waitingOnApproval = false
+        control.settle(thread: id, approved: approved, now: now)
+        play(id, script: DemoData.afterApproval(run: id, approved: approved))
     }
 
     private var pendingAfter: [String: [String]] = [:]
@@ -486,7 +497,7 @@ private actor DemoWorld {
 
     private func controlMode(skipped: [JSONValue]) -> JSONValue {
         ["mode": .string(mode), "chosen": true, "chosen_at": .string(Timestamp.format(modeChosenAt)), "edited": .array([]),
-         "decisions": 412, "pending_approvals": .number(Double(runs.values.filter(\.waitingOnApproval).count)), "skipped": .array(skipped)]
+         "decisions": 412, "pending_approvals": .number(Double(control.pendingApprovals)), "skipped": .array(skipped)]
     }
 
     // MARK: Building runs

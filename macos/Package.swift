@@ -20,7 +20,7 @@ targets.append(.executableTarget(
 
 let package = Package(
     name: "Sidefleet",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v18)],
     products: products,
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-markdown.git", from: "0.7.3"),

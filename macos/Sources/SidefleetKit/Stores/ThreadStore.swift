@@ -9,6 +9,8 @@ public final class ThreadStore {
     public internal(set) var turns: [Turn] = []
     public private(set) var error: String?
     public private(set) var loaded = false
+    /// The control plane says there is no such thread (or not one you may see), rather than being out of reach.
+    public private(set) var missing = false
     /// Runs from `/thread` before `turns` finishes building off-screen, so the header paints at once.
     private var headerRuns: [Run] = []
 
@@ -20,6 +22,8 @@ public final class ThreadStore {
     @ObservationIgnored private var disposed = false
     @ObservationIgnored private var pendingLive: [String: RunEvent] = [:]
     @ObservationIgnored private var flushing = false
+    /// The last stored event each run has shown, to pick its stream up from.
+    @ObservationIgnored private var lastSeq: [String: Int] = [:]
     @ObservationIgnored private let liveInterval: Duration
     @ObservationIgnored private let retryAfter: Duration
 
@@ -102,11 +106,17 @@ public final class ThreadStore {
         do {
             fetchedRuns = try await api.thread(id)
         } catch {
+            guard !Task.isCancelled else { return }
+            // Loading again over a thread that shows: what's there stays.
+            guard turns.isEmpty else { return }
+            missing = (error as? APIError)?.httpStatus == 404
             self.error = error.localizedDescription
             loaded = true
             return
         }
         guard !disposed, !Task.isCancelled else { return }
+        error = nil
+        missing = false
         headerRuns = fetchedRuns
 
         var built = fetchedRuns.map(Turn.init(run:))
@@ -178,6 +188,11 @@ public final class ThreadStore {
         // Commit all turns in one update, keeping any turns appended while history loaded.
         let extra = turns.filter { byRun[$0.run.id] == nil }
         turns = built + extra
+        for i in built.indices {
+            lastSeq[built[i].run.id] = lastSeqs[i]
+            // Loaded again: the streams from last time make way for new ones.
+            tasks.removeValue(forKey: built[i].run.id)?.cancel()
+        }
         headerRuns = []
         loaded = true
 
@@ -222,6 +237,22 @@ public final class ThreadStore {
         tasks = [:]
     }
 
+    /// Off screen for a while: let go of the live streams. `reconnect` takes them up again.
+    public func pause() {
+        tasks.values.forEach { $0.cancel() }
+        tasks = [:]
+    }
+
+    /// Open the live streams again from the last event shown: back from the background, where a phone
+    /// cuts connections without a word and waiting for the silence to time out would show an old thread.
+    public func reconnect() {
+        guard !disposed, loaded else { return }
+        for turn in turns where turn.run.status.isLive {
+            tasks[turn.id]?.cancel()
+            follow(turn.id, wasLive: true, fromSeq: lastSeq[turn.id] ?? -1)
+        }
+    }
+
     @discardableResult
     private func follow(_ id: String, wasLive: Bool, fromSeq: Int = -1) -> Task<Void, Never> {
         let api = api
@@ -254,6 +285,11 @@ public final class ThreadStore {
             pendingLive[runID] = ev
             scheduleFlush()
             return
+        }
+        // The stream it replaced may have had this one on its way.
+        if let seq = ev.seq {
+            guard seq > (lastSeq[runID] ?? -1) else { return }
+            lastSeq[runID] = seq
         }
         // A stored event replaces the live text it was written from.
         pendingLive[runID] = nil

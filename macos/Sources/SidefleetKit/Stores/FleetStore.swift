@@ -307,6 +307,15 @@ public final class FleetStore {
         }
     }
 
+    /// What an earlier launch saw, until the first refresh lands (`prime(from:)`).
+    func show(me: Me, workers: [Worker], runs: [RunSummary]) {
+        self.me = me
+        self.workers = workers
+        self.runs = runs
+        now = Date()
+        loaded = true
+    }
+
     private func loadMembers(force: Bool = false) async {
         guard me?.user != nil, let org else {
             members = []

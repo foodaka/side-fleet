@@ -118,6 +118,8 @@ public struct API: Sendable {
 
     // MARK: Inbox
 
+    /// What waits on you, once. `followInbox` keeps up with it.
+    public func inbox() async throws -> [InboxItem] { (try await get("/v1/inbox") as InboxPayload).items }
     public func dismissInbox(_ id: String) async throws { try await call("POST", "/v1/inbox/\(id)/dismiss") }
     public func dismissAllInbox() async throws { try await call("POST", "/v1/inbox/dismiss-all") }
 
@@ -227,5 +229,19 @@ public struct API: Sendable {
         let backend = HTTPBackend(baseURL: baseURL, credential: nil)
         let data = try await backend.send("GET", "/v1/auth", body: nil)
         return try decode(data)
+    }
+}
+
+// MARK: Phones
+
+extension API {
+    /// Have the control plane push to this phone when a task starts waiting. Throws when it can't push to
+    /// phones (no Apple key, or a build from before it could).
+    public func registerPhone(token: String, sandbox: Bool) async throws {
+        try await call("POST", "/v1/push/phones", ["token": .string(token), "sandbox": .bool(sandbox)])
+    }
+
+    public func forgetPhone(token: String) async throws {
+        try await call("DELETE", "/v1/push/phones", ["token": .string(token)])
     }
 }

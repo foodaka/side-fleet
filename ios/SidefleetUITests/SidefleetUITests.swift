@@ -194,8 +194,8 @@ final class LookTests: DemoCase {
         find("tasks").swipeUp()
         shot("tasks-projects", after: 1)
         // Swiping a row offers what you'd do to it.
-        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'run-' AND isHittable == true")).firstMatch
-        if row.exists { row.swipeLeft(velocity: .slow) }
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'run-'")).allElementsBoundByIndex
+        wait(rows.first { $0.isHittable && $0.frame.minY > 250 && $0.frame.maxY < 600 } ?? rows[0], "a row").swipeLeft(velocity: .slow)
         shot("tasks-swipe", after: 0.6)
     }
 

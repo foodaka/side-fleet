@@ -38,6 +38,8 @@ say why in the description.
   `macos` workflow passes. Its screenshot tour (`App/Tour.swift`, in demo mode) is how you see the
   result: add a stop for a new state, give the demo (`SidefleetKit/Demo`) data for it, and keep the
   count in `scripts/screenshots.sh` right.
+- **`SidefleetKit` is shared with the iPhone app** in `ios/`, so a change to it runs the `ios` workflow too. That app
+  isn't a full port: `ios/README.md` lists what it leaves out. A change to something it does have goes there as well.
 - **New endpoints** go in `macos/SPEC.md`'s API table, and the demo backend serves them.
 - Put the Mac screenshots from the workflow's `sidefleet-mac` artifact in the pull request next to
   the web ones.

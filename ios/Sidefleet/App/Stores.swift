@@ -64,6 +64,7 @@ final class Stores {
     @ObservationIgnored private var prefsConnected = false
     @ObservationIgnored private var pushConnected = false
     @ObservationIgnored private var awaySince: Date?
+    @ObservationIgnored private var polling = true
     @ObservationIgnored let defaults: UserDefaults
 
     init(backend: Backend, controlURL: URL?, isDemo: Bool = false, defaults: UserDefaults = .standard) {
@@ -208,8 +209,9 @@ final class Stores {
         if active {
             let away = awaySince.map { Date().timeIntervalSince($0) } ?? 0
             awaySince = nil
-            fleet.start()
-            fleet.setActive(true)
+            // Polling again asks at once; if it never stopped, ask now rather than at the next turn.
+            if polling { fleet.setActive(true) } else { fleet.start() }
+            polling = true
             // A glance at Control Center cuts nothing; a real absence does, without telling the streams.
             if away > 3 {
                 if inboxConnected { inbox.reconnect() }
@@ -225,6 +227,7 @@ final class Stores {
     /// Out of sight: iOS will suspend the app, so stop asking and leave the rest to notifications.
     func enteredBackground() {
         fleet.stop()
+        polling = false
         if !isDemo, prefs.notifications { BackgroundRefresh.schedule() }
     }
 

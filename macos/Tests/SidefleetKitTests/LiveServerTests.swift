@@ -299,6 +299,45 @@ final class LiveServerTests: XCTestCase {
         thread.dispose()
     }
 
+    /// The phone's way: the held command is answered from the task list, and a thread that was off screen
+    /// meanwhile shows it once it's back.
+    func testAHeldCommandAnsweredFromTheListReachesASuspendedThread() async throws {
+        let id = try await newRun("Clean the build", perm: "ask")
+        _ = try await claim()
+        try await post(id, [("agent_init", ["model": "claude-sonnet-5-5", "session_id": "s-held"])])
+        let thread = ThreadStore(api: api, retryAfter: .milliseconds(100))
+        await thread.load(id)
+        _ = try await worker.send("POST", "/v1/worker/runs/\(id)/approvals?worker_id=\(workerID)", body: ["tool_name": "Bash", "input": ["command": "rm -rf build"], "timeout_secs": 600])
+        await eventually("the thread asks") { thread.held == 1 }
+        thread.pause()
+
+        let fleet = FleetStore(api: api, toasts: ToastCenter(), defaults: UserDefaults(suiteName: "held-\(UUID())")!)
+        let held = HeldStore(fleet: fleet)
+        await fleet.refresh()
+        await held.refresh()
+        let card = try XCTUnwrap(held.items.first { $0.taskID == id }, "Ask me's commands are on the list too")
+        XCTAssertEqual(card.kind, "ask")
+        XCTAssertEqual(card.toolName, "Bash")
+        XCTAssertTrue(card.command.contains("rm -rf build"), card.command)
+        XCTAssertNotNil(card.expiresAt)
+        let waiting = try await api.inbox()
+        XCTAssertEqual(waiting.first { $0.id == id }?.isHeld, true)
+        let ok = await held.choose(card, .approve)
+        XCTAssertTrue(ok)
+
+        thread.reconnect()
+        await eventually("the thread knows") { thread.held == 0 }
+        try await finish(id)
+        await eventually("it ends") { !thread.live }
+        thread.dispose()
+
+        // No Apple key here: the app is told so, and looks for news itself.
+        do {
+            try await api.registerPhone(token: String(repeating: "ab", count: 32), sandbox: true)
+            XCTFail("it can't push to phones")
+        } catch let e as APIError { XCTAssertEqual(e.httpStatus, 409) }
+    }
+
     func testInboxArrivesAndDismisses() async throws {
         let inbox = InboxStore(api: api)
         inbox.connect()

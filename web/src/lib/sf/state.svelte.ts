@@ -91,6 +91,8 @@ class Fleet {
 
 	#timer: ReturnType<typeof setInterval> | undefined;
 	#asked = false;
+	/** When the last refresh started. */
+	#refreshedAt = 0;
 
 	start() {
 		if (this.#timer) return;
@@ -100,7 +102,11 @@ class Fleet {
 			.then((m) => (this.methods = m ?? { github: false, dev_key: true, hosted: false }))
 			.catch(() => (this.methods = { github: false, dev_key: true, hosted: false }));
 		void this.refresh();
-		this.#timer = setInterval(() => void this.refresh(), 5000);
+		// Every 5 seconds in front, every 30 in a background tab, like the Mac app: the inbox
+		// stream refreshes at once when something starts or stops waiting on you.
+		this.#timer = setInterval(() => {
+			if (document.visibilityState === 'visible' || Date.now() - this.#refreshedAt >= 30_000) void this.refresh();
+		}, 5000);
 		setInterval(() => (this.now = Date.now()), 1000);
 		// Background tabs throttle timers; catch up the moment the tab is visible again.
 		document.addEventListener('visibilitychange', () => {
@@ -115,6 +121,7 @@ class Fleet {
 		// Signed out: stop polling until a key is entered (GitHub sign-in reloads the page).
 		if (this.conn === 'unauthorized' && this.#asked && !currentKey()) return;
 		this.#asked = true;
+		this.#refreshedAt = Date.now();
 		try {
 			// Until signed in, ask once instead of firing every call into a 401.
 			if (this.conn !== 'ok') await api<Me>('/v1/me');

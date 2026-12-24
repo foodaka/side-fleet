@@ -9,11 +9,11 @@ use chrono::{DateTime, Utc};
 use sidefleet_core::{
     Agent, Approval, ApprovalRequest, ArchiveRequest, ClaimRequest, PinRequest, SetReviewRequest, SnoozeRequest, StartReviewRequest, DecideApprovalRequest, CreateRunRequest, CreateRunResponse, FinishRunRequest, FollowUpRequest, ForkRequest,
     HeartbeatRequest, HeartbeatResponse, FileUpload, ImageUpload, LiveTextRequest, WorktreeCleanupRequest, WorktreeCleanupResult, PostEventsRequest, RegisterWorkerRequest, Run, RunControl, RunEvent,
-    RunStatus, RunSummary, ISOLATION_MODES, LIVE_TEXT, LIVE_TEXT_MAX_BYTES, MAX_ATTACHED_FILES, MAX_ATTACHED_IMAGES, MAX_START_DELAY_DAYS, PERMISSION_MODES,
+    RunStatus, ISOLATION_MODES, LIVE_TEXT, LIVE_TEXT_MAX_BYTES, MAX_ATTACHED_FILES, MAX_ATTACHED_IMAGES, MAX_START_DELAY_DAYS, PERMISSION_MODES,
 };
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     middleware,
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -424,8 +424,39 @@ async fn list_runs(
     State(state): State<AppState>,
     Extension(caller): Extension<Caller>,
     Query(q): Query<ListQuery>,
-) -> Result<Json<Vec<RunSummary>>, ApiError> {
-    Ok(Json(db::list_runs(&state.pool, caller.org_id(), q.limit.clamp(1, 500), q.archived).await?))
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    Ok(json_unless_same(&headers, &db::list_runs(&state.pool, caller.org_id(), q.limit.clamp(1, 500), q.archived).await?))
+}
+
+/// `body` as JSON, or an empty `304` when the caller already has exactly this. For a large
+/// answer that is polled and rarely changes: every open page asks for the run list every few
+/// seconds. Browsers keep the last answer and send its `ETag` back by themselves; `no-cache`
+/// makes them ask every time.
+fn json_unless_same<T: serde::Serialize>(headers: &HeaderMap, body: &T) -> Response {
+    let json = match serde_json::to_string(body) {
+        Ok(json) => json,
+        Err(e) => return crate::request_log::error_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let hash = auth::sha256_hex(&json);
+    // Weak, because compression changes the bytes sent but not what they say.
+    let etag = format!("W/\"{hash}\"");
+    let same = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|tag| tag.trim().trim_start_matches("W/").trim_matches('"') == hash);
+    let caching = [
+        (header::ETAG, etag),
+        (header::CACHE_CONTROL, "private, no-cache".to_owned()),
+        // The same address answers differently per user and per org.
+        (header::VARY, "authorization, cookie, x-sidefleet-org".to_owned()),
+    ];
+    if same {
+        return (StatusCode::NOT_MODIFIED, caching).into_response();
+    }
+    (caching, [(header::CONTENT_TYPE, "application/json")], json).into_response()
 }
 
 /// Attached images must be raster images the agents can read, and not too many or too large.

@@ -126,6 +126,20 @@ final class LiveServerTests: XCTestCase {
         }
     }
 
+    /// The second answer is a `304`, which has no body: what was kept stands in for it.
+    func testAnUnchangedRunListIsKeptAndAChangedOneIsNot() async throws {
+        let first = try await newRun("Fix the flaky test")
+        let before = try await api.runs()
+        let again = try await api.runs()
+        XCTAssertTrue(before.contains { $0.id == first })
+        XCTAssertEqual(again.map(\.id), before.map(\.id))
+        let second = try await newRun("Fix the other one")
+        let after = try await api.runs()
+        XCTAssertTrue(after.contains { $0.id == second })
+        // Left queued, the next test's machine would claim them.
+        for id in [first, second] { try await api.stop(run: id) }
+    }
+
     func testAWholeRunStreamsIntoATurn() async throws {
         let id = try await newRun("Fix the flaky test")
         let thread = ThreadStore(api: api, liveInterval: .milliseconds(1), retryAfter: .milliseconds(100))

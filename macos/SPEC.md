@@ -167,7 +167,8 @@ Credentials live in the Keychain. On a redirect to another origin the client doe
 **Polling, every 5 s while the app is active, 30 s when it's in the background:**
 `/v1/me`, `/v1/workers`, `/v1/runs?limit=100`, `/v1/repos`, `/v1/enrollments`, `/v1/me/machines`;
 `/v1/setup` until loaded; `/v1/orgs/:org/members` and `/v1/project-icons` about once a minute (icons reset on an org switch). Refresh at once on wake,
-on activation and when a followed run ends.
+on activation and when a followed run ends. `/v1/runs` comes with an `ETag`: send it back as
+`If-None-Match`, and a `304` (no body) means the last list still stands.
 
 **Streams** use a dedicated `URLSession` with long timeouts and a raised per-host connection limit,
 because each live run holds one open and several windows could otherwise starve normal requests.

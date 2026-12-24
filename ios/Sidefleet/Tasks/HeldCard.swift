@@ -6,6 +6,7 @@ import SwiftUI
 struct HeldCard: View {
     var approval: ControlApproval
     @Environment(Stores.self) private var stores
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var whole = false
 
     private var busy: ApprovalChoice? { stores.held.deciding[approval.id] }
@@ -29,16 +30,23 @@ struct HeldCard: View {
         VStack(alignment: .leading, spacing: 11) {
             Button { if let id = approval.taskID { stores.open(id) } } label: { head }
                 .buttonStyle(.plain)
-                .disabled(approval.taskID == nil)
+                .allowsHitTesting(approval.taskID != nil)
             command
-            if held, let policy = approval.policy {
-                Label("Held by the \(policy.name) rule", systemImage: "shield.lefthalf.filled")
-                    .font(.footnote)
-                    .foregroundStyle(SF.queueInk)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if held, let policy = approval.policy {
+                    Image(systemName: "shield.lefthalf.filled").accessibilityHidden(true)
+                    Text(policy.name).accessibilityLabel("Held by the \(policy.name) rule")
+                }
+                Spacer(minLength: 8)
+                if let expires = approval.expiresAt { TimeLeft(until: expires) }
             }
-            HStack(spacing: 8) {
+            .font(.footnote)
+            .foregroundStyle(SF.queueInk)
+            // Side by side, or on top of each other when the text is big.
+            let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            row {
                 Button { choose(.approve) } label: {
-                    Text(busy == .approve ? ApprovalChoice.approve.busyTitle : ApprovalChoice.approve.title(held: held)).frame(maxWidth: .infinity)
+                    Text(busy == .approve ? ApprovalChoice.approve.busyTitle : ApprovalChoice.approve.title(held: held)).frame(maxWidth: .infinity).lineLimit(1).minimumScaleFactor(0.7)
                 }
                 .buttonStyle(PrimaryButtonStyle(wide: true))
                 .accessibilityIdentifier("approve-\(approval.id)")
@@ -61,9 +69,8 @@ struct HeldCard: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 StatusDot(status: .waiting).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
-                Text("\(agentName) \(asks)").font(.subheadline.weight(.semibold)).foregroundStyle(SF.ink).lineLimit(2)
-                Spacer(minLength: 4)
-                if let expires = approval.expiresAt { TimeLeft(until: expires) }
+                Text("\(agentName) \(asks)").font(.subheadline.weight(.semibold)).foregroundStyle(SF.ink).lineLimit(typeSize.isAccessibilitySize ? 3 : 1).minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
             }
             HStack(spacing: 6) {
                 Text(approval.task).lineLimit(1)

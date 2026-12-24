@@ -260,7 +260,7 @@ private struct SetupLine: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(turn.command == nil && turn.branch == nil)
+            .allowsHitTesting(turn.command != nil || turn.branch != nil)
             if open {
                 VStack(alignment: .leading, spacing: 8) {
                     if let branch = turn.branch {

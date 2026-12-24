@@ -18,7 +18,7 @@ struct TeamScreen: View {
                         Avatar(login: m.login, size: 34)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("@\(m.login)" + (m.id == fleet.userID ? " (you)" : ""))
-                            Text([m.role == "owner" ? "Owner" : "Member", Format.plural(team.machines(of: m.id), "machine")].joined(separator: ", ")).font(.footnote).foregroundStyle(SF.muted)
+                            Text([m.role == "owner" ? "Owner" : "Member", team.machines(of: m.id) > 0 ? Format.plural(team.machines(of: m.id), "machine") : nil].compactMap { $0 }.joined(separator: ", ")).font(.footnote).foregroundStyle(SF.muted)
                         }
                     }
                     .swipeActions {

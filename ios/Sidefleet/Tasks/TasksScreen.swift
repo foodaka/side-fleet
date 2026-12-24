@@ -8,6 +8,7 @@ struct TasksScreen: View {
     @AppStorage("sf.tasks.team") private var team = false
     @State private var query = ""
     @State private var showAllNeeds = false
+    @State private var showAllHeld = false
     @State private var showSnoozed = false
     @State private var sheets = ThreadSheets()
 
@@ -61,7 +62,6 @@ struct TasksScreen: View {
             }
         }
         .listStyle(.plain)
-        .listSectionSpacing(.compact)
         .environment(\.defaultMinListRowHeight, 10)
         .ground()
         .contentMargins(.bottom, 12, for: .scrollContent)
@@ -89,12 +89,28 @@ struct TasksScreen: View {
         let all = s.needs.filter { !heldIDs.contains($0.id) }
         let shown = showAllNeeds ? all : Array(all.prefix(SidebarSections.needsShown))
         let count = stores.held.items.count + all.count
+        // Two at once: more would push everything else off the screen.
+        let cards = showAllHeld ? stores.held.items : Array(stores.held.items.prefix(2))
         if count > 0 {
-            Section {
-                ForEach(stores.held.items) { a in
+            Group {
+                SectionTitle("Needs you", count: count, tint: SF.queueInk, fill: SF.queueSoft) {
+                    if stores.inbox.items.contains(where: { !$0.isHeld }) {
+                        Button("Clear") {
+                            Haptics.tap()
+                            Task { await stores.inbox.clearAll() }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear everything that isn’t waiting for an answer")
+                    }
+                }
+                .headingRow()
+                ForEach(cards) { a in
                     HeldCard(approval: a)
                         .plainRow(EdgeInsets(top: 5, leading: SF.margin, bottom: 5, trailing: SF.margin))
                         .transition(.asymmetric(insertion: .opacity, removal: .move(edge: .trailing).combined(with: .opacity)))
+                }
+                if stores.held.items.count > cards.count {
+                    MoreButton("Show \(Format.plural(stores.held.items.count - cards.count, "more held command"))") { showAllHeld = true }.plainRow()
                 }
                 ForEach(shown) { need in
                     if let run = need.run {
@@ -106,27 +122,14 @@ struct TasksScreen: View {
                 if all.count > shown.count {
                     MoreButton("Show \(all.count - shown.count) more") { showAllNeeds = true }.plainRow()
                 }
-            } header: {
-                SectionTitle("Needs you", count: count, tint: SF.queueInk, fill: SF.queueSoft) {
-                    if stores.inbox.items.contains(where: { !$0.isHeld }) {
-                        Button("Clear") {
-                            Haptics.tap()
-                            Task { await stores.inbox.clearAll() }
-                        }
-                        .accessibilityLabel("Clear everything that isn’t waiting for an answer")
-                    }
-                }
             }
         }
     }
 
     @ViewBuilder private func runs(_ title: String, _ runs: [RunSummary], detail: Bool = false) -> some View {
         if !runs.isEmpty {
-            Section {
-                ForEach(runs) { row($0, detail: detail) }
-            } header: {
-                SectionTitle(title)
-            }
+            SectionTitle(title).headingRow()
+            ForEach(runs) { row($0, detail: detail) }
         }
     }
 
@@ -141,16 +144,16 @@ struct TasksScreen: View {
         let hidden = p.hidden
         ForEach(s.projects.filter { !hidden.contains($0.repo) }) { g in
             let folded = p.folded.contains(g.repo), all = p.showAll.contains(g.repo)
-            Section {
-                ForEach(g.visible(showAll: all, folded: folded, openID: nil)) { row($0, grouped: true) }
-                if !folded, g.runs.count > ProjectGroup.shown {
-                    MoreButton(all ? "Show less" : "Show \(g.runs.count - ProjectGroup.shown) more") { withAnimation(.snappy) { p.toggleShowAll(g.repo) } }.plainRow()
-                }
-            } header: {
+            Group {
                 ProjectHeader(group: g, folded: folded, onNewTask: {
                     stores.newTask.compose(in: g.repo)
                     stores.composing = true
                 })
+                .headingRow()
+                ForEach(g.visible(showAll: all, folded: folded, openID: nil)) { row($0, grouped: true) }
+                if !folded, g.runs.count > ProjectGroup.shown {
+                    MoreButton(all ? "Show less" : "Show \(g.runs.count - ProjectGroup.shown) more") { withAnimation(.snappy) { p.toggleShowAll(g.repo) } }.plainRow()
+                }
             }
         }
         if !hidden.isEmpty {
@@ -160,22 +163,18 @@ struct TasksScreen: View {
 
     @ViewBuilder private func foot(_ s: SidebarSections) -> some View {
         if !s.snoozed.isEmpty {
-            Section {
-                if showSnoozed { ForEach(s.snoozed) { row($0, asleep: true) } }
-            } header: {
-                Button {
-                    withAnimation(.snappy) { showSnoozed.toggle() }
-                } label: {
-                    HStack(spacing: 6) {
-                        SectionTitle("Snoozed", count: s.snoozed.count)
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(SF.faint).rotationEffect(.degrees(showSnoozed ? 90 : 0))
-                            .padding(.top, 14)
-                    }
-                    .contentShape(Rectangle())
+            Button {
+                withAnimation(.snappy) { showSnoozed.toggle() }
+            } label: {
+                SectionTitle("Snoozed", count: s.snoozed.count) {
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(SF.faint).rotationEffect(.degrees(showSnoozed ? 90 : 0))
                 }
-                .buttonStyle(.plain)
-                .accessibilityValue(showSnoozed ? "Expanded" : "Collapsed")
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityValue(showSnoozed ? "Expanded" : "Collapsed")
+            .headingRow()
+            if showSnoozed { ForEach(s.snoozed) { row($0, asleep: true) } }
         }
         if !s.isEmpty {
             Button { stores.push(.archived) } label: {
@@ -277,6 +276,9 @@ extension View {
     func plainRow(_ insets: EdgeInsets = EdgeInsets()) -> some View {
         listRowInsets(insets).listRowSeparator(.hidden).listRowBackground(Color.clear)
     }
+
+    /// A heading in a list, as a row: it goes with what it heads rather than sticking over it.
+    func headingRow() -> some View { plainRow(EdgeInsets(top: 8, leading: SF.margin, bottom: 0, trailing: SF.margin)) }
 }
 
 // MARK: Headings
@@ -321,7 +323,7 @@ struct SectionTitle<Trailing: View>: View {
 }
 
 extension SectionTitle where Trailing == EmptyView {
-    init(_ title: String, count: Int? = nil) { self.init(title, count: count) { EmptyView() } }
+    init(_ title: String, count: Int? = nil) { self.init(title, count: count, trailing: { EmptyView() }) }
 }
 
 private struct ProjectHeader: View {

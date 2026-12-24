@@ -56,7 +56,7 @@ private struct ThreadContent: View {
                 }
             } else {
                 Conversation(controller: controller, titleHidden: $titleHidden)
-                    .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar.modifier(StopQuestion(controller: controller)) }
             }
         }
         .toolbar { toolbar }
@@ -65,18 +65,6 @@ private struct ThreadContent: View {
         .sheet(isPresented: $controller.prSheet) { PRSheet(controller: controller) }
         .threadSheets($controller.sheets)
         .onChange(of: thread.latest?.agent) { _, _ in controller.reply.syncFromThread() }
-        .confirmationDialog("Stop this task?", isPresented: $controller.askingStop, titleVisibility: .visible) {
-            Button("Stop", role: .destructive) { controller.stop() }
-            Button("Stop, and don’t ask again", role: .destructive) {
-                stores.prefs.set(\.confirmStop, false)
-                controller.stop()
-            }
-            Button("Keep running", role: .cancel) {}
-        } message: {
-            let queued = thread.queuedCount
-            Text("\(Format.agentName(thread.latest?.agent)) stops where it is. The files it changed stay as they are, and you can reply later to pick up from there."
-                + (queued > 0 ? " Your \(queued == 1 ? "queued message is" : "\(queued) queued messages are") dropped too." : ""))
-        }
     }
 
     @ViewBuilder private var bottomBar: some View {
@@ -196,7 +184,7 @@ private struct Conversation: View {
             (g.contentSize.height + g.contentInsets.bottom - g.contentOffset.y - g.containerSize.height).rounded()
         } action: { _, below in
             // New lines push the end away too; only a finger means "I'm reading".
-            if touching || below <= BottomPin.pinWithin { pin.bottomMoved(to: below) }
+            if touching || below <= BottomPin.pinWithin { pin.bottomMoved(to: below) } else { follow() }
         }
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 56 } action: { _, hidden in titleHidden = hidden }
         .onScrollPhaseChange { _, phase in touching = phase == .interacting || phase == .decelerating || phase == .tracking }
@@ -205,11 +193,11 @@ private struct Conversation: View {
             pin.pin()
             position.scrollTo(edge: .bottom)
         }
+        .accessibilityIdentifier("conversation")
         .overlay(alignment: .bottom) {
             JumpToLatest(pin: pin) { withAnimation(.snappy(duration: 0.35)) { position.scrollTo(edge: .bottom) } }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in follow() }
-        .accessibilityIdentifier("conversation")
     }
 
     private func follow() {
@@ -361,5 +349,29 @@ private struct TeammateBar: View {
         .floating(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
+    }
+}
+
+/// Asked at the bar it was asked from, which is where the dialog points.
+private struct StopQuestion: ViewModifier {
+    @Bindable var controller: ThreadController
+    @Environment(Stores.self) private var stores
+
+    private var thread: ThreadStore { controller.thread }
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog("Stop this task?", isPresented: $controller.askingStop, titleVisibility: .visible) {
+                Button("Stop", role: .destructive) { controller.stop() }
+                Button("Stop, and don’t ask again", role: .destructive) {
+                    stores.prefs.set(\.confirmStop, false)
+                    controller.stop()
+                }
+                Button("Keep running", role: .cancel) {}
+            } message: {
+                let queued = thread.queuedCount
+                Text("\(Format.agentName(thread.latest?.agent)) stops where it is. The files it changed stay as they are, and you can reply later to pick up from there."
+                    + (queued > 0 ? " Your \(queued == 1 ? "queued message is" : "\(queued) queued messages are") dropped too." : ""))
+            }
     }
 }

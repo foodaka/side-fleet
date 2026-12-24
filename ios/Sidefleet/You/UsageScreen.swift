@@ -48,11 +48,15 @@ struct UsageScreen: View {
         .refreshable { await store.load() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Picker("Measure", selection: $store.metric) {
-                    Text("Cost").tag(UsageStore.Metric.cost)
-                    Text("Tokens").tag(UsageStore.Metric.tokens)
+                Menu {
+                    Picker("Measure", selection: $store.metric) {
+                        Label("Cost", systemImage: "dollarsign").tag(UsageStore.Metric.cost)
+                        Label("Tokens", systemImage: "number").tag(UsageStore.Metric.tokens)
+                    }
+                } label: {
+                    Image(systemName: tokens ? "number" : "dollarsign")
                 }
-                .pickerStyle(.menu)
+                .accessibilityLabel("Measure: \(store.metric.rawValue)")
             }
         }
     }
@@ -95,7 +99,7 @@ struct UsageScreen: View {
     private func chart(_ data: UsageResponse) -> some View {
         let hourly = store.period == .day
         let unit: Calendar.Component = hourly ? .hour : .day
-        let used = Self.agents.map(\.id).filter { id in data.agents.contains { $0.agent == id } }
+        let used = Self.agents.map(\.id).filter { id in data.agents.contains { $0.agent == id && (tokens ? $0.tokens > 0 : $0.costUsd > 0) } }
         let bars = data.series.flatMap { p in date(p.bucket).map { at in used.compactMap { a in p.byAgent[a].map { Bar(at: at, agent: a, value: value($0)) } } } ?? [] }
         let picked = selected.flatMap { s in data.series.first { date($0.bucket).map { Calendar.current.isDate($0, equalTo: s, toGranularity: unit) } ?? false } }
         return VStack(alignment: .leading, spacing: 12) {

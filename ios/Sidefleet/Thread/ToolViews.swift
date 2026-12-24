@@ -97,7 +97,7 @@ private struct ToolRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(item.output == nil)
+            .allowsHitTesting(item.output != nil)
             .accessibilityElement(children: .combine)
             .accessibilityValue(open ? "Expanded" : item.isError ? "Failed" : "")
             if open {
@@ -258,8 +258,7 @@ struct ApprovalCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: item.isPolicyHold ? "hand.raised.fill" : "questionmark.circle.fill").foregroundStyle(SF.queue)
                 Text("\(Format.agentName(agent)) wants to \(item.ask)").font(.headline).foregroundStyle(SF.ink)
-                Spacer(minLength: 4)
-                if let expires = item.expiresAt { TimeLeft(until: expires) }
+                Spacer(minLength: 0)
             }
             if let shown = item.main ?? item.detail {
                 ScrollView {
@@ -275,9 +274,13 @@ struct ApprovalCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .background(SF.code, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            if let note = item.note { Text(note).font(.subheadline).foregroundStyle(SF.muted) }
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(item.note ?? "").font(.subheadline).foregroundStyle(SF.muted)
+                Spacer(minLength: 0)
+                if let expires = item.expiresAt { TimeLeft(until: expires).layoutPriority(1) }
+            }
             if item.isPolicyHold {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Held by the \(item.policyName ?? "org’s") rule").font(.footnote.weight(.semibold)).foregroundStyle(SF.queueInk)
                     if let guidance = item.guidance { Text(guidance) }
                     if !explained { Text("Sidefleet checks each command against your org’s rules before it runs. Nothing runs while this waits.") }
@@ -304,9 +307,18 @@ struct ApprovalCard: View {
                     button(.deny, held).buttonStyle(SecondaryButtonStyle(wide: true)).accessibilityIdentifier("deny")
                 }
                 if held {
-                    ForEach(ApprovalChoice.choices(held: true, repo: stores.fleet.isOwner, agent: true), id: \.self) { c in
-                        if case .always = c { button(c, held).buttonStyle(SecondaryButtonStyle(wide: true)) }
+                    Menu {
+                        ForEach(ApprovalChoice.choices(held: true, repo: stores.fleet.isOwner, agent: true), id: \.self) { c in
+                            if case .always = c { Button(c.title(held: true)) { choose(c) } }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if case .always? = choosing { Text("Allowing…") } else { Text("Always allow this command") }
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
+                        }
+                        .font(.subheadline.weight(.medium)).foregroundStyle(SF.muted).frame(maxWidth: .infinity, minHeight: 40).contentShape(Rectangle())
                     }
+                    .accessibilityIdentifier("always")
                 }
             }
             .disabled(choosing != nil)

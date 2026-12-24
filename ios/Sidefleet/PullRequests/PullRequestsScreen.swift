@@ -30,7 +30,8 @@ struct PullRequestsScreen: View {
                     .plainRow().padding(.top, 40)
                 } else {
                     ForEach(store.groups) { g in
-                        Section { ForEach(g.prs) { PRRow(pr: $0).plainRow() } } header: { SectionTitle(g.title, count: g.prs.count) }
+                        SectionTitle(g.title, count: g.prs.count).headingRow()
+                        ForEach(g.prs) { PRRow(pr: $0).plainRow() }
                     }
                 }
                 status.plainRow(EdgeInsets(top: 14, leading: SF.margin, bottom: 24, trailing: SF.margin))
@@ -46,7 +47,6 @@ struct PullRequestsScreen: View {
             }
         }
         .listStyle(.plain)
-        .listSectionSpacing(.compact)
         .ground()
         .navigationTitle("Pull requests")
         .searchable(text: $store.query, prompt: "Title, number, repo or branch")
@@ -111,7 +111,7 @@ private struct PRRow: View {
                 Image(systemName: PRStyle.symbol(pr.state, draft: pr.draft)).font(.subheadline.weight(.semibold)).foregroundStyle(PRStyle.ink(pr.state, draft: pr.draft)).frame(width: 20)
                     .accessibilityLabel(pr.draft ? "Draft" : pr.state)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(pr.title).font(.body).foregroundStyle(SF.ink).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(pr.title.replacingOccurrences(of: "`", with: "")).font(.body).foregroundStyle(SF.ink).lineLimit(2).multilineTextAlignment(.leading)
                     HStack(spacing: 6) {
                         Text("\(pr.repo.split(separator: "/").last.map(String.init) ?? pr.repo) #\(String(pr.number))").monospacedDigit().lineLimit(1)
                         marks

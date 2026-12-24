@@ -45,19 +45,17 @@ struct SignInScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 VStack(alignment: .leading, spacing: 18) {
-                    LogoMark(size: 64, animated: checking || busy)
-                    Text("Your coding agents,\nin your pocket").font(.largeTitle.weight(.semibold)).foregroundStyle(SF.ink)
-                    Text("Start tasks on your own machines, watch them work, and answer when they need you. Your machines keep their own sign-ins; Sidefleet never sees an API key.")
+                    LogoMark(size: ownServer ? 44 : 64, animated: checking || busy)
+                    Text(ownServer ? "Connect to your server" : "Your coding agents,\nin your pocket").font((ownServer ? Font.title : .largeTitle).weight(.semibold)).foregroundStyle(SF.ink)
+                    Text(ownServer ? "Where your `sidefleet serve` runs. The phone has to be able to reach it: over Tailscale, or on the same network." : "Start tasks on your own machines, watch them work, and answer when they need you. Your machines keep their own sign-ins; Sidefleet never sees an API key.")
                         .font(.body).foregroundStyle(SF.muted)
                 }
                 if ownServer { own.transition(.move(edge: .trailing).combined(with: .opacity)) } else { choices.transition(.move(edge: .leading).combined(with: .opacity)) }
-                if let message = error ?? stale {
-                    Label(message, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(SF.errInk).accessibilityIdentifier("sign-in-error")
-                }
+                if !ownServer { problem }
             }
             .frame(maxWidth: 460, alignment: .leading)
             .padding(.horizontal, 24)
-            .padding(.top, 48)
+            .padding(.top, ownServer ? 24 : 48)
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity)
         }
@@ -72,6 +70,12 @@ struct SignInScreen: View {
                 github = nil
                 finish(url: login.base, credential: .session(cookie))
             }
+        }
+    }
+
+    @ViewBuilder private var problem: some View {
+        if let message = error ?? stale {
+            Label(message, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(SF.errInk).accessibilityIdentifier("sign-in-error")
         }
     }
 
@@ -110,6 +114,8 @@ struct SignInScreen: View {
                     Label("This address isn’t encrypted, so your key would travel in the clear. Use HTTPS or a private network.", systemImage: "lock.open").font(.footnote).foregroundStyle(SF.queueInk)
                 }
             }
+            // Over the button, where the keyboard can't cover it.
+            problem
             if let methods, checked == parsed {
                 if methods.github, let url = checked {
                     Button("Continue with GitHub") { github = GitHubLogin(base: url) }.buttonStyle(PrimaryButtonStyle(wide: true)).disabled(busy)

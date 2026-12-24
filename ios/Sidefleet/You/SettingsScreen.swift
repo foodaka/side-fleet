@@ -14,7 +14,7 @@ struct SettingsScreen: View {
         Binding(get: { prefs[keyPath: path] }, set: { prefs.set(path, $0) })
     }
 
-    private func hint(_ id: String) -> String { Format.permissions.first { $0.id == id }.map { "\($0.hint)." } ?? "" }
+    private func hint(_ id: String) -> String { Format.permissions.first { $0.id == id }.map { "\($0.name): \($0.hint.prefix(1).lowercased() + $0.hint.dropFirst())." } ?? "" }
 
     var body: some View {
         Form {

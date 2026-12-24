@@ -82,11 +82,11 @@ struct SignInAgentSheet: View {
 
     @ViewBuilder private func steps(_ model: SignInModel) -> some View {
         let state = model.state
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(spacing: 10) {
             if !model.finished { ProgressView().controlSize(.small) } else {
                 Image(systemName: state == "done" ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").foregroundStyle(state == "done" ? SF.ok : SF.err)
             }
-            Text(state == "link" ? "Sign in on its page, then come back here." : model.headline).font(.headline).foregroundStyle(SF.ink)
+            Text(state == "link" || state == "needs_code" ? "Sign in on its page, then come back here." : model.headline).font(.headline).foregroundStyle(SF.ink)
         }
         .onChange(of: state) { _, s in if s == "done" { Haptics.success() } else if s == "failed" { Haptics.error() } }
         if let code = model.session?.userCode, !model.finished {

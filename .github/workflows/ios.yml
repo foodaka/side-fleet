@@ -23,10 +23,10 @@ jobs:
         run: xcodebuild -version
       - name: Build, test and take pictures
         run: |
-          set -o pipefail
-          rm -rf build/*.xcresult
-          scripts/test.sh build/screenshots 2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|unused)|Test Case|passed|failed|\*\*|\.png" || true
-          test "${PIPESTATUS[0]}" -eq 0
+          status=0
+          scripts/test.sh build/screenshots > build.log 2>&1 || status=$?
+          grep -E "error:|Test Case|\*\*" build.log || true
+          exit $status
       - name: What went wrong
         if: failure()
         run: grep -E "error:|XCTAssert|never appeared" build.log | sort -u | head -100
@@ -34,6 +34,35 @@ jobs:
         if: always()
         with:
           name: sidefleet-ios
+          path: |
+            ios/build/screenshots
+            ios/build.log
+          if-no-files-found: warn
+
+  # The oldest iOS the app says it runs on, where there's no Liquid Glass.
+  oldest:
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode 26, and what simulators there are
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          xcodebuild -version
+          xcrun simctl list runtimes
+      - name: Build, test and take pictures
+        run: |
+          status=0
+          DEVICE="iPhone 16" RUNTIME="iOS 18" LOOKS=light ONLY=FlowTests scripts/test.sh build/screenshots > build.log 2>&1 || status=$?
+          grep -E "error:|Test Case|\*\*" build.log || true
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sidefleet-ios-18
           path: |
             ios/build/screenshots
             ios/build.log

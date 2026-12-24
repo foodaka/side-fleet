@@ -13,6 +13,8 @@ struct ReplyComposer: View {
 
     private var thread: ThreadStore { controller.thread }
     private var reply: ReplyModel { controller.reply }
+    /// Short enough for the width; what a reply does is said underneath once you're writing.
+    private var placeholder: String { reply.switching ? "Message \(Format.agentName(reply.agent))" : thread.live ? "Queue a message" : "Reply" }
     private var empty: Bool { reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// Room for the choices: while writing, or once something differs from last time.
     private var open: Bool { focused || !empty || !reply.images.isEmpty || reply.switching || !reply.perm.isEmpty }
@@ -26,7 +28,7 @@ struct ReplyComposer: View {
                 AttachmentStrip(images: $reply.images).padding(.horizontal, 14).padding(.top, reply.images.isEmpty ? 0 : 12)
                 HStack(alignment: .bottom, spacing: 0) {
                     AttachMenu(images: $reply.images)
-                    TextField(reply.placeholder, text: $reply.text, axis: .vertical)
+                    TextField(placeholder, text: $reply.text, axis: .vertical)
                         .lineLimit(1...9)
                         .font(.body)
                         .focused($focused)

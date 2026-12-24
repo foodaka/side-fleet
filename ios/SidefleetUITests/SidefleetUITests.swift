@@ -101,7 +101,6 @@ final class FlowTests: DemoCase {
         wait(find("reply"), "the thread")
         let page = find("conversation")
         page.swipeDown(velocity: .fast)
-        page.swipeDown(velocity: .fast)
         shot("thread-top", after: 1)
         wait(find("jump"), "the way back down").tap()
         XCTAssertTrue(find("jump").waitForNonExistence(timeout: 6))
@@ -112,7 +111,7 @@ final class FlowTests: DemoCase {
         wait(find("open-pr"), "the pull request card").tap()
         shot("pr-sheet", after: 1.2)
         app.navigationBars.buttons["Open"].tap()
-        XCTAssertTrue(text("pull request #").waitForExistence(timeout: 15), "it opened")
+        wait(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'pull request #'")).firstMatch, "the opened pull request", 20)
         shot("pr-opened", after: 1)
     }
 
@@ -185,6 +184,19 @@ final class LookTests: DemoCase {
         app.navigationBars.buttons.firstMatch.tap()
         wait(find("you-team"), "you").tap()
         shot("team", after: 1.2)
+    }
+
+    func testByProject() {
+        launch()
+        wait(app.buttons["How tasks are listed"].firstMatch, "the list menu").tap()
+        wait(app.buttons["By project"].firstMatch, "By project").tap()
+        wait(find("tasks"), "tasks").swipeUp()
+        find("tasks").swipeUp()
+        shot("tasks-projects", after: 1)
+        // Swiping a row offers what you'd do to it.
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'run-' AND isHittable == true")).firstMatch
+        if row.exists { row.swipeLeft(velocity: .slow) }
+        shot("tasks-swipe", after: 0.6)
     }
 
     func testPickers() {

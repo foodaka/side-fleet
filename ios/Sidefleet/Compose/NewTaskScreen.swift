@@ -90,7 +90,7 @@ private struct NewTaskForm: View {
                     .accessibilityAddTraits(.isHeader)
                 TextField("Describe the task, or type / for skills", text: $model.task, axis: .vertical)
                     .font(.title3)
-                    .lineLimit(3...)
+                    .lineLimit(2...)
                     .focused($focused)
                     .accessibilityLabel("Task")
                     .accessibilityIdentifier("task")

@@ -6,8 +6,8 @@ Evaluated against `main` at `5e168bb` on 2026-11-07, and brought level with the 
 
 A native macOS app, written in Swift and SwiftUI, that does what the web page does and adds what
 only a desktop app can: real notifications, a menu bar presence, a Dock badge, windows, keyboard
-control. It talks to the same control plane with the same API. The web app stays: it is still how
-you reach Sidefleet from a phone, and `sidefleet serve` still embeds it.
+control. It talks to the same control plane with the same API. The web app stays, and
+`sidefleet serve` still embeds it. The iPhone app in [`ios/`](../ios/README.md) came later and shares `SidefleetKit`.
 
 ## Where this stands
 
@@ -118,7 +118,7 @@ Say if you disagree with any of these.
 
 ### Non-goals
 
-iOS or iPadOS, Windows or Linux desktop, running a worker or control plane inside the app, APNs,
+iOS or iPadOS (since built, in `ios/`), Windows or Linux desktop, running a worker or control plane inside the app, APNs,
 widgets, Shortcuts, Spotlight, offline editing, and any server change (unless you pick 3B).
 
 ## 4. Architecture

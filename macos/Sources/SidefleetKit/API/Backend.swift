@@ -55,6 +55,9 @@ public final class HTTPBackend: Backend, @unchecked Sendable {
     private let credential: Credential?
     private let lock = NSLock()
     private var org = ""
+    /// The last answer to each GET that came with an `ETag` (the run list), by org and path, so an
+    /// unchanged one isn't downloaded again on every poll.
+    private var kept: [String: (etag: String, data: Data)] = [:]
     private let session: URLSession
     private let guardDelegate: RedirectGuard
 
@@ -66,6 +69,8 @@ public final class HTTPBackend: Backend, @unchecked Sendable {
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         config.timeoutIntervalForRequest = 30
+        // `kept` does this: the session's own cache is too small for the run list.
+        config.urlCache = nil
         guardDelegate = RedirectGuard(origin: baseURL)
         session = URLSession(configuration: config, delegate: guardDelegate, delegateQueue: nil)
     }
@@ -110,6 +115,9 @@ public final class HTTPBackend: Backend, @unchecked Sendable {
             r.httpBody = try JSONEncoder().encode(body)
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        let key = method == "GET" ? "\(r.value(forHTTPHeaderField: "X-Sidefleet-Org") ?? "") \(path)" : nil
+        let had = key.flatMap(keptAnswer)
+        if let had { r.setValue(had.etag, forHTTPHeaderField: "If-None-Match") }
         let (data, response): (Data, URLResponse) = try await withCheckedThrowingContinuation { cont in
             session.dataTask(with: r) { data, response, error in
                 if let error {
@@ -123,11 +131,28 @@ public final class HTTPBackend: Backend, @unchecked Sendable {
         }
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 { throw APIError.unauthorized }
+        if code == 304, let had { return had.data }
         guard (200..<300).contains(code) else {
             let message = (try? JSONDecoder().decode(JSONValue.self, from: data))?["error"]?.string
             throw APIError.status(code, message ?? HTTPURLResponse.localizedString(forStatusCode: code))
         }
+        if let key, let etag = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag") {
+            keep(key, etag: etag, data: data)
+        }
         return data
+    }
+
+    // Outside `send`: a lock can't be held in an async function.
+    private func keptAnswer(_ key: String) -> (etag: String, data: Data)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return kept[key]
+    }
+
+    private func keep(_ key: String, etag: String, data: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        kept[key] = (etag, data)
     }
 
     public func stream(_ path: String, lastEventID: Int?) -> AsyncThrowingStream<SSEFrame, Error> {

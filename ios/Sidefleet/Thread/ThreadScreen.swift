@@ -77,15 +77,17 @@ private struct ThreadContent: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
+        // Only once there is a title to show: the bar keeps the size it first measured, and a title that
+        // arrived later stayed blank.
+        if titleHidden, !controller.title.isEmpty { ToolbarItem(placement: .principal) {
             VStack(spacing: 0) {
                 Text(controller.title.asTitle).font(.subheadline.weight(.semibold)).foregroundStyle(SF.ink).lineLimit(1)
                 if let run = thread.current { NavStatus(run: run, held: thread.held) }
             }
-            .opacity(titleHidden ? 1 : 0)
-            .animation(.easeOut(duration: 0.18), value: titleHidden)
-            .accessibilityHidden(!titleHidden)
-        }
+            .id(controller.title)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("nav-title")
+        } }
         ToolbarItemGroup(placement: .topBarTrailing) {
             if let changes = thread.changes, changes.fileCount > 0 {
                 Button { controller.review = ReviewRequest(scope: "all") } label: { Image(systemName: "plus.forwardslash.minus") }
@@ -189,7 +191,10 @@ private struct Conversation: View {
             // New lines push the end away too; only a finger means "I'm reading".
             if touching || below <= BottomPin.pinWithin { pin.bottomMoved(to: below) } else { follow() }
         }
-        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 56 } action: { _, hidden in titleHidden = hidden }
+        // With the height, so it's asked again when the conversation lands in place of the skeleton.
+        .onScrollGeometryChange(for: TitleSpot.self) { TitleSpot(hidden: $0.contentOffset.y + $0.contentInsets.top > 56, height: $0.contentSize.height.rounded()) } action: { _, spot in
+            if titleHidden != spot.hidden { titleHidden = spot.hidden }
+        }
         .onScrollPhaseChange { _, phase in touching = phase == .interacting || phase == .decelerating || phase == .tracking }
         .onChange(of: mark) { _, _ in follow() }
         .onChange(of: thread.loaded) { _, _ in
@@ -206,6 +211,12 @@ private struct Conversation: View {
     private func follow() {
         if pin.pinned, !touching { position.scrollTo(edge: .bottom) }
     }
+}
+
+/// Whether the topic has scrolled away, in a conversation this tall.
+private struct TitleSpot: Equatable {
+    var hidden: Bool
+    var height: CGFloat
 }
 
 /// Shown while you've scrolled up. It is the only view that reads `pin.pinned`, so scrolling redraws just this.

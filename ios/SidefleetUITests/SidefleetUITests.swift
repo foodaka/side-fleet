@@ -33,6 +33,13 @@ class DemoCase: XCTestCase {
         return e
     }
 
+    /// The topic has scrolled away, so the bar has to say it: there, and with room for its words.
+    func checkTitle(_ part: String, file: StaticString = #filePath, line: UInt = #line) {
+        let title = wait(find("nav-title"), "the title in the bar", file: file, line: line)
+        XCTAssertTrue(title.label.localizedCaseInsensitiveContains(part), title.label, file: file, line: line)
+        XCTAssertGreaterThan(title.frame.width, 120, "the title is cut to nothing", file: file, line: line)
+    }
+
     func text(_ part: String) -> XCUIElement { app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", part)).firstMatch }
 }
 
@@ -76,6 +83,7 @@ final class FlowTests: DemoCase {
     func testApprovingInTheThread() {
         launch("--open", "sidefleet://runs/demo-ledger")
         let approve = wait(find("approve"), "the approval")
+        checkTitle("Backfill the ledger")
         shot("thread-approval", after: 1.5)
         approve.tap()
         wait(text("Approved"), "the decision, kept in the thread")
@@ -112,6 +120,7 @@ final class FlowTests: DemoCase {
         shot("pr-sheet", after: 1.2)
         app.navigationBars.buttons["Open"].tap()
         wait(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'pull request #'")).firstMatch, "the opened pull request", 20)
+        checkTitle("checkout")
         shot("pr-opened", after: 1)
     }
 

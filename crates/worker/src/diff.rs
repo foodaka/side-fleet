@@ -374,7 +374,9 @@ fn unquote(p: &str) -> String {
 }
 
 async fn git(cwd: &Path, args: &[&str], env: &[(&str, String)]) -> Result<String> {
-    let out = tokio::process::Command::new("git")
+    let mut cmd = tokio::process::Command::new("git");
+    crate::env_clean::clean_child_env(&mut cmd);
+    let out = cmd
         .arg("-C")
         .arg(cwd)
         .args(args)

@@ -1,7 +1,7 @@
 import { api, authHeaders } from './api';
 import { caveatFor } from './benchmarkCaveat';
 import { agentModel, agentName } from './format';
-import type { AgentId, RunStatus } from './types';
+import type { AgentId, Budget, RunStatus } from './types';
 
 export interface VerdictCheck {
 	name: string;
@@ -70,6 +70,8 @@ export interface BenchmarkDetail {
 	/** The finished reviews came from more than one agent or model. */
 	judges_differ?: boolean;
 	created_at: string;
+	budget?: Budget;
+	judge_note?: string;
 	entries: BenchmarkEntry[];
 }
 
@@ -86,6 +88,7 @@ export function createBenchmark(opts: {
 	reviewer?: unknown;
 	permissionMode?: string;
 	workerId?: string;
+	budget?: { cap_usd: number };
 }): Promise<BenchmarkDetail> {
 	return api<BenchmarkDetail>('/v1/benchmarks', {
 		method: 'POST',
@@ -99,9 +102,28 @@ export function createBenchmark(opts: {
 			})),
 			reviewer: opts.reviewer ?? 'auto',
 			permission_mode: opts.permissionMode || undefined,
-			worker_id: opts.workerId || undefined
+			worker_id: opts.workerId || undefined,
+			budget: opts.budget || undefined
 		})
 	});
+}
+
+export function confirmBudget(id: string): Promise<Budget> {
+	return api<Budget>('/v1/budgets/' + encodeURIComponent(id) + '/confirm', { method: 'POST' });
+}
+
+export function cancelBudget(id: string): Promise<Budget> {
+	return api<Budget>('/v1/budgets/' + encodeURIComponent(id) + '/cancel', { method: 'POST' });
+}
+
+export function recheckBudget(id: string): Promise<Budget> {
+	return api<Budget>('/v1/budgets/' + encodeURIComponent(id) + '/recheck', { method: 'POST' });
+}
+
+export function fmtMicros(micros: number): string {
+	const usd = micros / 1_000_000;
+	if (usd === 0 || usd >= 0.01) return '$' + usd.toFixed(2);
+	return '$' + usd.toFixed(4);
 }
 
 export function replayRun(

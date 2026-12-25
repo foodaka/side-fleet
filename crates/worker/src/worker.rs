@@ -162,6 +162,41 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
         signin::mark(&mut caps, Agent::Codex, "Not logged in");
     }
     caps.version = cfg.version.clone();
+    // Load worker-local budget policy, management key (NEVER from env), and install ID.
+    let budget_dir = crate::budget::config_dir();
+    let install_id = crate::budget::load_or_create_install_id(&budget_dir).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "failed to load worker install id");
+        Uuid::new_v4().simple().to_string()[..16].to_string()
+    });
+    let budget_ledger = crate::budget::BudgetLedger::new(budget_dir.clone());
+    let key_ledger = crate::budget::KeyLedger::new(budget_dir.clone());
+    let or_client = crate::openrouter::OpenRouterClient::default_client().ok();
+    let budget_enabled = refresh_openrouter_budget_capability(&mut caps, &budget_dir, or_client.as_ref()).await;
+
+    // Startup orphan reaper (R3): revokes ONLY keys matching this install's exact sf-run-<install_id>-* prefix,
+    // records billed spend into local rolling 24h ledger, and flushes any unreported spends to the server.
+    // Runs whenever a management key is present (even after `sidefleet budget disable`) so leftover keys are never stranded.
+    let _ = budget_enabled;
+    if let (Some(or_c), Ok(Some(mgmt))) = (or_client.as_ref(), crate::budget::load_management_key(&budget_dir)) {
+        match crate::openrouter::reap_orphan_keys(or_c, &mgmt, &install_id, &key_ledger, &std::collections::HashSet::new()).await {
+            Ok(reaped) if !reaped.is_empty() => {
+                tracing::info!(count = reaped.len(), install_id = %install_id, "reaped orphan OpenRouter keys on startup");
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "startup OpenRouter orphan key sweep failed"),
+        }
+        flush_unsettled_budget_keys(
+            or_c,
+            &mgmt,
+            &budget_ledger,
+            &key_ledger,
+            &client,
+            &cfg.worker_id,
+            &std::collections::HashSet::new(),
+        )
+        .await;
+    }
+
     log_caps(&caps);
     let caps = Arc::new(Mutex::new(caps));
     let active_count = Arc::new(AtomicUsize::new(0));
@@ -197,6 +232,11 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
         // A worktree cleanup in progress, and its report until the control plane has it.
         let cleaning = Arc::new(AtomicBool::new(false));
         let cleaned = Arc::new(Mutex::new(None));
+        let hb_budget_dir = budget_dir.clone();
+        let hb_budget_ledger = budget_ledger.clone();
+        let hb_key_ledger = key_ledger.clone();
+        let hb_or_client = or_client.clone();
+        let hb_flushing_keys = Arc::new(AtomicBool::new(false));
         tokio::spawn(async move {
             let mut agents_checked = Instant::now();
             let mut sign_ins_checked = Instant::now();
@@ -255,6 +295,40 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                     }
                 }
                 let ids: Vec<Uuid> = active.lock().await.keys().copied().collect();
+                // Periodically retry failed usage reads, revocations, and spend reports for non-active runs
+                // in a detached task so OpenRouter latency can NEVER delay worker heartbeats.
+                if let Some(or_c) = hb_or_client.as_ref() {
+                    let has_pending = hb_key_ledger.list().map(|v| !v.is_empty()).unwrap_or(false);
+                    if has_pending
+                        && hb_flushing_keys
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                    {
+                        let or_c = or_c.clone();
+                        let dir = hb_budget_dir.clone();
+                        let b_ledger = hb_budget_ledger.clone();
+                        let k_ledger = hb_key_ledger.clone();
+                        let cli = client.clone();
+                        let wid = cfg2.worker_id.clone();
+                        let active_set: std::collections::HashSet<Uuid> = ids.iter().copied().collect();
+                        let guard = hb_flushing_keys.clone();
+                        tokio::spawn(async move {
+                            if let Ok(Some(mgmt)) = crate::budget::load_management_key(&dir) {
+                                flush_unsettled_budget_keys(
+                                    &or_c,
+                                    &mgmt,
+                                    &b_ledger,
+                                    &k_ledger,
+                                    &cli,
+                                    &wid,
+                                    &active_set,
+                                )
+                                .await;
+                            }
+                            guard.store(false, Ordering::SeqCst);
+                        });
+                    }
+                }
                 // Ahead of the heartbeat, so its answer can't still ask for the cleanup reported here.
                 let report = cleaned.lock().await.take();
                 if let Some(report) = report {
@@ -378,13 +452,14 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
             if !signed_out.is_empty() {
                 let slots = Slots { parallel: cfg.parallel.max(1), active: active_count.load(Ordering::Relaxed) };
                 let claimed = tokio::select! {
-                    c = client.claim(&[], &[], &signed_out, &slots, CLAIM_WAIT) => c,
+                    c = client.claim(&[], &[], &signed_out, &slots, budget_enabled, CLAIM_WAIT) => c,
                     _ = signed_in_again.notified() => continue,
                 };
                 match claimed {
                     Ok(Claimed::SignIns(jobs)) => start_sign_ins(&client, &cfg, &caps, jobs, &signed_in_again),
                     Ok(Claimed::Titles(jobs)) => write_titles(&client, &cfg, jobs),
                     Ok(Claimed::NewRepos(jobs)) => make_new_repos(client.clone(), cfg.repos_root.clone(), caps.clone(), jobs),
+                    Ok(Claimed::Budgets(jobs)) => handle_budget_jobs(client.clone(), budget_dir.clone(), budget_ledger.clone(), or_client.clone(), jobs),
                     Ok(_) => {}
                     Err(_) => tokio::time::sleep(cfg.poll_interval.max(Duration::from_secs(10))).await,
                 }
@@ -407,7 +482,7 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
         // say so, or a task for that repo would wait out the whole poll.
         let wait = if busy.is_empty() { CLAIM_WAIT } else { cfg.poll_interval };
         let asked = tokio::time::Instant::now();
-        match client.claim(&repos, &busy, &agents, &slots, wait).await {
+        match client.claim(&repos, &busy, &agents, &slots, budget_enabled, wait).await {
             Ok(Claimed::NewRepos(jobs)) => {
                 drop(permit);
                 backoff.reset();
@@ -422,6 +497,11 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 drop(permit);
                 backoff.reset();
                 write_titles(&client, &cfg, jobs);
+            }
+            Ok(Claimed::Budgets(jobs)) => {
+                drop(permit);
+                backoff.reset();
+                handle_budget_jobs(client.clone(), budget_dir.clone(), budget_ledger.clone(), or_client.clone(), jobs);
             }
             Ok(Claimed::Run(run)) => {
                 let run = *run;
@@ -438,11 +518,20 @@ pub async fn run(cfg: WorkerConfig) -> Result<()> {
                 let stop = stop_tx.clone();
                 let caps = caps.clone();
                 let active = active.clone();
+                let running_for_task = running.clone();
+                let budget_dir_t = budget_dir.clone();
+                let install_id_t = install_id.clone();
+                let budget_ledger_t = budget_ledger.clone();
+                let key_ledger_t = key_ledger.clone();
+                let or_client_t = or_client.clone();
                 // Held across the spawn, so a run that ends at once is removed after it is added.
                 let mut map = running.lock().unwrap_or_else(|e| e.into_inner());
                 let task = tokio::spawn(async move {
                     let _slot = slot;
-                    execute_run(&client, &cfg, run, repo_path, stop, &caps, &active).await;
+                    execute_run(
+                        &client, &cfg, run, repo_path, stop, &caps, &active, &running_for_task,
+                        &budget_dir_t, &install_id_t, &budget_ledger_t, &key_ledger_t, or_client_t.as_ref(),
+                    ).await;
                 });
                 map.insert(id, Running { stop: stop_tx, task: task.abort_handle(), ending: false });
             }
@@ -615,7 +704,11 @@ async fn latest_default_branch(repo: &Path) -> Option<StartPoint> {
 }
 
 pub async fn prepare_worktree(repo: &Path, repo_name: &str, root_id: Uuid, worktrees_dir: &Path, resume_from: Option<&str>, start: Option<&str>) -> Result<Worktree> {
-    let wt = add_worktree(repo, repo_name, root_id, worktrees_dir, resume_from, start).await?;
+    prepare_worktree_with_hooks(repo, repo_name, root_id, worktrees_dir, resume_from, start, false).await
+}
+
+async fn prepare_worktree_with_hooks(repo: &Path, repo_name: &str, root_id: Uuid, worktrees_dir: &Path, resume_from: Option<&str>, start: Option<&str>, disable_hooks: bool) -> Result<Worktree> {
+    let wt = add_worktree(repo, repo_name, root_id, worktrees_dir, resume_from, start, disable_hooks).await?;
     copy_local_settings(repo, &wt.path).await;
     Ok(wt)
 }
@@ -646,7 +739,7 @@ pub fn task_branch(root_id: Uuid) -> String {
     format!("sidefleet/{}", &root_id.simple().to_string()[..8])
 }
 
-async fn add_worktree(repo: &Path, repo_name: &str, root_id: Uuid, worktrees_dir: &Path, resume_from: Option<&str>, start: Option<&str>) -> Result<Worktree> {
+async fn add_worktree(repo: &Path, repo_name: &str, root_id: Uuid, worktrees_dir: &Path, resume_from: Option<&str>, start: Option<&str>, disable_hooks: bool) -> Result<Worktree> {
     let slug: String = repo_name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
     let path = worktrees_dir.join(slug).join(root_id.to_string());
     let branch = task_branch(root_id);
@@ -658,31 +751,39 @@ async fn add_worktree(repo: &Path, repo_name: &str, root_id: Uuid, worktrees_dir
     let p = path.to_string_lossy().to_string();
     if let Some(from) = resume_from {
         let start = crate::checkpoint::fetch_branch(repo, from).await?;
-        git(repo, &["worktree", "add", "-B", &branch, &p, &start]).await?;
+        git_with_hooks_policy(repo, &["worktree", "add", "-B", &branch, &p, &start], disable_hooks).await?;
         return Ok(Worktree { path, branch, from: None });
     }
     // Create the branch at HEAD, or reuse it when it already exists (worker restarted).
-    let branch_exists = git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).await.is_ok();
+    let branch_exists = git_with_hooks_policy(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")], disable_hooks).await.is_ok();
     if branch_exists {
-        git(repo, &["worktree", "add", &p, &branch]).await?;
+        git_with_hooks_policy(repo, &["worktree", "add", &p, &branch], disable_hooks).await?;
     } else if let Some(snap) = start {
-        git(repo, &["cat-file", "-e", &format!("{snap}^{{commit}}")]).await.context("the snapshot to fork from is not in this repo")?;
-        let base = git(repo, &["rev-parse", "--verify", "--quiet", &format!("{snap}^1")]).await.unwrap_or_else(|_| "HEAD".into());
-        git(repo, &["worktree", "add", "-b", &branch, &p, &base]).await?;
+        git_with_hooks_policy(repo, &["cat-file", "-e", &format!("{snap}^{{commit}}")], disable_hooks).await.context("the snapshot to fork from is not in this repo")?;
+        let base = git_with_hooks_policy(repo, &["rev-parse", "--verify", "--quiet", &format!("{snap}^1")], disable_hooks).await.unwrap_or_else(|_| "HEAD".into());
+        git_with_hooks_policy(repo, &["worktree", "add", "-b", &branch, &p, &base], disable_hooks).await?;
         snapshot::restore(&path, snap).await.context("setting up the forked files")?;
     } else {
         let from = latest_default_branch(repo).await;
         let base = from.as_ref().map_or("HEAD", |f| f.commit.as_str());
-        git(repo, &["worktree", "add", "-b", &branch, &p, base]).await?;
+        git_with_hooks_policy(repo, &["worktree", "add", "-b", &branch, &p, base], disable_hooks).await?;
         return Ok(Worktree { path, branch, from });
     }
     Ok(Worktree { path, branch, from: None })
 }
 
 async fn git(repo: &Path, args: &[&str]) -> Result<String> {
-    let out = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    git_with_hooks_policy(repo, args, false).await
+}
+
+async fn git_with_hooks_policy(repo: &Path, args: &[&str], disable_hooks: bool) -> Result<String> {
+    let mut cmd = tokio::process::Command::new("git");
+    crate::env_clean::clean_child_env(&mut cmd);
+    cmd.arg("-C").arg(repo);
+    if disable_hooks {
+        cmd.arg("-c").arg("core.hooksPath=/dev/null");
+    }
+    let out = cmd
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
@@ -775,7 +876,22 @@ fn attachment_file_name(name: &str, n: usize, taken: &[PathBuf]) -> String {
 
 /// Execute one claimed run: forward events as they arrive, poll for stop, report the outcome.
 /// `stop_tx` stops the agent; the heartbeat sends on it for a run the control plane already ended.
-async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_path: Option<PathBuf>, stop_tx: watch::Sender<bool>, caps: &Mutex<Capabilities>, active: &ActiveRuns) {
+#[allow(clippy::too_many_arguments)]
+async fn execute_run(
+    client: &ControlClient,
+    cfg: &WorkerConfig,
+    run: Run,
+    repo_path: Option<PathBuf>,
+    stop_tx: watch::Sender<bool>,
+    caps: &Mutex<Capabilities>,
+    active: &ActiveRuns,
+    running: &RunningMap,
+    budget_dir: &Path,
+    install_id: &str,
+    budget_ledger: &crate::budget::BudgetLedger,
+    key_ledger: &crate::budget::KeyLedger,
+    or_client: Option<&crate::openrouter::OpenRouterClient>,
+) {
     let run_id = run.id;
     tracing::info!(run_id = %run_id, repo = %run.repo, agent = %run.agent, model = %run.model, isolation = %run.isolation, "executing run");
     let claimed_at = std::time::Instant::now();
@@ -831,14 +947,14 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
     let mut branch: Option<String> = None;
     let cwd = if run.isolation == "worktree" {
         let mut resume_from = resume_from_branch.as_deref();
-        let mut prepared = prepare_worktree(&repo_dir, &run.repo, root_id, &cfg.worktrees_dir, resume_from, fork_from).await;
+        let mut prepared = prepare_worktree_with_hooks(&repo_dir, &run.repo, root_id, &cfg.worktrees_dir, resume_from, fork_from, run.budget_id.is_some()).await;
         if let (Err(e), Some(from)) = (&prepared, resume_from) {
             pre_events.push(NewEvent {
                 kind: "error".into(),
                 payload: json!({"message": format!("could not continue from {from} on origin ({e:#}); starting from this machine's HEAD")}),
             });
             resume_from = None;
-            prepared = prepare_worktree(&repo_dir, &run.repo, root_id, &cfg.worktrees_dir, None, fork_from).await;
+            prepared = prepare_worktree_with_hooks(&repo_dir, &run.repo, root_id, &cfg.worktrees_dir, None, fork_from, run.budget_id.is_some()).await;
         }
         match prepared {
             Ok(wt) => {
@@ -1034,6 +1150,63 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         _ => None,
     };
 
+    // Budgeted run pre-mint atomic gate (R1) + scoped OpenRouter key minting.
+    let mut minted_budget_key: Option<(Uuid, crate::openrouter::MintedKey)> = None;
+    let is_budgeted = run.budget_id.is_some();
+    if let (Some(budget_id), Some(cap_micros)) = (run.budget_id, run.budget_cap_micros) {
+        let is_judge = run.review_of.is_some();
+        let Some(or_c) = or_client else {
+            let msg = "OpenRouter client unavailable for budgeted run".to_string();
+            let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
+            report_finish(client, active, run_id, RunStatus::Failed, json!({"error": msg}), None, None).await;
+            return;
+        };
+        let mgmt_key = match crate::budget::load_management_key(budget_dir) {
+            Ok(Some(k)) => k,
+            Ok(None) => {
+                let msg = "OpenRouter management key missing on worker".to_string();
+                let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
+                report_finish(client, active, run_id, RunStatus::Failed, json!({"error": msg}), None, None).await;
+                return;
+            }
+            Err(e) => {
+                let msg = format!("OpenRouter management key error: {e}");
+                let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
+                report_finish(client, active, run_id, RunStatus::Failed, json!({"error": msg}), None, None).await;
+                return;
+            }
+        };
+        let key_name = crate::budget::format_key_name(install_id, run_id, 1);
+        if let Err(e) = budget_ledger.authorize_mint_key(budget_id, cap_micros, is_judge, Some(&key_name)) {
+            let msg = format!("worker refused to mint budget key: {e}");
+            let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
+            report_finish(client, active, run_id, RunStatus::Failed, json!({"error": msg}), None, None).await;
+            return;
+        }
+        if let Err(e) = key_ledger.record_minting(run_id, budget_id, key_name.clone(), cap_micros) {
+            let _ = budget_ledger.settle_unsettled_key(&key_name);
+            let msg = format!("failed to persist pre-mint key WAL: {e}");
+            let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
+            report_finish(client, active, run_id, RunStatus::Failed, json!({"error": msg}), None, None).await;
+            return;
+        }
+        let key_expires_at = chrono::Utc::now() + chrono::Duration::hours(6);
+        match or_c.mint_key(&mgmt_key, &key_name, cap_micros, Some(key_expires_at)).await {
+            Ok(minted) => {
+                let _ = key_ledger.mark_active(&minted.name, minted.hash.clone(), minted.expires_at);
+                minted_budget_key = Some((budget_id, minted));
+            }
+            Err(e) => {
+                let _ = budget_ledger.settle_unsettled_key(&key_name);
+                let _ = key_ledger.remove_by_name(&key_name);
+                let msg = format!("failed to mint scoped OpenRouter key: {e}");
+                let _ = client.post_events(run_id, vec![NewEvent { kind: "error".into(), payload: json!({"message": msg}) }]).await;
+                report_finish(client, active, run_id, RunStatus::Failed, json!({"error": msg}), None, None).await;
+                return;
+            }
+        }
+    }
+
     let spec = AgentSpec {
         agent: run.agent,
         bin: bin.to_string(),
@@ -1057,11 +1230,20 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         approval,
         policy_hook,
         mcp_exe: if run.agent == Agent::Claude { cfg.approval_exe.clone() } else { None },
+        budgeted: is_budgeted,
+        openrouter_key: minted_budget_key.as_ref().map(|(_, m)| m.key.clone()),
     };
 
     let (event_tx, mut event_rx) = mpsc::channel::<NewEvent>(256);
 
     let exec = tokio::spawn(agent::execute(spec, event_tx, stop_rx));
+    if is_budgeted {
+        // Ensure `end_finished_run` aborts ONLY the inner agent task, never this outer supervisor,
+        // so the async key-revocation and billed-spend finalizer ALWAYS runs.
+        if let Some(entry) = running.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&run_id) {
+            entry.task = exec.abort_handle();
+        }
+    }
     // A run cut off by `end_finished_run` takes its agent with it.
     let _exec_guard = AbortOnDrop(exec.abort_handle());
 
@@ -1141,10 +1323,95 @@ async fn execute_run(client: &ControlClient, cfg: &WorkerConfig, run: Run, repo_
         })
     };
 
-    let outcome = match exec.await {
+    let mut outcome = match exec.await {
         Ok(o) => o,
+        Err(e) if e.is_cancelled() => agent::Outcome::new(RunStatus::Stopped, json!({"reason": "stopped by control plane"})),
         Err(e) => agent::Outcome::new(RunStatus::Failed, json!({"error": format!("executor task panicked: {e}")})),
     };
+
+    // Outer non-aborted async budget finalizer: ALWAYS reads billed usage, posts idempotent spend,
+    // classifies key_expired vs budget_exhausted on failure, and revokes the scoped OpenRouter key.
+    if let Some((budget_id, minted)) = minted_budget_key {
+        if let (Some(or_c), Ok(Some(mgmt_key))) = (or_client, crate::budget::load_management_key(budget_dir)) {
+            let mut usage_read: Option<crate::openrouter::KeyUsage> = None;
+            for attempt in 0..3u64 {
+                match or_c.get_key_usage(&mgmt_key, &minted.hash).await {
+                    Ok(u) => {
+                        usage_read = Some(u);
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!(key = %minted.name, attempt, error = %e, "OpenRouter usage read failed; retrying");
+                        tokio::time::sleep(Duration::from_millis(300 * (attempt + 1))).await;
+                    }
+                }
+            }
+
+            if let Some(u) = usage_read {
+                let usage_micros = u.usage_micros;
+                let key_expired = u.expired;
+                if outcome.status == RunStatus::Failed {
+                    let err_text = outcome.result.to_string();
+                    let kind = crate::budget::classify_budget_error(&err_text, usage_micros, minted.limit_micros, key_expired);
+                    if let Some(reason) = kind.reason() {
+                        outcome.result = json!({
+                            "error": reason,
+                            "budget_failure": match kind {
+                                crate::budget::BudgetFailureKind::KeyExpired => "key_expired",
+                                crate::budget::BudgetFailureKind::BudgetExhausted => "budget_exhausted",
+                                crate::budget::BudgetFailureKind::Other => "other",
+                            },
+                            "billed_usd": crate::budget::micros_to_usd(usage_micros),
+                            "cap_usd": crate::budget::micros_to_usd(minted.limit_micros),
+                            "partial_result": outcome.result,
+                        });
+                    }
+                }
+                let _ = budget_ledger.record_billed_spend_for_key(budget_id, Some(&minted.name), &minted.hash, usage_micros);
+                let _ = key_ledger.mark_revoking(&minted.name, Some(usage_micros), false, false);
+
+                let mut revoked = false;
+                for attempt in 0..3u64 {
+                    match or_c.delete_key(&mgmt_key, &minted.hash).await {
+                        Ok(()) => {
+                            revoked = true;
+                            break;
+                        }
+                        Err(e) => {
+                            tracing::warn!(key = %minted.name, attempt, error = %e, "OpenRouter key revoke failed; retrying");
+                            tokio::time::sleep(Duration::from_millis(300 * (attempt + 1))).await;
+                        }
+                    }
+                }
+
+                let spend_req = sidefleet_core::BudgetSpendRequest {
+                    worker_id: cfg.worker_id.clone(),
+                    budget_id,
+                    key_hash: minted.hash.clone(),
+                    key_name: minted.name.clone(),
+                    limit_micros: minted.limit_micros,
+                    billed_micros: usage_micros,
+                    revoked,
+                };
+                let mut spend_reported = false;
+                for attempt in 0..3u64 {
+                    if client.report_budget_spend(run_id, &spend_req).await.is_ok() {
+                        spend_reported = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(300 * (attempt + 1))).await;
+                }
+                let _ = key_ledger.mark_revoking(&minted.name, Some(usage_micros), revoked, spend_reported);
+
+                if revoked && spend_reported {
+                    let _ = key_ledger.remove_by_name(&minted.name);
+                }
+            } else {
+                tracing::warn!(key = %minted.name, "keeping OpenRouter key record for later usage recovery");
+                let _ = key_ledger.mark_revoking(&minted.name, None, false, false);
+            }
+        }
+    }
     watcher.abort();
     // Executor dropped its sender; forwarder drains the channel and exits.
     let _ = forwarder.await;
@@ -1590,6 +1857,245 @@ pub fn default_worker_id() -> String {
         host
     }
 }
+
+
+async fn refresh_openrouter_budget_capability(
+    caps: &mut Capabilities,
+    budget_dir: &Path,
+    or_client: Option<&crate::openrouter::OpenRouterClient>,
+) -> bool {
+    let policy = match crate::budget::BudgetPolicy::load(budget_dir) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!(error = %e, "failed to load budget-policy.json");
+            return false;
+        }
+    };
+    let has_key = matches!(crate::budget::load_management_key(budget_dir), Ok(Some(_)));
+    let enabled = policy.enabled && has_key && caps.agents.opencode.is_some();
+    let models = if enabled {
+        if let Some(c) = or_client {
+            c.list_coding_models().await.unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+    caps.openrouter_budget = if has_key || policy.enabled {
+        Some(sidefleet_core::OpenRouterBudgetCapability {
+            enabled,
+            max_budget_usd: policy.max_budget_usd,
+            max_daily_spend_usd: policy.max_daily_spend_usd,
+            models,
+        })
+    } else {
+        None
+    };
+    enabled
+}
+
+fn handle_budget_jobs(
+    client: ControlClient,
+    budget_dir: PathBuf,
+    ledger: crate::budget::BudgetLedger,
+    or_client: Option<crate::openrouter::OpenRouterClient>,
+    jobs: Vec<sidefleet_core::BudgetJob>,
+) {
+    tokio::spawn(async move {
+        for job in jobs {
+            match job {
+                sidefleet_core::BudgetJob::Prepare {
+                    budget_id,
+                    cap_micros,
+                    entry_cap_micros,
+                    entry_slots_total,
+                    judge_cap_micros,
+                    judge_slots_total,
+                    expires_at,
+                } => {
+                    if let Err(e) = ledger.prepare_and_reserve(
+                        budget_id,
+                        cap_micros,
+                        entry_cap_micros,
+                        entry_slots_total,
+                        judge_cap_micros,
+                        judge_slots_total,
+                        expires_at,
+                    ) {
+                        let _ = client.budget_prepared(budget_id, None, Some(e.to_string())).await;
+                        continue;
+                    }
+                    let mgmt = match crate::budget::load_management_key(&budget_dir) {
+                        Ok(Some(k)) => k,
+                        Ok(None) => {
+                            let _ = ledger.release_budget(budget_id, 0);
+                            let _ = client
+                                .budget_prepared(budget_id, None, Some("OpenRouter management key missing on worker".into()))
+                                .await;
+                            continue;
+                        }
+                        Err(e) => {
+                            let _ = ledger.release_budget(budget_id, 0);
+                            let _ = client.budget_prepared(budget_id, None, Some(e.to_string())).await;
+                            continue;
+                        }
+                    };
+                    let Some(or_c) = or_client.as_ref() else {
+                        let _ = ledger.release_budget(budget_id, 0);
+                        let _ = client
+                            .budget_prepared(budget_id, None, Some("OpenRouter client unavailable".into()))
+                            .await;
+                        continue;
+                    };
+                    match or_c.get_credits(&mgmt).await {
+                        Ok(balance_micros) => {
+                            let _ = client.budget_prepared(budget_id, Some(balance_micros), None).await;
+                        }
+                        Err(e) => {
+                            let _ = ledger.release_budget(budget_id, 0);
+                            let _ = client.budget_prepared(budget_id, None, Some(e.to_string())).await;
+                        }
+                    }
+                }
+                sidefleet_core::BudgetJob::Confirm {
+                    budget_id,
+                    cap_micros,
+                    entry_cap_micros,
+                    entry_slots_total,
+                    judge_cap_micros,
+                    judge_slots_total,
+                } => {
+                    match ledger.mark_confirmed(
+                        budget_id,
+                        cap_micros,
+                        entry_cap_micros,
+                        entry_slots_total,
+                        judge_cap_micros,
+                        judge_slots_total,
+                    ) {
+                        Ok(()) => {
+                            let _ = client.budget_synced(budget_id, sidefleet_core::BudgetStatus::Ready).await;
+                        }
+                        Err(e) => {
+                            tracing::warn!(budget = %budget_id, error = %e, "failed to confirm/re-reserve budget locally");
+                        }
+                    }
+                }
+                sidefleet_core::BudgetJob::Release { budget_id, status, spent_micros } => {
+                    let _ = ledger.release_budget(budget_id, spent_micros);
+                    let _ = client.budget_synced(budget_id, status).await;
+                }
+            }
+        }
+    });
+}
+
+/// Best-effort flush of any pending OpenRouter key revocations on shutdown (up to `timeout`).
+pub async fn flush_pending_key_revocations(timeout: Duration) {
+    let dir = crate::budget::config_dir();
+    let Ok(Some(mgmt)) = crate::budget::load_management_key(&dir) else { return };
+    let Ok(or_c) = crate::openrouter::OpenRouterClient::default_client() else { return };
+    let budget_ledger = crate::budget::BudgetLedger::new(dir.clone());
+    let ledger = crate::budget::KeyLedger::new(dir);
+    let _ = tokio::time::timeout(timeout, async move {
+        if let Ok(entries) = ledger.list() {
+            for e in entries {
+                if e.revoked {
+                    continue;
+                }
+                if let Some(hash) = &e.key_hash {
+                    let usage = match e.usage_micros {
+                        Some(u) => Some(u),
+                        None => or_c.get_key_usage(&mgmt, hash).await.ok().map(|u| u.usage_micros),
+                    };
+                    if let Some(u) = usage {
+                        let _ = budget_ledger.record_billed_spend(e.budget_id, hash, u);
+                        let _ = ledger.mark_revoking(&e.key_name, Some(u), false, e.spend_reported);
+                        if or_c.delete_key(&mgmt, hash).await.is_ok() {
+                            let _ = ledger.mark_revoking(&e.key_name, Some(u), true, e.spend_reported);
+                            if e.spend_reported {
+                                let _ = ledger.remove_by_name(&e.key_name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .await;
+}
+
+/// Retry usage reads, OpenRouter key revocations, and server spend reports for any non-active
+/// entries remaining in `openrouter-keys.json`. Keeps entries until usage is read, key is revoked,
+/// and the control plane acknowledges the spend.
+async fn flush_unsettled_budget_keys(
+    or_c: &crate::openrouter::OpenRouterClient,
+    mgmt: &sidefleet_core::SecretString,
+    budget_ledger: &crate::budget::BudgetLedger,
+    key_ledger: &crate::budget::KeyLedger,
+    client: &ControlClient,
+    worker_id: &str,
+    active_runs: &std::collections::HashSet<Uuid>,
+) {
+    let Ok(entries) = key_ledger.list() else { return };
+    for e in entries {
+        if active_runs.contains(&e.run_id) {
+            continue;
+        }
+        let Some(hash) = e.key_hash.as_deref() else { continue };
+        let usage_micros = match e.usage_micros {
+            Some(u) => u,
+            None => match or_c.get_key_usage(mgmt, hash).await {
+                Ok(u) => {
+                    let micros = u.usage_micros;
+                    let _ = key_ledger.mark_revoking(&e.key_name, Some(micros), e.revoked, e.spend_reported);
+                    micros
+                }
+                Err(err) => {
+                    tracing::warn!(key = %e.key_name, error = %err, "periodic OpenRouter usage read failed; will retry");
+                    continue;
+                }
+            },
+        };
+        let _ = budget_ledger.record_billed_spend_for_key(e.budget_id, Some(&e.key_name), hash, usage_micros);
+
+        let mut revoked = e.revoked;
+        if !revoked {
+            match or_c.delete_key(mgmt, hash).await {
+                Ok(()) => {
+                    revoked = true;
+                    let _ = key_ledger.mark_revoking(&e.key_name, Some(usage_micros), true, e.spend_reported);
+                }
+                Err(err) => {
+                    tracing::warn!(key = %e.key_name, error = %err, "periodic OpenRouter key revoke failed; will retry");
+                }
+            }
+        }
+
+        let mut spend_reported = e.spend_reported;
+        if !spend_reported {
+            let req = sidefleet_core::BudgetSpendRequest {
+                worker_id: worker_id.to_string(),
+                budget_id: e.budget_id,
+                key_hash: hash.to_string(),
+                key_name: e.key_name.clone(),
+                limit_micros: e.limit_micros,
+                billed_micros: usage_micros,
+                revoked,
+            };
+            if client.report_budget_spend(e.run_id, &req).await.is_ok() {
+                spend_reported = true;
+                let _ = key_ledger.mark_revoking(&e.key_name, Some(usage_micros), revoked, true);
+            }
+        }
+
+        if revoked && spend_reported {
+            let _ = key_ledger.remove_by_name(&e.key_name);
+        }
+    }
+}
+
 
 #[cfg(test)]
 mod tests {

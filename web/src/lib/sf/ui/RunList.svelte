@@ -454,7 +454,7 @@
 				{@render row(r, false, false, false, i)}
 			{:else}
 				<!-- About a machine, or a task too old for the list. -->
-				{@render plainNeed(i.kind === 'machine' ? '#/machines' : '#/runs/' + i.id, i.title, shortLabel(i), reasonTone(i.reason), reasonInk(i.reason), needDetail(i), () => inbox.open(i.id))}
+				{@render plainNeed(i.kind === 'machine' ? '#/machines' : i.kind === 'budget' ? '#/benchmarks/' + i.id : '#/runs/' + i.id, i.title, shortLabel(i), reasonTone(i.reason), reasonInk(i.reason), needDetail(i), () => inbox.open(i.id))}
 			{/if}
 			{#if i.reason === 'signed_out' && i.sign_in?.worker_id && canSignIn(i.sign_in.worker_id, i.sign_in.agent)}
 				<button type="button" class="mb-1 ml-7 rounded-md border px-2 py-1 text-left text-[12px] font-medium text-foreground hover:bg-sidebar-accent" title="On {i.sign_in.machine ?? i.sign_in.worker_id}" onclick={() => signIn(i)}>

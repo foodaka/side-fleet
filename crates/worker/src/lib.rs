@@ -4,15 +4,18 @@
 
 pub mod agent;
 pub mod approval;
+pub mod budget;
 pub mod checkpoint;
 pub mod cleanup;
 pub mod client;
 pub mod commands;
 pub mod detect;
 pub mod diff;
+pub mod env_clean;
 pub mod handoff;
 pub mod integrate;
 pub mod new_repo;
+pub mod openrouter;
 pub mod page;
 pub mod pr;
 pub mod pr_text;

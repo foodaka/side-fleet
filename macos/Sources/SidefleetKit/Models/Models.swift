@@ -633,6 +633,8 @@ public struct Capabilities: Sendable, Hashable, Decodable {
     public var signedOut: [SignedOutAgent]
     /// This worker's build signs agents in when the page asks.
     public var canSignIn: Bool
+    /// OpenRouter budgeted benchmark capability (separate from agents.opencode.models).
+    public var openrouterBudget: OpenRouterBudgetCapability?
 
     public init(from decoder: Decoder) throws {
         let f = try Fields(decoder)
@@ -648,6 +650,22 @@ public struct Capabilities: Sendable, Hashable, Decodable {
         newReposRoot = f.opt("new_repos_root")
         signedOut = f.opt("signed_out") ?? []
         canSignIn = f.bool("can_sign_in")
+        openrouterBudget = f.opt("openrouter_budget")
+    }
+}
+
+/// OpenRouter budget capability reported by a worker.
+public struct OpenRouterBudgetCapability: Sendable, Hashable, Decodable {
+    public var enabled: Bool
+    public var maxBudgetUsd: Double
+    public var maxDailySpendUsd: Double
+    public var models: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case enabled
+        case maxBudgetUsd = "max_budget_usd"
+        case maxDailySpendUsd = "max_daily_spend_usd"
+        case models
     }
 }
 
@@ -936,6 +954,7 @@ public struct InboxItem: Sendable, Hashable, Decodable, Identifiable {
     /// has run into yet): it opens Machines.
     public var kind: String?
     public var isMachine: Bool { kind == "machine" }
+    public var isBudget: Bool { kind == "budget" }
 
     public init(from decoder: Decoder) throws {
         let f = try Fields(decoder)

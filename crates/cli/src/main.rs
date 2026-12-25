@@ -61,6 +61,26 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum BudgetCmd {
+    /// Enable budgeted OpenRouter benchmarks on this worker (stores management key in config_dir/openrouter-mgmt.key with 0600 perms).
+    Enable {
+        /// Maximum USD cap allowed for a single benchmark budget (default: 20.0).
+        #[arg(long, default_value_t = sidefleet_worker::budget::DEFAULT_MAX_BUDGET_USD)]
+        max_budget: f64,
+        /// Maximum rolling 24-hour USD spend + active reservations on this worker (default: 50.0).
+        #[arg(long, default_value_t = sidefleet_worker::budget::DEFAULT_MAX_DAILY_SPEND_USD)]
+        max_daily: f64,
+        /// Path to a file containing your OpenRouter management key (or pass via stdin if omitted and key not yet stored).
+        #[arg(long)]
+        key_file: Option<PathBuf>,
+    },
+    /// Disable budgeted OpenRouter benchmarks on this worker.
+    Disable,
+    /// Show worker-local OpenRouter budget policy, management key status, and rolling 24h spend/reservations.
+    Status,
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Set up an agent workspace (`AGENTS.md`, `brain/`, `skills/`, `evals/` and `briefs/`) in a repo, without overwriting anything.
     Init {
@@ -117,6 +137,11 @@ enum Cmd {
     Open,
     /// Print the developer key, for scripts and the API.
     Key,
+    /// Manage worker-local OpenRouter budget policy and management key.
+    Budget {
+        #[command(subcommand)]
+        action: BudgetCmd,
+    },
     /// Run the control plane: the web page and API that workers connect to. Needs Postgres.
     Serve {
         /// Address to listen on.
@@ -510,11 +535,13 @@ async fn main() -> Result<()> {
                 _ = shutdown_signal() => {
                     let n = sidefleet_worker::agent::kill_all_agents();
                     if n > 0 { eprintln!("stopped {n} running agent(s)"); }
+                    sidefleet_worker::worker::flush_pending_key_revocations(Duration::from_secs(5)).await;
                     Ok(())
                 }
             }
         }
         Cmd::ApprovalMcp { .. } | Cmd::PolicyHook { .. } => unreachable!("handled before logging starts"),
+        Cmd::Budget { action } => handle_budget_cmd(action),
         Cmd::Status => status(),
         Cmd::Disconnect => disconnect(),
         Cmd::Detect { repos, claude_bin, codex_bin, opencode_bin, antigravity_bin, skip_sign_in_check, scan_depth } => {
@@ -529,6 +556,66 @@ async fn main() -> Result<()> {
             })
             .await;
             println!("{}", serde_json::to_string_pretty(&caps)?);
+            Ok(())
+        }
+    }
+}
+
+
+fn handle_budget_cmd(action: BudgetCmd) -> Result<()> {
+    let dir = sidefleet_worker::budget::config_dir();
+    match action {
+        BudgetCmd::Enable { max_budget, max_daily, key_file } => {
+            if let Some(path) = key_file {
+                let raw = std::fs::read_to_string(&path)
+                    .with_context(|| format!("read key file {}", path.display()))?;
+                sidefleet_worker::budget::save_management_key(&dir, &raw)?;
+            } else if sidefleet_worker::budget::load_management_key(&dir)?.is_none() {
+                eprint!("Paste OpenRouter management key (stored in {}/openrouter-mgmt.key, 0600): ", dir.display());
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                sidefleet_worker::budget::save_management_key(&dir, &line)?;
+            }
+            let policy = sidefleet_worker::budget::BudgetPolicy {
+                enabled: true,
+                max_budget_usd: max_budget,
+                max_daily_spend_usd: max_daily,
+            };
+            policy.save(&dir)?;
+            let install_id = sidefleet_worker::budget::load_or_create_install_id(&dir)?;
+            println!(
+                "OpenRouter budgets enabled (install_id={install_id}, max_budget=${:.2}, max_daily=${:.2}). Restart the worker to advertise.",
+                policy.max_budget_usd, policy.max_daily_spend_usd
+            );
+            Ok(())
+        }
+        BudgetCmd::Disable => {
+            let mut policy = sidefleet_worker::budget::BudgetPolicy::load(&dir)?;
+            policy.enabled = false;
+            policy.save(&dir)?;
+            println!("OpenRouter budgets disabled on this worker.");
+            Ok(())
+        }
+        BudgetCmd::Status => {
+            let policy = sidefleet_worker::budget::BudgetPolicy::load(&dir)?;
+            let has_key = matches!(sidefleet_worker::budget::load_management_key(&dir), Ok(Some(_)));
+            let install_id = sidefleet_worker::budget::load_or_create_install_id(&dir)?;
+            let ledger = sidefleet_worker::budget::BudgetLedger::new(dir.clone());
+            let (rolling, active, count) = ledger.snapshot()?;
+            println!("config_dir: {}", dir.display());
+            println!("install_id: {install_id}");
+            println!("enabled: {}", policy.enabled);
+            println!("management_key: {}", if has_key { "present (0600)" } else { "missing" });
+            println!("max_budget_usd: ${:.2}", policy.max_budget_usd);
+            println!("max_daily_spend_usd: ${:.2}", policy.max_daily_spend_usd);
+            println!(
+                "rolling_24h_spend_usd: ${:.4}",
+                sidefleet_worker::budget::micros_to_usd(rolling)
+            );
+            println!(
+                "active_reservations_usd: ${:.4} ({count} active)",
+                sidefleet_worker::budget::micros_to_usd(active)
+            );
             Ok(())
         }
     }

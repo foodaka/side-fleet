@@ -764,9 +764,15 @@ async fn after_finish_inner(state: &AppState, org: Uuid, run: &Run) -> sqlx::Res
     }
 
     let (available, _, _) = runnable_reviewers(&state.pool, org, worker_id, &caps).await?;
+    // PR 1 R2 guard: budgeted benchmark runs must never fall back to an unbudgeted opencode judge.
+    let judge_available: Vec<Agent> = if run.budget_id.is_some() {
+        available.iter().copied().filter(|a| *a != Agent::Opencode).collect()
+    } else {
+        available.clone()
+    };
     let pick = match benchmark_judge(&state.pool, org, run.id).await? {
-        Some(judge) => pick_judge(run.agent, &judge, pairing.as_ref(), &available),
-        None => pick_reviewer(run.agent, &setting, pairing.as_ref(), &available),
+        Some(judge) => pick_judge(run.agent, &judge, pairing.as_ref(), &judge_available),
+        None => pick_reviewer(run.agent, &setting, pairing.as_ref(), &judge_available),
     };
     let picked = match pick {
         PickOutcome::Picked(p) => p,

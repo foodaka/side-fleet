@@ -172,6 +172,12 @@ pub struct Run {
     /// On a finished review run: the parsed verdict `{verdict, summary, reasons, checks}`.
     #[serde(default)]
     pub verdict: Option<Value>,
+    /// Budget envelope this run draws from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_id: Option<Uuid>,
+    /// Per-run hard spending cap in USD microdollars (1_000_000 = $1.00).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_cap_micros: Option<i64>,
 }
 
 /// The event a machine posts when a thread's topic is written: `{"title": "..."}`.
@@ -551,6 +557,10 @@ pub struct Capabilities {
     /// This worker's build writes a thread's title again when the page asks (see [`TitleJob`]).
     #[serde(default)]
     pub can_write_titles: bool,
+    /// OpenRouter budgeted benchmark capability advertised by workers with local budget policy enabled.
+    /// Kept separate from `agents.opencode.models` so budget models never leak into normal composers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openrouter_budget: Option<OpenRouterBudgetCapability>,
 }
 
 impl Capabilities {
@@ -1462,4 +1472,163 @@ or merged. Check before relying on them, and tell the user if work has to be red
 /// A fork transcript, told that the files from the conversation did not come along.
 pub fn fork_context_without_files(context: &str) -> String {
     context.replacen(FORK_FILES_HERE, FORK_FILES_MISSING, 1)
+}
+
+/// Claim kind advertised by workers that can prepare and execute OpenRouter budgeted runs.
+pub const BUDGET_OPENROUTER_KIND: &str = "budget_openrouter";
+
+/// OpenRouter budget capability reported by a worker in `Capabilities`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenRouterBudgetCapability {
+    pub enabled: bool,
+    pub max_budget_usd: f64,
+    pub max_daily_spend_usd: f64,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+/// Lifecycle status of a benchmark budget envelope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetStatus {
+    Preparing,
+    InsufficientBalance,
+    AwaitingConfirmation,
+    Ready,
+    Completed,
+    Exhausted,
+    Failed,
+    Cancelled,
+    Expired,
+}
+
+impl BudgetStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Preparing => "preparing",
+            Self::InsufficientBalance => "insufficient_balance",
+            Self::AwaitingConfirmation => "awaiting_confirmation",
+            Self::Ready => "ready",
+            Self::Completed => "completed",
+            Self::Exhausted => "exhausted",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Expired => "expired",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "preparing" => Some(Self::Preparing),
+            "insufficient_balance" => Some(Self::InsufficientBalance),
+            "awaiting_confirmation" => Some(Self::AwaitingConfirmation),
+            "ready" => Some(Self::Ready),
+            "completed" => Some(Self::Completed),
+            "exhausted" => Some(Self::Exhausted),
+            "failed" => Some(Self::Failed),
+            "cancelled" => Some(Self::Cancelled),
+            "expired" => Some(Self::Expired),
+            _ => None,
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Exhausted | Self::Failed | Self::Cancelled | Self::Expired
+        )
+    }
+}
+
+/// Budget envelope summary returned by the API and attached to BenchmarkDetail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Budget {
+    pub id: Uuid,
+    pub worker_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub benchmark_id: Option<Uuid>,
+    pub funding_mode: String,
+    pub cap_micros: i64,
+    pub entry_cap_micros: i64,
+    pub entry_slots_total: i32,
+    pub judge_cap_micros: i64,
+    pub judge_slots_total: i32,
+    pub judge_slots_used: i32,
+    pub spent_micros: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub openrouter_balance_micros: Option<i64>,
+    pub status: BudgetStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_by: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<DateTime<Utc>>,
+    pub expires_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Job dispatched to a budget-capable worker via `/v1/worker/claim` (202 Accepted).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BudgetJob {
+    /// Inspect local policy + reserve cap + check advisory OpenRouter balance.
+    Prepare {
+        budget_id: Uuid,
+        cap_micros: i64,
+        entry_cap_micros: i64,
+        entry_slots_total: i32,
+        judge_cap_micros: i64,
+        judge_slots_total: i32,
+        expires_at: DateTime<Utc>,
+    },
+    /// Notify worker that the budget was confirmed by its creator (clears local pre-ready expiry).
+    /// Carries cap parameters so a late-delivered confirmation after offline expiry can safely re-reserve.
+    Confirm {
+        budget_id: Uuid,
+        cap_micros: i64,
+        entry_cap_micros: i64,
+        entry_slots_total: i32,
+        judge_cap_micros: i64,
+        judge_slots_total: i32,
+    },
+    /// Notify worker that a budget reached a terminal state so it can release unused local reservation.
+    Release {
+        budget_id: Uuid,
+        status: BudgetStatus,
+        spent_micros: i64,
+    },
+}
+
+/// Worker report for `POST /v1/worker/budgets/{id}/prepared`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BudgetPreparedRequest {
+    pub worker_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openrouter_balance_micros: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Worker report for `POST /v1/worker/budgets/{id}/synced`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BudgetSyncedRequest {
+    pub worker_id: String,
+    pub status: BudgetStatus,
+}
+
+/// Worker report for `POST /v1/worker/runs/{run_id}/budget-spend`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BudgetSpendRequest {
+    pub worker_id: String,
+    pub budget_id: Uuid,
+    pub key_hash: String,
+    pub key_name: String,
+    pub limit_micros: i64,
+    pub billed_micros: i64,
+    #[serde(default)]
+    pub revoked: bool,
 }

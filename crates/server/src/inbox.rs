@@ -296,6 +296,9 @@ async fn waiting(pool: &PgPool, org: Uuid, root: Option<Uuid>) -> sqlx::Result<V
     }
     // A machine's agent that is signed out with no task waiting on it yet.
     if root.is_none() {
+        for b in budget_items(pool, org).await? {
+            out.push(b);
+        }
         for m in machine_items(pool, org).await? {
             let covered = out.iter().any(|i| i.sign_in.as_ref().is_some_and(|s| s["worker_id"] == m.sign_in.as_ref().unwrap()["worker_id"] && s["agent"] == m.sign_in.as_ref().unwrap()["agent"]));
             if !covered {
@@ -316,6 +319,63 @@ pub fn machine_item_id(org: Uuid, worker: &str, agent: &str) -> Uuid {
     let mut b = [0u8; 16];
     b.copy_from_slice(&d[..16]);
     uuid::Builder::from_random_bytes(b).into_uuid()
+}
+
+/// Budgets awaiting creator confirmation or OpenRouter top-up, as inbox items for their creator.
+async fn budget_items(pool: &PgPool, org: Uuid) -> sqlx::Result<Vec<InboxItem>> {
+    let rows = sqlx::query(
+        "SELECT b.id, b.benchmark_id, b.worker_id, b.cap_micros, b.openrouter_balance_micros,
+                b.status, b.created_by, b.updated_at, COALESCE(bm.repo, '') AS repo
+           FROM budgets b
+           LEFT JOIN benchmarks bm ON bm.id = b.benchmark_id
+          WHERE b.org_id = $1 AND b.status IN ('awaiting_confirmation', 'insufficient_balance')
+          ORDER BY b.updated_at DESC",
+    )
+    .bind(org)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let id: Uuid = r.get("id");
+            let benchmark_id: Option<Uuid> = r.get("benchmark_id");
+            let worker_id: String = r.get("worker_id");
+            let cap_usd = (r.get::<i64, _>("cap_micros") as f64) / 1_000_000.0;
+            let status: String = r.get("status");
+            let repo: String = r.get("repo");
+            let since: DateTime<Utc> = r.get("updated_at");
+            let (title, detail) = if status == "awaiting_confirmation" {
+                (
+                    format!("Confirm ${cap_usd:.2} benchmark budget on {worker_id}"),
+                    Some("Review the equal per-model cap split and confirm to start the benchmark.".into()),
+                )
+            } else {
+                let bal = r
+                    .get::<Option<i64>, _>("openrouter_balance_micros")
+                    .map(|m| format!("${:.2}", (m as f64) / 1_000_000.0))
+                    .unwrap_or_else(|| "unknown".into());
+                (
+                    format!("Top up OpenRouter balance for ${cap_usd:.2} benchmark"),
+                    Some(format!("OpenRouter balance ({bal}) is below the ${cap_usd:.2} cap. Top up and recheck balance.")),
+                )
+            };
+            InboxItem {
+                id: benchmark_id.unwrap_or(id),
+                run_id: id,
+                title,
+                repo,
+                agent: "opencode".into(),
+                reason: Reason::ApprovalNeeded,
+                label: if status == "awaiting_confirmation" { "Confirm budget" } else { "Low balance" },
+                detail,
+                since,
+                owner: r.get("created_by"),
+                snoozed: None,
+                sign_in: None,
+                kind: Some("budget"),
+            }
+        })
+        .collect())
 }
 
 /// Online machines' signed-out agents, as inbox items for their owners (everyone, on a

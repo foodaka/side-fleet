@@ -165,7 +165,9 @@ pub async fn fetch_branch(repo: &Path, branch: &str) -> Result<String> {
 
 /// `git -C dir args`, never prompting for credentials.
 pub(crate) async fn git(dir: &Path, args: &[&str], timeout: Option<Duration>) -> Result<String> {
-    let cmd = tokio::process::Command::new("git")
+    let mut c = tokio::process::Command::new("git");
+    crate::env_clean::clean_child_env(&mut c);
+    let cmd = c
         .arg("-C")
         .arg(dir)
         .args(args)

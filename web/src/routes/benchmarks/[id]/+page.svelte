@@ -23,6 +23,7 @@
 	import { Button } from '#lib/components/ui/button';
 	import AgentIcon from '#lib/sf/ui/AgentIcon.svelte';
 	import StatusDot from '#lib/sf/ui/StatusDot.svelte';
+	import BudgetCard from '#lib/sf/benchmarks/BudgetCard.svelte';
 	import { api } from '#lib/sf/api';
 	import { fleet } from '#lib/sf/state.svelte';
 	import { agentName, ago, repoLabel } from '#lib/sf/format';
@@ -237,6 +238,23 @@
 				</div>
 			{/if}
 		</header>
+
+		{#if benchmark.budget}
+			<BudgetCard
+				budget={benchmark.budget}
+				onupdated={(b) => {
+					if (benchmark) benchmark = { ...benchmark, budget: b };
+					void load();
+				}}
+			/>
+		{/if}
+
+		{#if benchmark.judge_note}
+			<div class="flex items-start gap-2 rounded-xl border bg-muted/40 px-4 py-2.5 text-xs text-muted-foreground">
+				<Gavel class="mt-0.5 size-3.5 shrink-0" />
+				<span>{benchmark.judge_note}</span>
+			</div>
+		{/if}
 
 		{#if benchmark.judges_differ}
 			<div class="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">

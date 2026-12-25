@@ -146,9 +146,7 @@ async fn run_script(worktree: &Path, script: &str) -> Result<(), String> {
     if let Some(path) = crate::detect::path_with_user_bins() {
         cmd.env("PATH", path);
     }
-    for k in crate::detect::STRIPPED_ENV {
-        cmd.env_remove(k);
-    }
+    crate::env_clean::clean_child_env(&mut cmd);
     let child = cmd.spawn().map_err(|e| e.to_string())?;
     let group = KillGroup(child.id().unwrap_or(0) as i32);
     let out = match tokio::time::timeout(SETUP_TIMEOUT, child.wait_with_output()).await {

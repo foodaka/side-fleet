@@ -13,7 +13,7 @@ use tokio::process::Command;
 
 /// Environment variables stripped from every child process so a nested
 /// Claude Code does not think it is running inside another session.
-pub const STRIPPED_ENV: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"];
+pub const STRIPPED_ENV: &[&str] = crate::env_clean::STRIPPED_CHILD_ENV_VARS;
 
 /// Where npm, pnpm, bun, volta and the agents' own installers put executables.
 /// A background service's PATH is the shell's at `sidefleet connect` time, so
@@ -609,6 +609,7 @@ pub async fn detect_all(opts: &DetectOptions) -> Capabilities {
         signed_out: vec![],
         can_sign_in: true,
         can_write_titles: true,
+        openrouter_budget: None,
         agents: Agents { claude, codex, opencode, antigravity, ollama },
         repos: scan_repos(&opts.repos_root, opts.scan_depth),
         hostname: gethostname::gethostname().to_string_lossy().to_string(),

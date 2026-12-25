@@ -216,8 +216,9 @@ struct DemoBenchmarks: Sendable {
                     "used_snapshot": .bool(idx == 0),
                 ])
             }
-            let created: JSONValue = [
-                "id": .string(UUID().uuidString.lowercased()),
+            let benchID = UUID().uuidString.lowercased()
+            var createdObj: [String: JSONValue] = [
+                "id": .string(benchID),
                 "source_run_id": .string(sourceID),
                 "repo": .string(repo),
                 "task": .string(task),
@@ -226,6 +227,27 @@ struct DemoBenchmarks: Sendable {
                 "created_at": .string(iso(now)),
                 "entries": .array(entries),
             ]
+            if let capUsd = body?["budget"]?["cap_usd"]?.double {
+                let capMicros = Int64((capUsd * 1_000_000.0).rounded())
+                let perEntry = targets.isEmpty ? capMicros : capMicros / Int64(targets.count)
+                let workerID = body?["worker_id"]?.string ?? "demo-mac"
+                createdObj["budget"] = [
+                    "id": .string(UUID().uuidString.lowercased()),
+                    "worker_id": .string(workerID),
+                    "benchmark_id": .string(benchID),
+                    "funding_mode": "existing_balance",
+                    "cap_micros": .number(Double(capMicros)),
+                    "entry_cap_micros": .number(Double(perEntry)),
+                    "entry_slots_total": .number(Double(targets.count)),
+                    "judge_cap_micros": 0,
+                    "judge_slots_total": 0,
+                    "judge_slots_used": 0,
+                    "spent_micros": 0,
+                    "openrouter_balance_micros": 25_000_000,
+                    "status": "awaiting_confirmation",
+                ]
+            }
+            let created: JSONValue = .object(createdObj)
             items.insert(created, at: 0)
             return try encode(created)
         }
@@ -241,6 +263,25 @@ struct DemoBenchmarks: Sendable {
             }
             items.remove(at: idx)
             return Data()
+        }
+        if method == "POST", seg.count == 4, seg[0] == "v1", seg[1] == "budgets",
+           ["confirm", "cancel", "recheck"].contains(seg[3]) {
+            let budgetID = seg[2]
+            let action = seg[3]
+            guard let idx = items.firstIndex(where: { $0["budget"]?["id"]?.string == budgetID }),
+                  case .object(var benchObj) = items[idx],
+                  case .object(var budgetObj) = benchObj["budget"] else {
+                throw APIError.status(404, "budget not found")
+            }
+            switch action {
+            case "confirm": budgetObj["status"] = "ready"
+            case "cancel": budgetObj["status"] = "cancelled"
+            case "recheck": budgetObj["status"] = "awaiting_confirmation"
+            default: break
+            }
+            benchObj["budget"] = .object(budgetObj)
+            items[idx] = .object(benchObj)
+            return try encode(.object(budgetObj))
         }
         if method == "POST", seg.count == 4, seg[0] == "v1", seg[1] == "runs", seg[3] == "replay" {
             let sourceID = seg[2]

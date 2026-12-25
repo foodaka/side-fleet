@@ -177,6 +177,86 @@ struct BenchmarksScreen: View {
                 }
             }
 
+            if let note = bench.judgeNote, !note.isEmpty {
+                Label(note, systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if let budget = bench.budget {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("OpenRouter budget", systemImage: "creditcard")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text(String(format: "$%.2f spent / $%.2f cap", budget.spentUsd, budget.capUsd))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(String(format: "%d models · $%.2f each on %@", budget.entrySlotsTotal, budget.entryCapUsd, budget.workerId))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let err = budget.error, !err.isEmpty {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    let canCancel = budget.status == .preparing
+                        || budget.status == .insufficientBalance
+                        || budget.status == .awaitingConfirmation
+                        || budget.status == .ready
+                    if budget.status == .awaitingConfirmation || budget.status == .insufficientBalance || canCancel {
+                        HStack(spacing: 8) {
+                            if budget.status == .awaitingConfirmation {
+                                Button("Confirm & start") {
+                                    Task {
+                                        do {
+                                            try await store.confirmBudget(id: budget.id, benchmarkID: bench.id)
+                                        } catch {
+                                            stores.toasts.show(error.localizedDescription)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                            if budget.status == .insufficientBalance {
+                                Link("Top up on OpenRouter", destination: URL(string: "https://openrouter.ai/settings/credits")!)
+                                    .font(.caption.weight(.medium))
+                                Button("Recheck balance") {
+                                    Task {
+                                        do {
+                                            try await store.recheckBudget(id: budget.id, benchmarkID: bench.id)
+                                        } catch {
+                                            stores.toasts.show(error.localizedDescription)
+                                        }
+                                    }
+                                }
+                                .controlSize(.small)
+                            }
+                            if canCancel {
+                                Button("Cancel") {
+                                    Task {
+                                        do {
+                                            try await store.cancelBudget(id: budget.id, benchmarkID: bench.id)
+                                        } catch {
+                                            stores.toasts.show(error.localizedDescription)
+                                        }
+                                    }
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             if bench.judgesDiffer == true {
                 Label(
                     "Different agents reviewed these entries, so their verdicts don't compare directly. Each entry says who reviewed it.",
@@ -293,8 +373,26 @@ private struct NewBenchmarkSheet: View {
     @State private var baselineModel = "sonnet"
     @State private var candidateAgent: AgentID = .opencode
     @State private var candidateModel = ""
+    @State private var useBudget = false
+    @State private var budgetWorkerID = ""
+    @State private var budgetCapText = "5.00"
     @State private var busy = false
     @State private var error: String?
+
+    private var budgetWorkers: [Worker] {
+        stores.fleet.workers.filter { $0.capabilities.openrouterBudget?.enabled == true }
+    }
+
+    private var parsedBudgetCapUsd: Double? {
+        guard let v = Double(budgetCapText.trimmingCharacters(in: .whitespaces)), v.isFinite, v > 0 else {
+            return nil
+        }
+        return v
+    }
+
+    private var budgetInvalid: Bool {
+        useBudget && (budgetWorkerID.isEmpty || parsedBudgetCapUsd == nil)
+    }
 
     private var repos: [String] {
         var set = Set<String>()
@@ -353,6 +451,29 @@ private struct NewBenchmarkSheet: View {
                     .textFieldStyle(.roundedBorder)
             }
 
+            if !budgetWorkers.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("OpenRouter budget cap", isOn: $useBudget)
+                        .font(.caption.weight(.medium))
+                    if useBudget {
+                        HStack(spacing: 8) {
+                            Picker("Machine", selection: $budgetWorkerID) {
+                                ForEach(budgetWorkers) { w in
+                                    Text(w.displayName.isEmpty ? w.id : w.displayName).tag(w.id)
+                                }
+                            }
+                            .frame(width: 200)
+                            Text("Cap ($)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            TextField("5.00", text: $budgetCapText)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 80)
+                        }
+                    }
+                }
+            }
+
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
@@ -362,19 +483,36 @@ private struct NewBenchmarkSheet: View {
                 Button("Cancel") { dismiss() }
                 Button(busy ? "Starting…" : "Run benchmark (2)") { submit() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(busy || repo.isEmpty || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(busy || repo.isEmpty || task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || budgetInvalid)
             }
         }
         .padding(20)
         .frame(width: 520)
         .onAppear {
             if repo.isEmpty || !repos.contains(repo) { repo = startingRepo }
+            if budgetWorkerID.isEmpty, let first = budgetWorkers.first { budgetWorkerID = first.id }
         }
     }
 
     private func submit() {
         busy = true
         error = nil
+        var workerID: String? = nil
+        var budgetCapUsd: Double? = nil
+        if useBudget {
+            guard !budgetWorkerID.isEmpty else {
+                error = "Select a budget-enabled machine."
+                busy = false
+                return
+            }
+            guard let cap = parsedBudgetCapUsd else {
+                error = "Enter a valid positive dollar cap (e.g. 5.00)."
+                busy = false
+                return
+            }
+            workerID = budgetWorkerID
+            budgetCapUsd = cap
+        }
         Task {
             defer { busy = false }
             do {
@@ -384,7 +522,9 @@ private struct NewBenchmarkSheet: View {
                     targets: [
                         ReplayTarget(agent: baselineAgent, model: baselineModel.trimmingCharacters(in: .whitespaces)),
                         ReplayTarget(agent: candidateAgent, model: candidateModel.trimmingCharacters(in: .whitespaces)),
-                    ]
+                    ],
+                    workerID: workerID,
+                    budgetCapUsd: budgetCapUsd
                 )
                 dismiss()
                 stores.route = .benchmark(created.id)

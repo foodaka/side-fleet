@@ -37,6 +37,8 @@ fn spec(task: &str) -> AgentSpec {
         approval: None,
         policy_hook: None,
         mcp_exe: None,
+        budgeted: false,
+        openrouter_key: None,
     }
 }
 
@@ -519,4 +521,50 @@ fn claude_code_can_show_html_pages_in_every_mode() {
     assert!(!args.iter().any(|a| a == "--mcp-config" || a == "--allowedTools"));
     let hint = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
     assert!(!hint.contains("show_html"));
+}
+
+#[tokio::test]
+async fn budgeted_opencode_fails_closed_without_key_or_openrouter_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = AgentSpec {
+        agent: sidefleet_core::Agent::Opencode,
+        bin: "opencode".into(),
+        task: "hello".into(),
+        model: "anthropic/claude-sonnet-4-5".into(), // missing openrouter/ prefix
+        effort: None,
+        cwd: dir.path().to_path_buf(),
+        permission_mode: "acceptEdits".into(),
+        max_turns: None,
+        extra_args: vec![],
+        resume_session_id: None,
+        images: vec![],
+        files: vec![],
+        approval: None,
+        policy_hook: None,
+        mcp_exe: None,
+        budgeted: true,
+        openrouter_key: Some(sidefleet_core::SecretString::new("sk-or-v1-test-key-1234567890")),
+    };
+    // SecretString redacts in Debug of AgentSpec
+    assert!(!format!("{spec:?}").contains("sk-or-v1-test-key"));
+
+    let (tx, _rx) = tokio::sync::mpsc::channel(16);
+    let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let out = sidefleet_worker::agent::execute(spec.clone(), tx.clone(), stop_rx.clone()).await;
+    assert_eq!(out.status, sidefleet_core::RunStatus::Failed);
+
+    // Valid openrouter/ model but missing key -> also fails closed.
+    spec.model = "openrouter/anthropic/claude-sonnet-4-5".into();
+    spec.openrouter_key = None;
+    let out2 = sidefleet_worker::agent::execute(spec.clone(), tx, stop_rx).await;
+    assert_eq!(out2.status, sidefleet_core::RunStatus::Failed);
+
+    // With valid model + key, OPENCODE_CONFIG_CONTENT pins baseURL, enabled_providers, and small_model.
+    spec.openrouter_key = Some(sidefleet_core::SecretString::new("sk-or-v1-scoped-secret-123456"));
+    let env = spec.env();
+    let cfg_str = env.iter().find(|(k, _)| *k == "OPENCODE_CONFIG_CONTENT").map(|(_, v)| v.as_str()).unwrap();
+    let cfg: serde_json::Value = serde_json::from_str(cfg_str).unwrap();
+    assert_eq!(cfg["enabled_providers"], serde_json::json!(["openrouter"]));
+    assert_eq!(cfg["small_model"], "openrouter/anthropic/claude-sonnet-4-5");
+    assert_eq!(cfg["provider"]["openrouter"]["options"]["baseURL"], "https://openrouter.ai/api/v1");
 }

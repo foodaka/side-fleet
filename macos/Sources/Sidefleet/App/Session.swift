@@ -210,6 +210,9 @@ final class Stores {
         if item.isMachine {
             Task { await inbox.dismiss(item.id) }
             route = .machines
+        } else if item.isBudget {
+            Task { await inbox.dismiss(item.id) }
+            route = .benchmark(item.id)
         } else {
             open(item.id)
         }

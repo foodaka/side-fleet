@@ -11,6 +11,7 @@
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Scale from '@lucide/svelte/icons/scale';
 	import Search from '@lucide/svelte/icons/search';
+	import Wallet from '@lucide/svelte/icons/wallet';
 	import { fleet } from '../state.svelte';
 	import { prefs } from '../prefs.svelte';
 	import {
@@ -54,6 +55,11 @@
 	let search = $state('');
 	let selectedRun = $state<RunSummary | null>(null);
 	let replayTargets = $state<DraftTarget[]>([]);
+
+	// OpenRouter budget state (New task tab)
+	let useBudget = $state(false);
+	let budgetWorkerId = $state('');
+	let budgetCapUsd = $state('10');
 
 	// Shared state
 	let reviewerMode = $state<'auto' | 'off' | AgentId>('auto');
@@ -227,13 +233,65 @@
 		replayTargets = replayTargets.filter((t) => t.key !== key);
 	}
 
+	const budgetMachines = $derived.by(() =>
+		newRepoMachines.filter((w) => w.capabilities.openrouter_budget?.enabled)
+	);
+
+	const selectedBudgetWorker = $derived(
+		budgetMachines.find((w) => w.id === budgetWorkerId) ?? budgetMachines[0] ?? null
+	);
+
+	const budgetModels = $derived(selectedBudgetWorker?.capabilities.openrouter_budget?.models ?? []);
+
+	const budgetCapNum = $derived(Number.parseFloat(budgetCapUsd));
+	const budgetMaxUsd = $derived(selectedBudgetWorker?.capabilities.openrouter_budget?.max_budget_usd ?? 20);
+	const budgetPerEntryUsd = $derived(
+		Number.isFinite(budgetCapNum) && budgetCapNum > 0 && newTargets.length > 0
+			? budgetCapNum / newTargets.length
+			: 0
+	);
+	const budgetAutoGraderWillTurnOff = $derived.by(() => {
+		if (!useBudget || reviewerMode !== 'auto' || !selectedBudgetWorker) return false;
+		const a = selectedBudgetWorker.capabilities.agents;
+		return !a.claude && !a.codex && !a.antigravity;
+	});
+
+	$effect(() => {
+		if (useBudget && selectedBudgetWorker && budgetWorkerId !== selectedBudgetWorker.id) {
+			budgetWorkerId = selectedBudgetWorker.id;
+		}
+	});
+
+	function toggleBudget(on: boolean) {
+		useBudget = on;
+		if (on) {
+			if (selectedBudgetWorker) budgetWorkerId = selectedBudgetWorker.id;
+			if (reviewerMode === 'opencode') reviewerMode = 'auto';
+			const ms = budgetModels;
+			newTargets = newTargets.map((t, idx) => ({
+				...t,
+				agent: 'opencode',
+				model: t.model.startsWith('openrouter/') ? t.model : (ms[idx] ?? ms[0] ?? 'openrouter/anthropic/claude-sonnet-4.5'),
+				effort: ''
+			}));
+		}
+	}
+
 	const canSubmitNew = $derived(
 		!busy &&
 			!!repo &&
 			!!task.trim() &&
 			newTargets.length >= 2 &&
 			newTargets.length <= 6 &&
-			newTargets.every((t) => modelValid(t.agent, t.model) && newRepoMachines.some((w) => hasAgent(w, t.agent)))
+			(useBudget
+				? !!selectedBudgetWorker &&
+					Number.isFinite(budgetCapNum) &&
+					budgetCapNum > 0 &&
+					budgetCapNum <= budgetMaxUsd &&
+					budgetPerEntryUsd >= 0.1 &&
+					reviewerMode !== 'opencode' &&
+					newTargets.every((t) => t.agent === 'opencode' && t.model.startsWith('openrouter/'))
+				: newTargets.every((t) => modelValid(t.agent, t.model) && newRepoMachines.some((w) => hasAgent(w, t.agent))))
 	);
 
 	const canSubmitReplay = $derived(
@@ -268,7 +326,9 @@
 					task: task.trim(),
 					targets,
 					reviewer: reviewerPayload(),
-					permissionMode
+					permissionMode,
+					workerId: useBudget && selectedBudgetWorker ? selectedBudgetWorker.id : undefined,
+					budget: useBudget ? { cap_usd: budgetCapNum } : undefined
 				});
 				open = false;
 				void fleet.refresh();
@@ -355,6 +415,67 @@
 						placeholder="Describe the coding task to race across models (e.g. Add rate limiting to POST /v1/login and cover it with unit tests)..."
 						class="resize-none text-sm"
 					/>
+					{#if budgetMachines.length > 0}
+						<div class="flex flex-col gap-2 rounded-lg border bg-muted/30 p-3">
+							<div class="flex items-center justify-between gap-2">
+								<label class="flex cursor-pointer items-center gap-2 text-xs font-medium">
+									<input
+										type="checkbox"
+										class="size-3.5 accent-foreground"
+										checked={useBudget}
+										onchange={(e) => toggleBudget((e.currentTarget as HTMLInputElement).checked)}
+									/>
+									<Wallet class="size-3.5 text-muted-foreground" />
+									<span>Use OpenRouter budget</span>
+								</label>
+								{#if useBudget && budgetPerEntryUsd > 0}
+									<span class="tnum text-[11px] text-muted-foreground">
+										${budgetPerEntryUsd.toFixed(2)} / model
+									</span>
+								{/if}
+							</div>
+							{#if useBudget}
+								<div class="flex flex-wrap items-center gap-2 text-xs">
+									<select
+										class="h-7 rounded-md border bg-background px-2 text-xs"
+										bind:value={budgetWorkerId}
+										aria-label="Budget machine"
+									>
+										{#each budgetMachines as w (w.id)}
+											<option value={w.id}>{w.display_name || w.id} (max ${w.capabilities.openrouter_budget?.max_budget_usd.toFixed(0)})</option>
+										{/each}
+									</select>
+									<div class="flex items-center gap-1">
+										{#each ['5', '10', '20'] as preset (preset)}
+											{#if Number(preset) <= budgetMaxUsd}
+												<button
+													type="button"
+													class="h-7 rounded-md border px-2 text-xs {budgetCapUsd === preset ? 'border-foreground bg-foreground text-background' : 'bg-background text-muted-foreground hover:text-foreground'}"
+													onclick={() => (budgetCapUsd = preset)}
+												>
+													${preset}
+												</button>
+											{/if}
+										{/each}
+										<Input
+											type="number"
+											min="0.5"
+											max={budgetMaxUsd}
+											step="0.5"
+											bind:value={budgetCapUsd}
+											class="h-7 w-20 text-xs"
+											aria-label="Budget cap USD"
+										/>
+									</div>
+								</div>
+								{#if budgetAutoGraderWillTurnOff}
+									<p class="text-[11px] text-muted-foreground">
+										Only opencode is available on this machine, so the grader will turn off for this budgeted run (budgeted OpenRouter graders land next).
+									</p>
+								{/if}
+							{/if}
+						</div>
+					{/if}
 				</div>
 
 				<div class="flex flex-col gap-2">
@@ -379,7 +500,7 @@
 									bind:agent={t.agent}
 									bind:model={t.model}
 									bind:effort={t.effort}
-									models={machineModels(newRepoMachines, t.agent)}
+									models={useBudget && t.agent === 'opencode' ? budgetModels : machineModels(newRepoMachines, t.agent)}
 									id={`new-bench-model-${t.key}`}
 									unavailable={(a) =>
 										newRepoMachines.some((w) => hasAgent(w, a))

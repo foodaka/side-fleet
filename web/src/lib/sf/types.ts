@@ -249,6 +249,8 @@ export interface Capabilities {
 	can_manage_prs?: boolean;
 	/** Where this worker makes new projects (its repos folder); set by builds that can. */
 	new_repos_root?: string;
+	/** OpenRouter budgeted benchmark capability (separate from agents.opencode.models). */
+	openrouter_budget?: OpenRouterBudgetCapability;
 	agents: {
 		claude?: { version: string; signed_in: boolean; sign_in_error?: string; models?: Record<string, string> };
 		codex?: { version: string; signed_in?: boolean; models?: string[] };
@@ -562,5 +564,46 @@ export interface InboxItem {
 	/** Waiting on a signed-out agent: which machine and agent to sign in. */
 	sign_in?: { worker_id: string | null; machine: string | null; agent: AgentId } | null;
 	/** `machine`: about a machine, not a task (a signed-out agent no task has run into yet). */
-	kind?: 'machine';
+	kind?: 'machine' | 'budget';
+}
+
+export interface OpenRouterBudgetCapability {
+	enabled: boolean;
+	max_budget_usd: number;
+	max_daily_spend_usd: number;
+	models: string[];
+}
+
+export type BudgetStatus =
+	| 'preparing'
+	| 'insufficient_balance'
+	| 'awaiting_confirmation'
+	| 'ready'
+	| 'completed'
+	| 'exhausted'
+	| 'failed'
+	| 'cancelled'
+	| 'expired';
+
+export interface Budget {
+	id: string;
+	worker_id: string;
+	benchmark_id?: string;
+	funding_mode: string;
+	cap_micros: number;
+	entry_cap_micros: number;
+	entry_slots_total: number;
+	judge_cap_micros: number;
+	judge_slots_total: number;
+	judge_slots_used: number;
+	spent_micros: number;
+	openrouter_balance_micros?: number;
+	status: BudgetStatus;
+	created_by?: string;
+	confirmed_by?: string;
+	confirmed_at?: string;
+	expires_at: string;
+	error?: string;
+	created_at: string;
+	updated_at: string;
 }

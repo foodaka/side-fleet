@@ -26,6 +26,7 @@ pub enum Claimed {
     SignIns(Vec<sidefleet_core::SignInJob>),
     /// Thread titles to write again (the page asked), in place of a run.
     Titles(Vec<sidefleet_core::TitleJob>),
+    Budgets(Vec<sidefleet_core::BudgetJob>),
 }
 
 #[derive(Clone)]
@@ -252,8 +253,24 @@ impl ControlClient {
         busy_repos: &[String],
         agents: &[String],
         slots: &Slots,
+        budget_openrouter: bool,
         wait: Duration,
     ) -> Result<Claimed, ClientError> {
+        let mut kinds = vec![
+            "agent".into(),
+            "restore".into(),
+            "fork".into(),
+            "pr".into(),
+            "integrate".into(),
+            "handoff".into(),
+            "merge".into(),
+            "new_repo".into(),
+            "sign_in".into(),
+            "title".into(),
+        ];
+        if budget_openrouter {
+            kinds.push(sidefleet_core::BUDGET_OPENROUTER_KIND.into());
+        }
         let r = self
             .http
             .post(self.url("/v1/worker/claim"))
@@ -266,7 +283,7 @@ impl ControlClient {
                 busy_repos: busy_repos.to_vec(),
                 agents: agents.to_vec(),
                 slots: Some(slots.clone()),
-                kinds: vec!["agent".into(), "restore".into(), "fork".into(), "pr".into(), "integrate".into(), "handoff".into(), "merge".into(), "new_repo".into(), "sign_in".into(), "title".into()],
+                kinds,
                 wait_secs: (!wait.is_zero()).then_some(wait.as_secs()),
             })
             .send()
@@ -285,8 +302,13 @@ impl ControlClient {
                 sign_ins: Vec<sidefleet_core::SignInJob>,
                 #[serde(default)]
                 titles: Vec<sidefleet_core::TitleJob>,
+                #[serde(default)]
+                budget_jobs: Vec<sidefleet_core::BudgetJob>,
             }
             let jobs = r.json::<Jobs>().await.context("claim response")?;
+            if !jobs.budget_jobs.is_empty() {
+                return Ok(Claimed::Budgets(jobs.budget_jobs));
+            }
             if !jobs.sign_ins.is_empty() {
                 return Ok(Claimed::SignIns(jobs.sign_ins));
             }
@@ -296,6 +318,64 @@ impl ControlClient {
             return Ok(Claimed::NewRepos(jobs.new_repos));
         }
         Ok(Claimed::Run(Box::new(r.json().await.context("claim response")?)))
+    }
+
+    /// Report worker-side Prepare result (advisory balance or local policy error).
+    pub async fn budget_prepared(
+        &self,
+        budget_id: Uuid,
+        openrouter_balance_micros: Option<i64>,
+        error: Option<String>,
+    ) -> Result<()> {
+        let r = self
+            .http
+            .post(self.url(&format!("/v1/worker/budgets/{budget_id}/prepared")))
+            .bearer_auth(&self.token)
+            .json(&sidefleet_core::BudgetPreparedRequest {
+                worker_id: self.worker_id.clone(),
+                openrouter_balance_micros,
+                error,
+            })
+            .send()
+            .await
+            .context("budget-prepared report failed")?;
+        Self::check(r).await.map_err(|e| anyhow!("{e}"))?;
+        Ok(())
+    }
+
+    /// Acknowledge delivery of a Confirm or Release budget status sync.
+    pub async fn budget_synced(&self, budget_id: Uuid, status: sidefleet_core::BudgetStatus) -> Result<()> {
+        let r = self
+            .http
+            .post(self.url(&format!("/v1/worker/budgets/{budget_id}/synced")))
+            .bearer_auth(&self.token)
+            .json(&sidefleet_core::BudgetSyncedRequest {
+                worker_id: self.worker_id.clone(),
+                status,
+            })
+            .send()
+            .await
+            .context("budget-synced report failed")?;
+        Self::check(r).await.map_err(|e| anyhow!("{e}"))?;
+        Ok(())
+    }
+
+    /// Report authoritative OpenRouter key billed spend for a budgeted run (idempotent).
+    pub async fn report_budget_spend(
+        &self,
+        run_id: Uuid,
+        req: &sidefleet_core::BudgetSpendRequest,
+    ) -> Result<()> {
+        let r = self
+            .http
+            .post(self.url(&format!("/v1/worker/runs/{run_id}/budget-spend")))
+            .bearer_auth(&self.token)
+            .json(req)
+            .send()
+            .await
+            .context("budget-spend report failed")?;
+        Self::check(r).await.map_err(|e| anyhow!("{e}"))?;
+        Ok(())
     }
 
     /// Say how making a new project went.

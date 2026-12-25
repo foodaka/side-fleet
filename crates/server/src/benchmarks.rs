@@ -72,6 +72,11 @@ pub struct ReplayRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct BenchmarkBudgetRequest {
+    pub cap_usd: f64,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct CreateBenchmarkRequest {
     pub repo: String,
     pub task: String,
@@ -82,6 +87,8 @@ pub struct CreateBenchmarkRequest {
     pub permission_mode: Option<String>,
     #[serde(default)]
     pub worker_id: Option<String>,
+    #[serde(default)]
+    pub budget: Option<BenchmarkBudgetRequest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +170,10 @@ pub struct BenchmarkDetail {
     #[serde(default)]
     pub judges_differ: bool,
     pub created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget: Option<sidefleet_core::Budget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub judge_note: Option<String>,
     pub entries: Vec<BenchmarkEntry>,
 }
 
@@ -488,6 +499,74 @@ async fn create_benchmark(
 
     let org = caller.org_id();
     let explicit_worker = req.worker_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let mut judge_note: Option<String> = None;
+
+    // Validate budgeted benchmark prerequisites (PR 1).
+    let budget_plan: Option<(Uuid, String, i64, i64)> = if let Some(b_req) = &req.budget {
+        if !caller.is_full() {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "full session required to create a budgeted benchmark".into(),
+            ));
+        }
+        let Some(w) = explicit_worker else {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "pick one budget-capable machine for a budgeted benchmark".into(),
+            ));
+        };
+        if !b_req.cap_usd.is_finite() || b_req.cap_usd <= 0.0 {
+            return Err(ApiError(StatusCode::BAD_REQUEST, "budget cap_usd must be positive".into()));
+        }
+        for t in &targets {
+            if t.agent != Agent::Opencode || !t.model.starts_with("openrouter/") {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "budgeted benchmarks require opencode with openrouter/<provider>/<model> targets".into(),
+                ));
+            }
+        }
+        if db::worker_owner(&state.pool, org, w).await? != caller.user_id() {
+            return Err(ApiError(StatusCode::FORBIDDEN, "that machine belongs to another user".into()));
+        }
+        let worker = db::list_workers(&state.pool, org)
+            .await?
+            .into_iter()
+            .find(|wk| wk.id == w)
+            .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, format!("machine {w} not found")))?;
+        if !db::is_online(worker.last_heartbeat_at) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, format!("machine {w} is offline")));
+        }
+        let has_repo = worker.capabilities.repos.iter().any(|r| r.key() == repo || r.name == repo);
+        if !has_repo {
+            return Err(ApiError(StatusCode::BAD_REQUEST, format!("machine {w} does not have repo {repo}")));
+        }
+        let Some(or_cap) = &worker.capabilities.openrouter_budget else {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("machine {w} does not have OpenRouter budgets enabled"),
+            ));
+        };
+        if !or_cap.enabled {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("OpenRouter budgets are disabled on {w} (run `sidefleet budget enable`)"),
+            ));
+        }
+        if b_req.cap_usd > or_cap.max_budget_usd + 1e-6 {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("budget cap ${:.2} exceeds {w}'s max_budget_usd (${:.2})", b_req.cap_usd, or_cap.max_budget_usd),
+            ));
+        }
+        let cap_micros = (b_req.cap_usd * 1_000_000.0).round() as i64;
+        let (entry_cap_micros, _) = crate::budgets::split_budget_caps(cap_micros, targets.len() as i32, 0)
+            .map_err(|e| ApiError(StatusCode::BAD_REQUEST, e))?;
+        Some((Uuid::new_v4(), w.to_string(), cap_micros, entry_cap_micros))
+    } else {
+        None
+    };
+
     if let Some(w) = explicit_worker {
         if db::worker_owner(&state.pool, org, w).await? != caller.user_id() {
             return Err(ApiError(StatusCode::FORBIDDEN, "that machine belongs to another user".into()));
@@ -502,9 +581,61 @@ async fn create_benchmark(
         }
     }
 
-    let entry_agents: Vec<Agent> = targets.iter().map(|t| t.agent).collect();
-    let pins = vec![explicit_worker.map(str::to_string); targets.len()];
-    let stored_reviewer = resolve_judge(&state, &caller, reviewer, &entry_agents, &pins).await?.to_stored();
+    // PR 1 judge guard (R2): reject explicit opencode judge on budgeted benchmarks;
+    // turn "auto" -> "off" with a visible note when it would resolve to opencode.
+    let resolved_reviewer = if budget_plan.is_some() {
+        match &reviewer {
+            ReviewSetting::Agent { agent: Agent::Opencode, .. } => {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "OpenRouter opencode graders are not supported on budgeted benchmarks yet; choose another grader or Off".into(),
+                ));
+            }
+            ReviewSetting::Auto => {
+                let mut non_opencode_runnable = Vec::new();
+                if let Some(w) = explicit_worker {
+                    if let Some((_, caps)) = review::worker_info(&state.pool, org, w).await? {
+                        let avail: Vec<Agent> = review::runnable_reviewers(&state.pool, org, w, &caps)
+                            .await?
+                            .0
+                            .into_iter()
+                            .filter(|a| *a != Agent::Opencode)
+                            .collect();
+                        if !avail.is_empty() {
+                            non_opencode_runnable.push(avail);
+                        }
+                    }
+                }
+                if non_opencode_runnable.is_empty() {
+                    judge_note = Some(
+                        "Grader turned off because only opencode is available on this machine (budgeted OpenRouter graders land next).".into(),
+                    );
+                    ReviewSetting::Off
+                } else {
+                    let entry_agents: Vec<Agent> = targets.iter().map(|t| t.agent).collect();
+                    let chosen = review::choose_judge(&entry_agents, &non_opencode_runnable);
+                    if chosen == Agent::Opencode {
+                        judge_note = Some(
+                            "Grader turned off because only opencode is available on this machine (budgeted OpenRouter graders land next).".into(),
+                        );
+                        ReviewSetting::Off
+                    } else {
+                        ReviewSetting::Agent {
+                            agent: chosen,
+                            model: db::default_model(chosen).to_string(),
+                            effort: None,
+                        }
+                    }
+                }
+            }
+            other => other.clone(),
+        }
+    } else {
+        let entry_agents: Vec<Agent> = targets.iter().map(|t| t.agent).collect();
+        let pins = vec![explicit_worker.map(str::to_string); targets.len()];
+        resolve_judge(&state, &caller, reviewer, &entry_agents, &pins).await?
+    };
+    let stored_reviewer = resolved_reviewer.to_stored();
 
     let benchmark_id = Uuid::new_v4();
     let run_ids: Vec<Uuid> = (0..targets.len()).map(|_| Uuid::new_v4()).collect();
@@ -513,6 +644,27 @@ async fn create_benchmark(
 
     let mut tx = state.pool.begin().await?;
     let mut queued_events = Vec::with_capacity(targets.len());
+
+    // If budgeted, insert budget envelope BEFORE runs (runs.budget_id FK references budgets.id).
+    // benchmark_id is attached right after the benchmarks row is inserted.
+    if let Some((budget_id, ref w_id, cap_micros, entry_cap_micros)) = budget_plan {
+        sqlx::query(
+            "INSERT INTO budgets (id, org_id, created_by, worker_id, cap_micros, entry_cap_micros, entry_slots_total, judge_cap_micros, judge_slots_total, status)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 0, 'preparing')",
+        )
+        .bind(budget_id)
+        .bind(org)
+        .bind(caller.user_id())
+        .bind(w_id)
+        .bind(cap_micros)
+        .bind(entry_cap_micros)
+        .bind(targets.len() as i32)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let run_budget_id = budget_plan.as_ref().map(|(id, _, _, _)| *id);
+    let run_budget_cap = budget_plan.as_ref().map(|(_, _, _, ecap)| *ecap);
 
     for (idx, (t, run_id)) in targets.iter().zip(run_ids.iter().copied()).enumerate() {
         let mode = permission_mode.map(|m| {
@@ -523,8 +675,8 @@ async fn create_benchmark(
             }
         });
         sqlx::query(
-            "INSERT INTO runs (id, task, model, repo, status, permission_mode, isolation, pinned_worker_id, agent, org_id, effort, created_by, review)
-             VALUES ($1, $2, $3, $4, 'queued', $5, 'worktree', $6, $7, $8, $9, $10, $11)",
+            "INSERT INTO runs (id, task, model, repo, status, permission_mode, isolation, pinned_worker_id, failover, agent, org_id, effort, created_by, review, budget_id, budget_cap_micros)
+             VALUES ($1, $2, $3, $4, 'queued', $5, 'worktree', $6, false, $7, $8, $9, $10, $11, $12, $13)",
         )
         .bind(run_id)
         .bind(task)
@@ -537,13 +689,15 @@ async fn create_benchmark(
         .bind(&t.effort)
         .bind(caller.user_id())
         .bind(&stored_reviewer)
+        .bind(run_budget_id)
+        .bind(run_budget_cap)
         .execute(&mut *tx)
         .await?;
 
         if idx == 0 {
             sqlx::query(
-                "INSERT INTO benchmarks (id, org_id, source_run_id, repo, task, reviewer, created_by)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                "INSERT INTO benchmarks (id, org_id, source_run_id, repo, task, reviewer, judge_note, created_by)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             )
             .bind(benchmark_id)
             .bind(org)
@@ -551,6 +705,7 @@ async fn create_benchmark(
             .bind(repo)
             .bind(task)
             .bind(&stored_reviewer)
+            .bind(&judge_note)
             .bind(caller.user_id())
             .execute(&mut *tx)
             .await?;
@@ -581,15 +736,25 @@ async fn create_benchmark(
         queued_events.push(ev);
     }
 
+    if let Some((budget_id, _, _, _)) = budget_plan {
+        sqlx::query("UPDATE budgets SET benchmark_id = $2, updated_at = now() WHERE id = $1")
+            .bind(budget_id)
+            .bind(benchmark_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
     tx.commit().await?;
+    state.claims.signal(org);
 
     for ev in queued_events {
         state.events.publish(ev);
     }
 
-    let detail = load_benchmark(&state, org, benchmark_id)
+    let mut detail = load_benchmark(&state, org, benchmark_id)
         .await?
         .ok_or_else(|| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "benchmark not found after create".into()))?;
+    detail.judge_note = judge_note;
     Ok((StatusCode::CREATED, Json(detail)))
 }
 
@@ -650,14 +815,52 @@ async fn delete_benchmark(
     Extension(caller): Extension<Caller>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    let res = sqlx::query("DELETE FROM benchmarks WHERE id = $1 AND org_id = $2")
+    let org = caller.org_id();
+    let mut tx = state.pool.begin().await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM benchmarks WHERE id = $1 AND org_id = $2)")
         .bind(id)
-        .bind(caller.org_id())
-        .execute(&state.pool)
+        .bind(org)
+        .fetch_one(&mut *tx)
         .await?;
-    if res.rows_affected() == 0 {
+    if !exists {
         return Err(ApiError(StatusCode::NOT_FOUND, "benchmark not found".into()));
     }
+    // For budgeted benchmarks, enforce creator/owner authz and cancel any non-terminal budget
+    // (halting its budgeted runs while preserving budgets and budget_key_spends).
+    let active_budget_row = sqlx::query(
+        "SELECT status, created_by FROM budgets WHERE org_id = $1 AND benchmark_id = $2 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(org)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(br) = active_budget_row {
+        let st_s: String = br.get("status");
+        let is_terminal = sidefleet_core::BudgetStatus::parse(&st_s).is_some_and(|st| st.is_terminal());
+        if !is_terminal {
+            let created_by: Option<Uuid> = br.get("created_by");
+            let is_creator = created_by.is_some() && created_by == caller.user_id();
+            let is_owner = caller.is_owner();
+            if !is_creator && !is_owner {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "only the budget creator or org owner can delete a benchmark with an active budget".into(),
+                ));
+            }
+        }
+    }
+    // For budgeted benchmarks, cancel_benchmark_budget_tx cancels any non-terminal budget and halts
+    // its budgeted runs (after the creator/owner check above). Unbudgeted benchmarks preserve main's
+    // behavior of keeping their underlying runs intact when the benchmark record is deleted.
+    crate::budgets::cancel_benchmark_budget_tx(&mut tx, org, id, crate::control::audit::Actor::caller(&caller)).await?;
+    sqlx::query("DELETE FROM benchmarks WHERE id = $1 AND org_id = $2")
+        .bind(id)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    state.claims.signal(org);
+    state.inbox.signal(org);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -701,7 +904,7 @@ async fn load_benchmark_with_overrides(
     overrides: &HashMap<String, ModelRate>,
 ) -> sqlx::Result<Option<BenchmarkDetail>> {
     let Some(b) = sqlx::query(
-        "SELECT id, source_run_id, repo, task, title, reviewer, created_at
+        "SELECT id, source_run_id, repo, task, title, reviewer, judge_note, created_at
          FROM benchmarks WHERE id = $1 AND org_id = $2",
     )
     .bind(id)
@@ -846,6 +1049,8 @@ async fn load_benchmark_with_overrides(
         judge,
         judges_differ,
         created_at: b.get("created_at"),
+        budget: crate::budgets::load_budget_for_benchmark(&state.pool, org, id).await?,
+        judge_note: b.get("judge_note"),
         entries,
     }))
 }

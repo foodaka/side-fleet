@@ -7,7 +7,8 @@ extension API {
         targets: [ReplayTarget],
         reviewer: JSONValue = .string("auto"),
         permissionMode: String? = nil,
-        workerID: String? = nil
+        workerID: String? = nil,
+        budgetCapUsd: Double? = nil
     ) async throws -> BenchmarkDetail {
         let targetObjs: [JSONValue] = targets.map { t in
             var o: [String: JSONValue] = [
@@ -28,6 +29,9 @@ extension API {
         }
         if let workerID, !workerID.isEmpty {
             body["worker_id"] = .string(workerID)
+        }
+        if let budgetCapUsd {
+            body["budget"] = .object(["cap_usd": .number(budgetCapUsd)])
         }
         let data = try await backend.send("POST", "/v1/benchmarks", body: .object(body))
         return try Self.decode(data)
@@ -73,6 +77,21 @@ extension API {
 
     public func deleteBenchmark(id: String) async throws {
         try await call("DELETE", "/v1/benchmarks/\(id)")
+    }
+
+    public func confirmBudget(id: String) async throws -> Budget {
+        let data = try await backend.send("POST", "/v1/budgets/\(id)/confirm", body: nil)
+        return try Self.decode(data)
+    }
+
+    public func cancelBudget(id: String) async throws -> Budget {
+        let data = try await backend.send("POST", "/v1/budgets/\(id)/cancel", body: nil)
+        return try Self.decode(data)
+    }
+
+    public func recheckBudget(id: String) async throws -> Budget {
+        let data = try await backend.send("POST", "/v1/budgets/\(id)/recheck", body: nil)
+        return try Self.decode(data)
     }
 
     public func exportTrajectories(

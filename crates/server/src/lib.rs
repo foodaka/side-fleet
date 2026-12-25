@@ -5,6 +5,7 @@ pub mod approvals;
 pub mod attention;
 pub mod auth;
 pub mod benchmarks;
+pub mod budgets;
 pub mod chat_updates;
 pub mod claims;
 pub mod control;
@@ -253,6 +254,9 @@ pub async fn reaper(state: AppState) {
                 }
             }
             Err(e) => tracing::warn!(error = %e, "stopping unresponsive runs failed"),
+        }
+        if let Err(e) = budgets::expire_stale_budgets(&state.pool).await {
+            tracing::warn!(error = %e, "expiring stale budgets failed");
         }
     }
 }

@@ -210,16 +210,25 @@ pub async fn remove_member(pool: &PgPool, org: Uuid, user: Uuid) -> sqlx::Result
     sqlx::query("UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, now()) WHERE org_id = $1 AND user_id = $2").bind(org).bind(user).execute(&mut *tx).await?;
     // Invite links they made would otherwise let them (or whoever has one) back in.
     sqlx::query("UPDATE org_invites SET revoked_at = COALESCE(revoked_at, now()) WHERE org_id = $1 AND created_by = $2").bind(org).bind(user).execute(&mut *tx).await?;
-    sqlx::query(
+    let stopped_budgets: Vec<Uuid> = sqlx::query_scalar::<_, Option<Uuid>>(
         "UPDATE runs SET status = 'stopped', finished_at = now(), result = '{\"error\": \"its owner left the org\"}'::jsonb
-         WHERE org_id = $1 AND created_by = $2 AND status = 'queued'",
+         WHERE org_id = $1 AND created_by = $2 AND status = 'queued'
+         RETURNING budget_id",
     )
     .bind(org)
     .bind(user)
-    .execute(&mut *tx)
-    .await?;
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .flatten()
+    .collect::<std::collections::HashSet<_>>()
+    .into_iter()
+    .collect();
     sqlx::query("UPDATE runs SET stop_requested = true, stop_requested_at = COALESCE(stop_requested_at, now()) WHERE org_id = $1 AND created_by = $2 AND status = 'running'").bind(org).bind(user).execute(&mut *tx).await?;
     tx.commit().await?;
+    for bid in stopped_budgets {
+        crate::budgets::maybe_complete_budget_best_effort(pool, bid).await;
+    }
     Ok(Remove::Removed)
 }
 

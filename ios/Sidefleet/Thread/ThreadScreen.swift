@@ -76,7 +76,7 @@ private struct ThreadContent: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) {
             VStack(spacing: 0) {
-                Text(controller.title).font(.subheadline.weight(.semibold)).foregroundStyle(SF.ink).lineLimit(1)
+                Text(controller.title.asTitle).font(.subheadline.weight(.semibold)).foregroundStyle(SF.ink).lineLimit(1)
                 if let run = thread.current { NavStatus(run: run, held: thread.held) }
             }
             .opacity(titleHidden ? 1 : 0)
@@ -264,7 +264,7 @@ private struct ThreadHeader: View {
             if controller.title.isEmpty {
                 SkeletonBar(width: 260, height: 24)
             } else {
-                Text(controller.title)
+                Text(controller.title.asTitle)
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(SF.ink)
                     .opacity(fleet.retitling.contains(controller.rootID) ? 0.4 : 1)

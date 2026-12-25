@@ -29,19 +29,20 @@ struct PRCard: View {
 
     private var action: Action {
         if controller.theirs || pr?.state == "merged" { return .view }
-        if pr?.isOpen == true { return ready && !thread.unpushed && controller.canManagePRs ? .merge : .push }
+        // Nothing new to push and not ready to merge: what's left is on GitHub.
+        if pr?.isOpen == true { return thread.unpushed ? .push : ready && controller.canManagePRs ? .merge : .view }
         return .open
     }
 
     /// Why the action can't run now, said rather than left to a greyed-out button.
     private var blocked: String? {
-        if action == .view || pushing || merging { return nil }
+        if (action == .view && pr?.isOpen != true) || pushing || merging { return nil }
         if !controller.machineOnline { return "\(machine) is offline, so it can’t push or merge. It will once it’s back." }
         return busy ? "Waiting for the agent to finish." : nil
     }
 
     private var note: String? {
-        if let blocked { return blocked }
+        if let blocked, action != .view { return blocked }
         if pr?.state == "merged" { return "The branch is still on \(machine)." }
         if pr?.isOpen == true, thread.unpushed, ready, controller.canManagePRs { return "The agent changed files since the last push: push them, then merge." }
         return nil
@@ -158,7 +159,7 @@ struct PRCard: View {
         Menu {
             if let pr {
                 if pr.isOpen, !controller.theirs {
-                    if action == .merge { Button("Push changes…", systemImage: "arrow.up") { controller.prSheet = true }.disabled(blocked != nil) }
+                    if action != .push { Button("Push changes…", systemImage: "arrow.up") { controller.prSheet = true }.disabled(blocked != nil) }
                     let off = !controller.canManagePRs ? "Update Sidefleet on \(machine) to merge from here" : blocked ?? (thread.unpushed ? "Push the new changes first" : nil)
                     Section(off ?? "") {
                         ForEach(MergeMethod.allCases, id: \.self) { m in Button(m.title, systemImage: "arrow.triangle.merge") { confirming = m }.disabled(off != nil) }

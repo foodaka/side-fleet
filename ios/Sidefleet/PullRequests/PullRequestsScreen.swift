@@ -111,7 +111,7 @@ private struct PRRow: View {
                 Image(systemName: PRStyle.symbol(pr.state, draft: pr.draft)).font(.subheadline.weight(.semibold)).foregroundStyle(PRStyle.ink(pr.state, draft: pr.draft)).frame(width: 20)
                     .accessibilityLabel(pr.draft ? "Draft" : pr.state)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(pr.title.replacingOccurrences(of: "`", with: "")).font(.body).foregroundStyle(SF.ink).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(pr.title.asTitle).font(.body).foregroundStyle(SF.ink).lineLimit(2).multilineTextAlignment(.leading)
                     HStack(spacing: 6) {
                         Text("\(pr.repo.split(separator: "/").last.map(String.init) ?? pr.repo) #\(String(pr.number))").monospacedDigit().lineLimit(1)
                         marks

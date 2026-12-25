@@ -155,6 +155,11 @@ struct RepoTag: View {
     }
 }
 
+extension String {
+    /// A title for a row or a bar: Markdown's code marks would show as they are.
+    var asTitle: String { replacingOccurrences(of: "`", with: "") }
+}
+
 // MARK: Surfaces
 
 extension View {

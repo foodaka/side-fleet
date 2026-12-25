@@ -1,14 +1,16 @@
+import Observation
 import SidefleetKit
 import UIKit
 
 /// This phone's address for Apple's push service, given to the control plane when it can use it.
 @MainActor
+@Observable
 final class PushRegistration {
     static let shared = PushRegistration()
 
     /// The control plane has this phone and pushes to it.
     private(set) var active = false
-    private var token: String?
+    @ObservationIgnored private var token: String?
 
     /// Ask iOS for the address. A build without the push entitlement gets none, and the app falls back
     /// to looking for itself.

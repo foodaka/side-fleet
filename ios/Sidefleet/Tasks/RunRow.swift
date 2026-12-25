@@ -24,7 +24,7 @@ struct RunRow: View {
                 dot.alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(fleet.topic(run.run))
+                        Text(fleet.topic(run.run).asTitle)
                             .font(.body.weight(unread ? .semibold : .regular))
                             .foregroundStyle(unread || run.isLive ? SF.ink : SF.ink.opacity(0.86))
                             .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
@@ -150,7 +150,7 @@ struct NeedRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Circle().fill(item.toneColor).frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(item.title).font(.body.weight(.semibold)).foregroundStyle(SF.ink).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(item.title.asTitle).font(.body.weight(.semibold)).foregroundStyle(SF.ink).lineLimit(2).multilineTextAlignment(.leading)
                     Text(item.label).font(.footnote.weight(.medium)).foregroundStyle(item.toneInk)
                 }
                 Spacer(minLength: 0)

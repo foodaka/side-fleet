@@ -140,7 +140,7 @@ private struct MachineCard: View {
                 Button { stores.open(t.id) } label: {
                     HStack(spacing: 9) {
                         StatusDot(status: t.pendingApprovals > 0 ? .waiting : .run(.running), size: 7)
-                        Text(fleet.topic(t.run)).font(.subheadline).foregroundStyle(SF.ink).lineLimit(1)
+                        Text(fleet.topic(t.run).asTitle).font(.subheadline).foregroundStyle(SF.ink).lineLimit(1)
                         Spacer(minLength: 6)
                         LiveText { now in Text(Format.duration(start: t.run.startedAt, now: now)).font(.footnote).monospacedDigit().foregroundStyle(SF.muted) }
                         Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(SF.faint)

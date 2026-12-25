@@ -40,7 +40,7 @@ class DemoCase: XCTestCase {
 final class FlowTests: DemoCase {
     func testAnsweringAHeldCommandFromTheList() {
         launch()
-        let approve = wait(find("approve-ap-5"), "the held command's card")
+        let approve = wait(find("approve-ap-2"), "the held command's card")
         shot("tasks")
         approve.tap()
         XCTAssertTrue(approve.waitForNonExistence(timeout: 8), "an answered card leaves")

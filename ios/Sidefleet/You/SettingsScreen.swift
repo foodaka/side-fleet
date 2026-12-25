@@ -26,9 +26,10 @@ struct SettingsScreen: View {
             } header: {
                 Text("Notifications")
             } footer: {
-                Text("They say which task and why, never what the agent wrote. " + (PushRegistration.shared.active
-                    ? "Your control plane sends them as things happen."
-                    : "Your control plane can’t push to phones, so with the app closed they come when iOS lets it look, which can take a while."))
+                Text("They say which task and why, never what the agent wrote." + (PushRegistration.shared.active
+                    ? " Your control plane sends them as things happen."
+                    : allowed == .authorized && prefs.notifications
+                    ? " Your control plane doesn’t push to this phone, so with the app closed they come when iOS lets it look, which can take a while." : ""))
             }
             Section {
                 Picker("Permissions", selection: bind(\.permission)) { ForEach(Format.permissions) { Text($0.name).tag($0.id) } }

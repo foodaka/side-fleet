@@ -73,7 +73,7 @@ struct HeldCard: View {
                 Spacer(minLength: 0)
             }
             HStack(spacing: 6) {
-                Text(approval.task).lineLimit(1)
+                Text(approval.task.asTitle).lineLimit(1)
                 if !approval.repo.isEmpty { RepoTag(repo: approval.repo).layoutPriority(1) }
             }
             .font(.footnote)

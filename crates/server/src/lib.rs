@@ -1,6 +1,7 @@
 //! Sidefleet control plane: Axum + Postgres. Exposed as a library so tests
 //! (and the worker's end-to-end tests) can spin up the exact router in-process.
 
+pub mod apns;
 pub mod approvals;
 pub mod attention;
 pub mod auth;
@@ -67,6 +68,8 @@ pub struct Config {
     pub telegram: Option<Telegram>,
     /// Web push identity (`SIDEFLEET_VAPID_PRIVATE_KEY`); push is off without it.
     pub vapid: Option<push::Vapid>,
+    /// Apple's push key (`SIDEFLEET_APNS_KEY`), for the iPhone app; without it the app looks for news itself.
+    pub apns: Option<apns::Apns>,
     /// Updates in chat may go to private and local addresses (a self-hosted
     /// control plane on the same network as Hermes). Off when hosted, unless
     /// `SIDEFLEET_PRIVATE_WEBHOOKS=1`.
@@ -157,6 +160,14 @@ impl Config {
             }
             None => None,
         };
+        let apns = match (env_nonempty("SIDEFLEET_APNS_KEY"), env_nonempty("SIDEFLEET_APNS_KEY_ID"), env_nonempty("SIDEFLEET_APNS_TEAM_ID")) {
+            (Some(key), Some(id), Some(team)) => {
+                let topic = env_nonempty("SIDEFLEET_APNS_TOPIC").unwrap_or_else(|| apns::DEFAULT_TOPIC.into());
+                Some(apns::Apns::new(&key, &id, &team, &topic)?)
+            }
+            (None, None, None) => None,
+            _ => anyhow::bail!("set SIDEFLEET_APNS_KEY, SIDEFLEET_APNS_KEY_ID and SIDEFLEET_APNS_TEAM_ID together to push to iPhones"),
+        };
         let private_webhooks = match env_nonempty("SIDEFLEET_PRIVATE_WEBHOOKS").as_deref() {
             Some(v) => matches!(v, "1" | "true" | "yes"),
             None => github.is_none(),
@@ -165,7 +176,7 @@ impl Config {
             Some(v) => Some(v.parse::<u64>().ok().filter(|s| *s >= 1).ok_or_else(|| anyhow::anyhow!("SIDEFLEET_APPROVAL_TIMEOUT must be a number of seconds"))?),
             None => None,
         };
-        Ok(Self { dev_key, worker_tokens, build, host_worker, github, public_url, telegram, vapid, private_webhooks, approval_timeout })
+        Ok(Self { dev_key, worker_tokens, build, host_worker, github, public_url, telegram, vapid, apns, private_webhooks, approval_timeout })
     }
 
     /// How long an approval that asked for `asked` seconds (None: the default) waits here.

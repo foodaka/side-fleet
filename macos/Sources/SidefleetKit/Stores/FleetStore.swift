@@ -307,6 +307,16 @@ public final class FleetStore {
         }
     }
 
+    /// What an earlier launch saw, until the first refresh lands (`prime(from:)`).
+    func show(me: Me, workers: [Worker], runs: [RunSummary], members: [Member]) {
+        self.me = me
+        self.workers = workers
+        self.runs = runs
+        self.members = members
+        now = Date()
+        loaded = true
+    }
+
     private func loadMembers(force: Bool = false) async {
         guard me?.user != nil, let org else {
             members = []
@@ -566,9 +576,10 @@ public final class FleetStore {
     }
 
     /// Signing out: the next person to sign in here starts in their own first org.
-    public func forgetOrg() {
-        defaults.removeObject(forKey: Self.orgKey)
-    }
+    public func forgetOrg() { Self.forgetOrg(in: defaults) }
+
+    /// The same with no store open, before someone else signs in.
+    public static func forgetOrg(in defaults: UserDefaults) { defaults.removeObject(forKey: orgKey) }
 
     public func reloadMembers() async { await loadMembers(force: true) }
 

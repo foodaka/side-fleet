@@ -103,6 +103,13 @@ macOS 14 or later, Apple silicon and Intel. It's signed and notarized, so it ope
 warning: open the `.dmg` and drag Sidefleet into Applications. To build it yourself, see
 [`macos/`](macos/README.md).
 
+## iPhone app
+
+Start tasks, follow them live, approve held commands, review changes and merge, from your pocket: a native
+SwiftUI app for iOS 18 or later. It isn't on the App Store yet; build it with Xcode from
+[`ios/`](ios/README.md). It needs a way to reach your control plane, such as Tailscale, and
+`SIDEFLEET_APNS_KEY` there for notifications as things happen.
+
 ## Install
 
 ```bash

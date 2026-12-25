@@ -1,0 +1,391 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		5F1D0000000000000000B001 /* SidefleetKit in Frameworks */ = {isa = PBXBuildFile; productRef = 5F1D0000000000000000B002 /* SidefleetKit */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		5F1D0000000000000000C001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5F1D00000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5F1D00000000000000000100;
+			remoteInfo = SidefleetMobile;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		5F1D0000000000000000F001 /* Sidefleet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Sidefleet.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5F1D0000000000000000F002 /* SidefleetUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SidefleetUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5F1D0000000000000000F003 /* Config */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Config; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		5F1D0000000000000000A001 /* Sidefleet */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Sidefleet;
+			sourceTree = "<group>";
+		};
+		5F1D0000000000000000A002 /* SidefleetUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SidefleetUITests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		5F1D00000000000000000102 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5F1D0000000000000000B001 /* SidefleetKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F1D00000000000000000202 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		5F1D00000000000000000010 = {
+			isa = PBXGroup;
+			children = (
+				5F1D0000000000000000A001 /* Sidefleet */,
+				5F1D0000000000000000A002 /* SidefleetUITests */,
+				5F1D0000000000000000F003 /* Config */,
+				5F1D00000000000000000011 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5F1D00000000000000000011 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5F1D0000000000000000F001 /* Sidefleet.app */,
+				5F1D0000000000000000F002 /* SidefleetUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5F1D00000000000000000100 /* SidefleetMobile */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5F1D00000000000000000110 /* Build configuration list for PBXNativeTarget "SidefleetMobile" */;
+			buildPhases = (
+				5F1D00000000000000000101 /* Sources */,
+				5F1D00000000000000000102 /* Frameworks */,
+				5F1D00000000000000000103 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				5F1D0000000000000000A001 /* Sidefleet */,
+			);
+			name = SidefleetMobile;
+			packageProductDependencies = (
+				5F1D0000000000000000B002 /* SidefleetKit */,
+			);
+			productName = SidefleetMobile;
+			productReference = 5F1D0000000000000000F001 /* Sidefleet.app */;
+			productType = "com.apple.product-type.application";
+		};
+		5F1D00000000000000000200 /* SidefleetUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5F1D00000000000000000210 /* Build configuration list for PBXNativeTarget "SidefleetUITests" */;
+			buildPhases = (
+				5F1D00000000000000000201 /* Sources */,
+				5F1D00000000000000000202 /* Frameworks */,
+				5F1D00000000000000000203 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5F1D0000000000000000C002 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				5F1D0000000000000000A002 /* SidefleetUITests */,
+			);
+			name = SidefleetUITests;
+			packageProductDependencies = (
+			);
+			productName = SidefleetUITests;
+			productReference = 5F1D0000000000000000F002 /* SidefleetUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5F1D00000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					5F1D00000000000000000100 = {
+						CreatedOnToolsVersion = 26.0;
+					};
+					5F1D00000000000000000200 = {
+						CreatedOnToolsVersion = 26.0;
+						TestTargetID = 5F1D00000000000000000100;
+					};
+				};
+			};
+			buildConfigurationList = 5F1D00000000000000000002 /* Build configuration list for PBXProject "Sidefleet" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 5F1D00000000000000000010;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				5F1D0000000000000000B003 /* XCLocalSwiftPackageReference "../macos" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 5F1D00000000000000000011 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5F1D00000000000000000100 /* SidefleetMobile */,
+				5F1D00000000000000000200 /* SidefleetUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		5F1D00000000000000000103 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F1D00000000000000000203 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5F1D00000000000000000101 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F1D00000000000000000201 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		5F1D0000000000000000C002 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5F1D00000000000000000100 /* SidefleetMobile */;
+			targetProxy = 5F1D0000000000000000C001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		5F1D00000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		5F1D00000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		5F1D00000000000000000111 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/Sidefleet.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Config/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = xyz.sidefleet.ios;
+				PRODUCT_MODULE_NAME = SidefleetMobile;
+				PRODUCT_NAME = Sidefleet;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		5F1D00000000000000000112 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/Sidefleet.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Config/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = xyz.sidefleet.ios;
+				PRODUCT_MODULE_NAME = SidefleetMobile;
+				PRODUCT_NAME = Sidefleet;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		5F1D00000000000000000211 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = xyz.sidefleet.ios.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = SidefleetMobile;
+			};
+			name = Debug;
+		};
+		5F1D00000000000000000212 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = xyz.sidefleet.ios.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = SidefleetMobile;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5F1D00000000000000000002 /* Build configuration list for PBXProject "Sidefleet" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5F1D00000000000000000003 /* Debug */,
+				5F1D00000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5F1D00000000000000000110 /* Build configuration list for PBXNativeTarget "SidefleetMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5F1D00000000000000000111 /* Debug */,
+				5F1D00000000000000000112 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5F1D00000000000000000210 /* Build configuration list for PBXNativeTarget "SidefleetUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5F1D00000000000000000211 /* Debug */,
+				5F1D00000000000000000212 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		5F1D0000000000000000B003 /* XCLocalSwiftPackageReference "../macos" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../macos;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5F1D0000000000000000B002 /* SidefleetKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SidefleetKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 5F1D00000000000000000001 /* Project object */;
+}

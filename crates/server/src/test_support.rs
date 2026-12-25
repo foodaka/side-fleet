@@ -62,6 +62,7 @@ impl TestEnv {
             public_url: None,
             telegram: None,
             vapid: None,
+            apns: None,
             private_webhooks: true,
             approval_timeout: None,
         };

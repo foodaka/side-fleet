@@ -132,19 +132,26 @@ pub async fn delete(pool: &PgPool, viewer: Uuid, endpoint: &str) -> sqlx::Result
     Ok(r.rows_affected() > 0)
 }
 
+/// Whose devices (`p`, a browser or a phone) hear about a task: see [`recipients`]. Binds, in order: the
+/// org, the task, since when it waits, the developer key's viewer, the default org, and `held`.
+pub(crate) const WAITING_ON_TASK: &str = "WHERE (p.viewer_id IN (SELECT user_id FROM org_members WHERE org_id = $1) OR (p.viewer_id = $4 AND $1 = $5))
+       AND ($6 OR NOT EXISTS (SELECT 1 FROM inbox_seen s WHERE s.viewer_id = p.viewer_id AND s.root_id = $2 AND s.seen_at >= $3))
+       AND ($6 OR NOT EXISTS (SELECT 1 FROM inbox_cleared c WHERE c.viewer_id = p.viewer_id AND c.org_id = $1 AND c.cleared_at >= $3))
+       -- A task waits on whoever started it, not on the whole team.
+       AND COALESCE((SELECT r.created_by FROM runs r WHERE r.id = $2), p.viewer_id) = p.viewer_id";
+
+/// The same for an inbox item that isn't a task: see [`recipients_for`]. The sixth bind is the owner.
+pub(crate) const WAITING_ON_ITEM: &str = "WHERE (p.viewer_id IN (SELECT user_id FROM org_members WHERE org_id = $1) OR (p.viewer_id = $4 AND $1 = $5))
+       AND ($6::uuid IS NULL OR p.viewer_id = $6)
+       AND NOT EXISTS (SELECT 1 FROM inbox_seen_items s WHERE s.viewer_id = p.viewer_id AND s.item_id = $2 AND s.seen_at >= $3)
+       AND NOT EXISTS (SELECT 1 FROM inbox_cleared c WHERE c.viewer_id = p.viewer_id AND c.org_id = $1 AND c.cleared_at >= $3)";
+
 /// Browsers of everyone who can see `root` (in `org`) and has not looked at it
 /// since `since`: org members, and the developer key's viewer in the default org.
 /// `held`: the task waits for a command to be approved. That stays in the inbox until someone
 /// answers it, whatever was seen or cleared, so it is pushed the same way.
 pub async fn recipients(pool: &PgPool, org: Uuid, root: Uuid, since: chrono::DateTime<chrono::Utc>, held: bool) -> sqlx::Result<Vec<Subscription>> {
-    let rows = sqlx::query(
-        "SELECT p.endpoint, p.p256dh, p.auth FROM push_subscriptions p
-         WHERE (p.viewer_id IN (SELECT user_id FROM org_members WHERE org_id = $1) OR (p.viewer_id = $4 AND $1 = $5))
-           AND ($6 OR NOT EXISTS (SELECT 1 FROM inbox_seen s WHERE s.viewer_id = p.viewer_id AND s.root_id = $2 AND s.seen_at >= $3))
-           AND ($6 OR NOT EXISTS (SELECT 1 FROM inbox_cleared c WHERE c.viewer_id = p.viewer_id AND c.org_id = $1 AND c.cleared_at >= $3))
-           -- A task waits on whoever started it, not on the whole team.
-           AND COALESCE((SELECT r.created_by FROM runs r WHERE r.id = $2), p.viewer_id) = p.viewer_id",
-    )
+    let rows = sqlx::query(&format!("SELECT p.endpoint, p.p256dh, p.auth FROM push_subscriptions p {WAITING_ON_TASK}"))
     .bind(org)
     .bind(root)
     .bind(since)
@@ -162,13 +169,7 @@ pub async fn recipients(pool: &PgPool, org: Uuid, root: Uuid, since: chrono::Dat
 /// Who to push an inbox item that isn't a task to: `owner` (everyone in the org when None),
 /// unless they've seen it or cleared their inbox since.
 pub async fn recipients_for(pool: &PgPool, org: Uuid, owner: Option<Uuid>, item: Uuid, since: chrono::DateTime<chrono::Utc>) -> sqlx::Result<Vec<Subscription>> {
-    let rows = sqlx::query(
-        "SELECT p.endpoint, p.p256dh, p.auth FROM push_subscriptions p
-         WHERE (p.viewer_id IN (SELECT user_id FROM org_members WHERE org_id = $1) OR (p.viewer_id = $4 AND $1 = $5))
-           AND ($6::uuid IS NULL OR p.viewer_id = $6)
-           AND NOT EXISTS (SELECT 1 FROM inbox_seen_items s WHERE s.viewer_id = p.viewer_id AND s.item_id = $2 AND s.seen_at >= $3)
-           AND NOT EXISTS (SELECT 1 FROM inbox_cleared c WHERE c.viewer_id = p.viewer_id AND c.org_id = $1 AND c.cleared_at >= $3)",
-    )
+    let rows = sqlx::query(&format!("SELECT p.endpoint, p.p256dh, p.auth FROM push_subscriptions p {WAITING_ON_ITEM}"))
     .bind(org)
     .bind(item)
     .bind(since)
@@ -247,7 +248,7 @@ pub fn payload_to(id: Uuid, title: &str, reason: crate::attention::Reason, url: 
 }
 
 /// The first line of `s`, at most `max` characters, with an ellipsis when cut.
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     let line = s.trim().lines().next().unwrap_or("").trim();
     if line.chars().count() <= max && !s.trim().contains('\n') {
         return line.to_string();

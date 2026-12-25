@@ -86,6 +86,15 @@ public final class UsageStore {
         focusedAgent = nil
     }
 
+    /// Another org: its numbers aren't these.
+    public func reset() {
+        requestSeq += 1
+        data = nil
+        error = nil
+        loading = false
+        resetFilters()
+    }
+
     public func load() async {
         requestSeq += 1
         let seq = requestSeq

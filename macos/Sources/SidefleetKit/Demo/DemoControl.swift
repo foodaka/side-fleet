@@ -7,6 +7,7 @@ struct DemoControl {
     private var incidents: [String: [JSONValue]] = [:]
     private var events: [JSONValue]
     private var approvals: [[String: JSONValue]]
+    var pendingApprovals: Int { approvals.filter { $0["status"]?.string == "pending" }.count }
     private var policies: [[String: JSONValue]]
     private var audit: [JSONValue]
     private var nextID = 500
@@ -89,14 +90,14 @@ struct DemoControl {
                   policy: "Production deploys", task: "Upload build 4.18.0"),
         ]
         func approval(_ id: String, agent: Int, status: String, title: String, command: String, tool: String, digest: String, task: String, repo: String,
-                      branch: String, policy: (String, String, Int), minutes: Double, decidedBy: String? = nil, taskID: String? = nil) -> [String: JSONValue] {
+                      branch: String, policy: (String, String, Int)?, minutes: Double, decidedBy: String? = nil, taskID: String? = nil) -> [String: JSONValue] {
             let a = Self.agentsSeed[agent]
             return [
-                "id": .string(id), "kind": "policy", "status": .string(status), "agent": ["id": .string(a.id), "name": .string(a.name)],
+                "id": .string(id), "kind": policy == nil ? "ask" : "policy", "status": .string(status), "agent": ["id": .string(a.id), "name": .string(a.name)],
                 "owner": a.owner.map { ["login": .string($0)] } ?? .null, "runtime": .string(a.runtime), "run_id": .null, "title": .string(title),
                 "tool": .string(tool), "tool_name": "Bash", "command": .string(command), "digest": .string(digest),
                 "context": ["task": .string(task), "repo": .string(repo), "branch": .string(branch)],
-                "policy": ["id": .string(policy.0), "name": .string(policy.1), "scope": "org", "priority": .number(Double(policy.2))],
+                "policy": policy.map { ["id": .string($0.0), "name": .string($0.1), "scope": "org", "priority": .number(Double($0.2))] } ?? .null,
                 "message": .null, "decided_by": decidedBy.map { .string($0) } ?? .null, "created_at": ago(minutes),
                 "task_id": taskID.map { .string($0) } ?? .null,
                 "how": status == "approved" ? "Approved once" : status == "denied" ? "Denied" : .null,
@@ -111,6 +112,10 @@ struct DemoControl {
                      tool: "shell.exec", digest: "sha256:7f3a2b91e04c5d8f6a1b2c3d4e5f60718293a4b5c6d7e8f9011223344556c91e",
                      task: "Backfill the ledger batches after the schema change", repo: "github.com/acme/storefront", branch: "sidefleet/3b9d0a12",
                      policy: ("pol-production-data-access", "Production data access", 10), minutes: 4, taskID: "demo-ledger"),
+            // The demo-rate task's "Ask me": no policy behind it.
+            approval("ap-5", agent: 1, status: "pending", title: "Run a command", command: "pnpm test src/routes/webhooks.test.ts", tool: "shell.exec",
+                     digest: "sha256:19c4d0b719c4d0b719c4d0b719c4d0b719c4d0b719c4d0b719c4d0b719c4d0b7", task: "Add rate limiting to the public webhook endpoint",
+                     repo: "github.com/acme/storefront", branch: "sidefleet/71ab03fe", policy: nil, minutes: 1, taskID: "demo-rate"),
             approval("ap-2", agent: 3, status: "pending", title: "Access external credentials", command: "secrets.read ZENDESK_API_TOKEN", tool: "secrets.read",
                      digest: "sha256:e402aa31e402aa31e402aa31e402aa31e402aa31e402aa31e402aa31e402aa31", task: "Triage the overnight ticket queue", repo: "",
                      branch: "", policy: ("pol-external-credentials", "External credentials", 15), minutes: 6),
@@ -267,6 +272,20 @@ struct DemoControl {
             "data": ["what": .string(what), "decided_by": .string(actor), "outcome": "Live from the next tool call"], "prev_hash": .string(prev), "hash": .string(Self.hash(seq + 1000)),
         ]
         audit.insert(rec, at: 0)
+    }
+
+    /// The held calls that are also in a task's thread: (here, the task, there).
+    static let threadApprovals = [("ap-1", "demo-ledger", "approval-ledger"), ("ap-5", "demo-rate", "approval-1")]
+
+    /// Answered in its thread, so it's no longer pending here either.
+    mutating func settle(thread run: String, approved: Bool, now: Date) {
+        guard let id = Self.threadApprovals.first(where: { $0.1 == run })?.0,
+              let i = approvals.firstIndex(where: { $0["id"]?.string == id && $0["status"]?.string == "pending" }) else { return }
+        approvals[i]["status"] = approved ? "approved" : "denied"
+        approvals[i]["decided_by"] = "ada"
+        approvals[i]["decided_at"] = Self.iso(now)
+        approvals[i]["can_decide"] = false
+        approvals[i]["how"] = approved ? "Approved once" : "Denied"
     }
 
     /// Answers the control plane's routes, or nil for anything else.

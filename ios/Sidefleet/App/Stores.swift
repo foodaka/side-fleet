@@ -66,6 +66,8 @@ final class Stores {
     @ObservationIgnored private var awaySince: Date?
     @ObservationIgnored private var polling = true
     @ObservationIgnored let defaults: UserDefaults
+    /// Threads with a screen, by id, for a reply that comes back from a notification.
+    @ObservationIgnored let openThreads = NSMapTable<NSString, ThreadController>.strongToWeakObjects()
 
     init(backend: Backend, controlURL: URL?, isDemo: Bool = false, defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -116,9 +118,11 @@ final class Stores {
     }
 
     /// Go straight to a thread from outside: a notification, a link, a task just started.
-    func jump(to thread: String) {
+    /// `org` when it may be in another of yours.
+    func jump(to thread: String, org: String? = nil) {
         composing = false
         signInTarget = nil
+        if let org, org != fleet.org?.id, fleet.me?.orgs.contains(where: { $0.id == org }) == true { switchOrg(org) }
         guard openThreadID != thread else { return }
         tab = .tasks
         tasksPath = [.thread(thread)]
@@ -180,7 +184,28 @@ final class Stores {
         Task { await fleet.refresh() }
         let posts = planner.inboxChanged(items, visible: visibleThreadID)
         remember()
-        if prefs.notifications, !isDemo { notifier.post(posts, items: items) }
+        if prefs.notifications, !isDemo { notifier.post(posts, items: items, org: fleet.org?.id) }
+    }
+
+    /// The background refresh's look at the inbox: compared with what was known when the app was last open.
+    func inboxInBackground(_ items: [InboxItem]) {
+        if let data = defaults.data(forKey: BackgroundRefresh.knownKey), let known = try? JSONDecoder().decode(NotificationPlanner.self, from: data) { planner = known }
+        let posts = planner.inboxChanged(items, visible: nil)
+        remember()
+        notifier.setBadge(items.count)
+        notifier.post(posts, items: items, org: fleet.org?.id)
+    }
+
+    /// A reply from a notification that didn't go: into the box, under whatever is there.
+    func keepUnsent(_ text: String, thread id: String) {
+        if let open = openThreads.object(forKey: id as NSString) { return open.add(text) }
+        drafts[id] = [drafts[id], text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    /// Now that you've done something here, telling you about the next is worth asking for. iOS asks once.
+    func offerNotifications() {
+        guard !isDemo, prefs.notifications else { return }
+        Task { await notifier.requestPermission() }
     }
 
     /// What's known now, for the background refresh to compare with.
@@ -214,6 +239,8 @@ final class Stores {
             polling = true
             // A glance at Control Center cuts nothing; a real absence does, without telling the streams.
             if away > 3 {
+                // The list says what happened meanwhile; a banner for each on top of it would be noise.
+                planner = NotificationPlanner()
                 if inboxConnected { inbox.reconnect() }
                 returns += 1
             }
@@ -240,6 +267,9 @@ final class Stores {
         pullRequests.reset()
         team.reset()
         held.reset()
+        usage.reset()
+        // The new org's inbox isn't news: the first look only remembers.
+        planner = NotificationPlanner()
         fleet.switchOrg(id)
         inbox.connect()
     }
@@ -269,6 +299,7 @@ final class AppSession {
     /// Opened while signed out, for after.
     @ObservationIgnored private var pendingURL: URL?
     private static let urlKey = "sidefleet_control_url"
+    private static let whoKey = "sidefleet_signed_in_as"
     private static let demoSuite = "xyz.sidefleet.ios.demo"
 
     var savedURL: String { UserDefaults.standard.string(forKey: Self.urlKey) ?? "" }
@@ -312,7 +343,8 @@ final class AppSession {
     }
 
     func open(url: URL) {
-        if let stores { stores.open(url: url) } else { pendingURL = url }
+        // Behind the sign-in screen the old stores are still there, and about to be replaced.
+        if let stores, !needsSignIn { stores.open(url: url) } else { pendingURL = url }
     }
 
     /// Signed out because the control plane said so (a revoked key, an ended session).
@@ -323,11 +355,26 @@ final class AppSession {
 
     /// Checks the credential before keeping it. Throws what the control plane said.
     func signIn(url: URL, credential: Credential) async throws {
-        _ = try await API(backend: HTTPBackend(baseURL: url, credential: credential)).me()
+        let me = try await API(backend: HTTPBackend(baseURL: url, credential: credential)).me()
+        // Someone else, or another server: nothing of the last sign-in shows, not even for a moment.
+        let who = "\(url.absoluteString) \(me.user?.id ?? "key")"
+        if UserDefaults.standard.string(forKey: Self.whoKey) != who { Self.wipe() }
+        UserDefaults.standard.set(who, forKey: Self.whoKey)
         UserDefaults.standard.set(url.absoluteString, forKey: Self.urlKey)
         Keychain.save(credential)
         stores?.stop()
         activate(real(url, credential), url: url)
+        await PushRegistration.shared.registerIfAllowed()
+    }
+
+    /// What an account leaves on the phone: its list, its drafts, its org and what it was told about.
+    private static func wipe() {
+        let d = UserDefaults.standard
+        DraftStore(defaults: d).clear()
+        FleetStore.forgetOrg(in: d)
+        d.removeObject(forKey: BackgroundRefresh.knownKey)
+        d.removeObject(forKey: whoKey)
+        try? FileManager.default.removeItem(at: snapshotFolder)
     }
 
     func signOut() async {
@@ -340,10 +387,8 @@ final class AppSession {
         await PushRegistration.shared.forget(api: s.api)
         if s.fleet.me?.user != nil { try? await s.api.signOut() }
         // Whoever signs in next starts in their own first org, with nothing of yours on the phone.
-        s.fleet.forgetOrg()
-        s.drafts.clear()
         s.snapshot?.clear()
-        s.defaults.removeObject(forKey: BackgroundRefresh.knownKey)
+        Self.wipe()
         stores = nil
         Keychain.clear()
     }

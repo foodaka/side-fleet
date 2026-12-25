@@ -588,9 +588,12 @@ async fn phones_get_a_push_through_apple() {
 
     let (s, _) = api.call(Method::POST, "/v1/push/phones", Some(json!({"token": "../../etc", "sandbox": false}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+    // A build signed as another app: Apple would refuse, so the app is told.
+    let (s, _) = api.call(Method::POST, "/v1/push/phones", Some(json!({"token": "ab".repeat(32), "app": "com.example.mine"}))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
     let (phone, dead) = ("ab".repeat(32), format!("dead{}", "00".repeat(30)));
     for (t, sandbox) in [(&phone, true), (&dead, false)] {
-        let (s, v) = api.call(Method::POST, "/v1/push/phones", Some(json!({"token": t, "sandbox": sandbox}))).await;
+        let (s, v) = api.call(Method::POST, "/v1/push/phones", Some(json!({"token": t, "sandbox": sandbox, "app": "xyz.sidefleet.ios"}))).await;
         assert_eq!(s, StatusCode::CREATED, "{v}");
     }
 
@@ -614,6 +617,7 @@ async fn phones_get_a_push_through_apple() {
     assert_eq!(body["aps"]["interruption-level"], "time-sensitive");
     assert_eq!(body["aps"]["badge"], 1);
     assert_eq!(body["id"], a.as_str());
+    assert_eq!(body["org"], sidefleet_server::tenancy::DEFAULT_ORG.to_string());
     let text = body.to_string();
     assert!(!text.contains("rm -rf") && !text.contains("sk-live"), "only the title's first line and the reason: {text}");
 

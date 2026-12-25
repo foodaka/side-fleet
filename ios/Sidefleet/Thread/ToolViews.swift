@@ -355,6 +355,7 @@ struct ApprovalCard: View {
                 try await onChoose(item, c)
                 if item.isPolicyHold { explained = true }
                 if c == .deny { Haptics.warning() } else { Haptics.success() }
+                stores.offerNotifications()
             } catch {
                 stores.toasts.error(c == .deny ? "Could not deny" : c == .approve ? "Could not approve" : "Could not allow it", error)
             }

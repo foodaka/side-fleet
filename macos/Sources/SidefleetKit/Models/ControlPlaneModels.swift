@@ -454,6 +454,12 @@ public struct ControlApproval: Sendable, Hashable, Decodable, Identifiable {
     }
 
     public var isPending: Bool { status == "pending" }
+    /// Whether `command` is all there is to what's being asked. A shell command always is; a file edit is only
+    /// its path here, and other tools' input is cut at 240 characters (crates/core/src/redact.rs).
+    public var shownInFull: Bool {
+        if toolName == "Bash" { return true }
+        return !["Edit", "Write", "MultiEdit", "NotebookEdit", "Agent", "Task", PageHTML.tool].contains(toolName) && command.count < 240
+    }
     /// The choices its card offers, the same as the task's thread. Only org owners add a rule
     /// for a whole repo; the agent's owner can add one for their agent.
     public func choices(isOwner: Bool) -> [ApprovalChoice] {

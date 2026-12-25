@@ -45,6 +45,7 @@ final class ThreadController {
         thread = ThreadStore(api: stores.api)
         reply = ReplyModel(thread: thread, toasts: stores.toasts)
         reply.text = stores.drafts[id]
+        stores.openThreads.setObject(self, forKey: id as NSString)
         thread.onRunEnded = { [fleet = stores.fleet] in Task { await fleet.refresh() } }
     }
 
@@ -114,8 +115,14 @@ final class ThreadController {
     }
 
     func ask(_ text: String) {
-        reply.text = text
+        add(text)
         focusReply += 1
+    }
+
+    /// Under what you've written, never over it.
+    func add(_ text: String) {
+        reply.text = [reply.text, text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        saveDraft()
     }
 
     func sendNow() { attempt("Could not interrupt") { try await self.thread.interrupt() } }

@@ -56,6 +56,7 @@ private struct NewTaskForm: View {
     @FocusState private var focused: Bool
     @State private var slash = SlashMenuModel()
     @State private var picking: Picking?
+    @State private var attaching = false
 
     private enum Picking: String, Identifiable { case repo, agent, options, later; var id: String { rawValue } }
 
@@ -63,7 +64,7 @@ private struct NewTaskForm: View {
     private var empty: Bool { model.task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private func run() {
-        guard model.canRun else { return }
+        guard model.canRun, !attaching else { return }
         Haptics.tap()
         focused = false
         Task {
@@ -73,7 +74,7 @@ private struct NewTaskForm: View {
                 stores.drafts[DraftStore.newTask] = ""
                 stores.jump(to: id)
                 // The moment it's clear why: something is running, and you may put the phone away.
-                if !stores.isDemo, stores.prefs.notifications { await stores.notifier.requestPermission() }
+                stores.offerNotifications()
             }
         }
     }
@@ -189,7 +190,7 @@ private struct NewTaskForm: View {
             if slash.isOpen { SlashSuggestions(menu: slash) { model.task = SlashMenuModel.completion($0) }.padding(.horizontal, 10) }
             hints
             HStack(spacing: 0) {
-                AttachMenu(images: $model.images)
+                AttachMenu(images: $model.images, loading: $attaching)
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         ChoicePill(accessibility: "Agent and model") { picking = .agent } label: {
@@ -214,7 +215,7 @@ private struct NewTaskForm: View {
                     if model.busy { ProgressView().tint(SF.inkInverse).controlSize(.small) } else { Image(systemName: "arrow.up") }
                 }
                 .buttonStyle(RoundIconButtonStyle())
-                .disabled(!model.canRun)
+                .disabled(!model.canRun || attaching)
                 .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel("Run task")
                 .accessibilityIdentifier("run")

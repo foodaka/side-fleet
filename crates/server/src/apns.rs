@@ -63,6 +63,11 @@ impl Apns {
         })
     }
 
+    /// Whether Apple would take this key for that build. An app that doesn't say is taken at its word.
+    pub fn serves(&self, app: Option<&str>) -> bool {
+        app.is_none_or(|a| a == self.topic)
+    }
+
     /// The provider token, signed again when the last one is getting old.
     fn token(&self, now: i64) -> String {
         let mut held = self.jwt.lock().unwrap();
@@ -87,6 +92,9 @@ pub struct Phone {
     /// A development build: Apple's sandbox knows it, production doesn't.
     #[serde(default)]
     pub sandbox: bool,
+    /// The bundle ID of the build that asks.
+    #[serde(default)]
+    pub app: Option<String>,
 }
 
 /// It goes into a URL, so it may only be what Apple hands out.
@@ -133,7 +141,7 @@ pub async fn forget(pool: &PgPool, token: &str) -> sqlx::Result<()> {
 }
 
 fn read(rows: &[sqlx::postgres::PgRow]) -> Vec<(Uuid, Phone)> {
-    rows.iter().map(|r| (r.get("viewer_id"), Phone { token: r.get("token"), sandbox: r.get("sandbox") })).collect()
+    rows.iter().map(|r| (r.get("viewer_id"), Phone { token: r.get("token"), sandbox: r.get("sandbox"), app: None })).collect()
 }
 
 /// Phones, and whose they are, that hear about a task: the same people as [`crate::push::recipients`].
@@ -165,7 +173,7 @@ pub async fn recipients_for(pool: &PgPool, org: Uuid, owner: Option<Uuid>, item:
 }
 
 /// What the phone shows. The category picks the buttons under it (ios/Sidefleet/App/Notifier.swift).
-pub fn payload(id: Uuid, title: &str, reason: Reason, machine: bool, badge: usize) -> serde_json::Value {
+pub fn payload(org: Uuid, id: Uuid, title: &str, reason: Reason, machine: bool, badge: usize) -> serde_json::Value {
     let held = reason == Reason::ApprovalNeeded;
     let category = match reason {
         Reason::Finished => "finished",
@@ -183,6 +191,8 @@ pub fn payload(id: Uuid, title: &str, reason: Reason, machine: bool, badge: usiz
             "interruption-level": if held { "time-sensitive" } else { "active" },
         },
         "id": id,
+        // It may not be the org the app is showing.
+        "org": org,
         "kind": if machine { "machine" } else { "task" },
     })
 }

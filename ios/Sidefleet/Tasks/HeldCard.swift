@@ -45,11 +45,16 @@ struct HeldCard: View {
             // Side by side, or on top of each other when the text is big.
             let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
             row {
-                Button { choose(.approve) } label: {
-                    Text(busy == .approve ? ApprovalChoice.approve.busyTitle : ApprovalChoice.approve.title(held: held)).frame(maxWidth: .infinity).lineLimit(1).minimumScaleFactor(0.7)
+                if approval.shownInFull {
+                    Button { choose(.approve) } label: {
+                        Text(busy == .approve ? ApprovalChoice.approve.busyTitle : ApprovalChoice.approve.title(held: held)).frame(maxWidth: .infinity).lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                    .buttonStyle(PrimaryButtonStyle(wide: true))
+                    .accessibilityIdentifier("approve-\(approval.id)")
+                } else if let id = approval.taskID {
+                    // Only part of it fits here, and nothing is approved unseen.
+                    Button { stores.open(id) } label: { Text("See it in full").frame(maxWidth: .infinity) }.buttonStyle(PrimaryButtonStyle(wide: true))
                 }
-                .buttonStyle(PrimaryButtonStyle(wide: true))
-                .accessibilityIdentifier("approve-\(approval.id)")
                 Button { choose(.deny) } label: {
                     Text(busy == .deny ? ApprovalChoice.deny.busyTitle : ApprovalChoice.deny.title(held: held)).frame(maxWidth: .infinity)
                 }
@@ -103,7 +108,7 @@ struct HeldCard: View {
     private var more: some View {
         Menu {
             ForEach(choices, id: \.self) { c in
-                if case .always = c {
+                if case .always = c, approval.shownInFull {
                     Button(c.title(held: held), systemImage: "checkmark.shield") { choose(c) }
                 }
             }
@@ -119,7 +124,11 @@ struct HeldCard: View {
 
     private func choose(_ c: ApprovalChoice) {
         Haptics.tap()
-        Task { if await stores.held.choose(approval, c) { c == .deny ? Haptics.warning() : Haptics.success() } }
+        Task {
+            guard await stores.held.choose(approval, c) else { return }
+            if c == .deny { Haptics.warning() } else { Haptics.success() }
+            stores.offerNotifications()
+        }
     }
 }
 

@@ -15,7 +15,8 @@ struct NewTaskIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        if let task, !task.isEmpty { AppSession.shared.stores?.newTask.task = task }
+        // Under what's half-written there, not over it.
+        if let task, !task.isEmpty, let box = AppSession.shared.stores?.newTask { box.task = [box.task, task].filter { !$0.isEmpty }.joined(separator: "\n\n") }
         AppSession.shared.open(url: URL(string: "sidefleet://new")!)
         return .result()
     }

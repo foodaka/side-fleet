@@ -64,6 +64,10 @@ public struct API: Sendable {
 
     public func createRun(_ body: JSONValue) async throws -> String { (try await post("/v1/runs", body) as CreatedRun).id }
     public func sendMessage(root: String, body: JSONValue) async throws -> String { (try await post("/v1/runs/\(root)/messages", body) as CreatedRun).id }
+    /// A reply to a thread in another of your orgs, without switching to it (from a notification).
+    public func reply(root: String, text: String, inOrg org: String?) async throws {
+        _ = try await backend.send("POST", "/v1/runs/\(root)/messages", body: ["task": .string(text)], inOrg: org)
+    }
     public func fork(run: String, body: JSONValue) async throws -> String { (try await post("/v1/runs/\(run)/fork", body) as CreatedRun).id }
     public func restore(run: String) async throws -> String { (try await post("/v1/runs/\(run)/restore") as CreatedRun).id }
     public func openPR(root: String, options: PROptions = PROptions()) async throws -> String { (try await post("/v1/runs/\(root)/pr", options.json) as CreatedRun).id }
@@ -237,8 +241,9 @@ public struct API: Sendable {
 extension API {
     /// Have the control plane push to this phone when a task starts waiting. Throws when it can't push to
     /// phones (no Apple key, or a build from before it could).
-    public func registerPhone(token: String, sandbox: Bool) async throws {
-        try await call("POST", "/v1/push/phones", ["token": .string(token), "sandbox": .bool(sandbox)])
+    /// `app` is this build's bundle ID, which has to be the one the control plane's key is for.
+    public func registerPhone(token: String, app: String, sandbox: Bool) async throws {
+        try await call("POST", "/v1/push/phones", ["token": .string(token), "app": .string(app), "sandbox": .bool(sandbox)])
     }
 
     public func forgetPhone(token: String) async throws {

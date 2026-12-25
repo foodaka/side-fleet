@@ -19,7 +19,7 @@ struct SettingsScreen: View {
     var body: some View {
         Form {
             Section {
-                Toggle("When a task needs you", isOn: Binding(get: { prefs.notifications && allowed != .denied }, set: notify)).tint(SF.ok).accessibilityIdentifier("notify")
+                Toggle("When a task needs you", isOn: Binding(get: { prefs.notifications && (stores.isDemo || allowed == .authorized || allowed == .provisional) }, set: notify)).tint(SF.ok).accessibilityIdentifier("notify")
                 if allowed == .denied {
                     Button("Allow them in iOS Settings") { if let u = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(u) } }
                 }

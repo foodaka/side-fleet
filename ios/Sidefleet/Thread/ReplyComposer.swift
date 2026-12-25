@@ -8,6 +8,8 @@ struct ReplyComposer: View {
     @FocusState private var focused: Bool
     @State private var slash = SlashMenuModel()
     @State private var picking: Picking?
+    /// A photo is on its way into the message, which waits for it.
+    @State private var attaching = false
 
     private enum Picking: String, Identifiable { case agent, permission; var id: String { rawValue } }
 
@@ -27,7 +29,7 @@ struct ReplyComposer: View {
             VStack(alignment: .leading, spacing: 0) {
                 AttachmentStrip(images: $reply.images).padding(.horizontal, 14).padding(.top, reply.images.isEmpty ? 0 : 12)
                 HStack(alignment: .bottom, spacing: 0) {
-                    AttachMenu(images: $reply.images)
+                    AttachMenu(images: $reply.images, loading: $attaching)
                     TextField(placeholder, text: $reply.text, axis: .vertical)
                         .lineLimit(1...9)
                         .font(.body)
@@ -103,7 +105,7 @@ struct ReplyComposer: View {
                 if reply.sending { ProgressView().tint(SF.inkInverse).controlSize(.small) } else { Image(systemName: "arrow.up") }
             }
             .buttonStyle(RoundIconButtonStyle())
-            .disabled(!reply.canSend)
+            .disabled(!reply.canSend || attaching)
             .keyboardShortcut(.return, modifiers: .command)
             .accessibilityLabel(thread.live ? "Queue" : "Send")
             .accessibilityIdentifier("send")

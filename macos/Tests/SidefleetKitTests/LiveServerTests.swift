@@ -333,7 +333,7 @@ final class LiveServerTests: XCTestCase {
 
         // No Apple key here: the app is told so, and looks for news itself.
         do {
-            try await api.registerPhone(token: String(repeating: "ab", count: 32), sandbox: true)
+            try await api.registerPhone(token: String(repeating: "ab", count: 32), app: "xyz.sidefleet.ios", sandbox: true)
             XCTFail("it can't push to phones")
         } catch let e as APIError { XCTAssertEqual(e.httpStatus, 409) }
     }

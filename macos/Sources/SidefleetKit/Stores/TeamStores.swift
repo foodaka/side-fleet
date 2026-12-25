@@ -59,6 +59,9 @@ public final class TeamStore {
         }
     }
 
+    /// The choices changed: the link just made doesn't have them.
+    public func forgetLink() { fresh = nil }
+
     public func revoke(_ invite: Invite) async {
         guard let org = fleet.org else { return }
         do {

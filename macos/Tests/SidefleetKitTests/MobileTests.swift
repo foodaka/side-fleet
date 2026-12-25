@@ -44,6 +44,8 @@ final class MobileTests: XCTestCase {
         XCTAssertEqual(again.conn, .connecting, "it says the list may be old")
         XCTAssertEqual(again.runs.map(\.id), fleet.runs.map(\.id))
         XCTAssertEqual(again.me?.user?.login, "ada")
+        XCTAssertEqual(again.members, fleet.members)
+        XCTAssertTrue(again.multi, "teammates' tasks are still told from yours")
         await again.refresh()
         XCTAssertEqual(again.conn, .unreachable)
         XCTAssertFalse(again.runs.isEmpty, "the list stays when the network doesn't")
@@ -149,6 +151,33 @@ final class MobileTests: XCTestCase {
         XCTAssertEqual(fleet.toasts.toasts.last?.title, "Could not approve")
     }
 
+    func testOnlyWhatIsShownInFullCanBeApprovedFromTheList() throws {
+        func ask(_ tool: String, _ command: String) throws -> ControlApproval {
+            let json: JSONValue = ["id": "a", "status": "pending", "tool_name": .string(tool), "command": .string(command)]
+            return try JSONDecoder().decode(ControlApproval.self, from: JSONEncoder().encode(json))
+        }
+        XCTAssertTrue(try ask("Bash", String(repeating: "x", count: 900)).shownInFull, "a shell command is never cut")
+        XCTAssertFalse(try ask("Edit", "src/auth.ts").shownInFull, "the path says nothing about the edit")
+        XCTAssertTrue(try ask("mcp__github__get_issue", #"{"number":4}"#).shownInFull)
+        XCTAssertFalse(try ask("mcp__github__create_file", String(repeating: "x", count: 240)).shownInFull, "cut by the server")
+    }
+
+    // MARK: Signing an agent in, from its page and back
+
+    func testASignInSurvivesTheTripToTheBrowser() async throws {
+        let flaky = FlakyBackend(DemoBackend(speed: 50))
+        let model = SignInModel(target: SignInTarget(workerID: "hetzner-vps", machine: "Hetzner VPS", agent: .claude), api: API(backend: flaky), pollEvery: .milliseconds(20)) { _ in }
+        model.start()
+        await eventually("the code prompt") { model.state == "needs_code" }
+        flaky.down = true
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(model.state, "needs_code", "a few lost polls aren't the end of it")
+        flaky.down = false
+        model.code = "abc"
+        await model.send()
+        await eventually("signed in") { model.state == "done" }
+    }
+
     // MARK: What was typed
 
     func testDraftsOutliveTheApp() {
@@ -182,6 +211,25 @@ final class MobileTests: XCTestCase {
         XCTAssertEqual(woken, planner)
         XCTAssertEqual(woken.inboxChanged(items, visible: nil).map(\.threadID), [items[0].id])
     }
+}
+
+/// Loses its connection on asking.
+private final class FlakyBackend: Backend, @unchecked Sendable {
+    private let inner: Backend
+    private let lock = NSLock()
+    private var isDown = false
+    var down: Bool {
+        get { lock.withLock { isDown } }
+        set { lock.withLock { isDown = newValue } }
+    }
+
+    init(_ inner: Backend) { self.inner = inner }
+    func setOrg(_ id: String) { inner.setOrg(id) }
+    func send(_ method: String, _ path: String, body: JSONValue?) async throws -> Data {
+        if down { throw APIError.transport("The network connection was lost.") }
+        return try await inner.send(method, path, body: body)
+    }
+    func stream(_ path: String, lastEventID: Int?) -> AsyncThrowingStream<SSEFrame, Error> { inner.stream(path, lastEventID: lastEventID) }
 }
 
 private struct OfflineBackend: Backend {

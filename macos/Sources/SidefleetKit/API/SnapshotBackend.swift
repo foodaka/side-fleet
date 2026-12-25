@@ -5,7 +5,11 @@ import Foundation
 /// to the backend it wraps.
 public final class SnapshotBackend: Backend, @unchecked Sendable {
     static let me = "/v1/me", workers = "/v1/workers", runs = "/v1/runs?limit=100"
-    private static let kept: Set<String> = [me, workers, runs]
+    /// Who is in the org: without them a teammate's task would look like yours.
+    static func members(_ org: String) -> String { "/v1/orgs/\(org)/members" }
+    private static func keeps(_ path: String) -> Bool {
+        [me, workers, runs].contains(path) || (path.hasPrefix("/v1/orgs/") && path.hasSuffix("/members"))
+    }
 
     private let inner: Backend
     private let folder: URL
@@ -29,7 +33,7 @@ public final class SnapshotBackend: Backend, @unchecked Sendable {
         // Read before asking: an answer for the org you just left must not be kept as the new one's.
         let org = lock.withLock { self.org }
         let data = try await inner.send(method, path, body: body)
-        if method == "GET", Self.kept.contains(path) { keep(data, path, org) }
+        if method == "GET", Self.keeps(path) { keep(data, path, org) }
         return data
     }
 
@@ -82,6 +86,7 @@ extension FleetStore {
     public func prime(from saved: SnapshotBackend) {
         guard !loaded, let me: Me = saved.saved(SnapshotBackend.me), let workers: [Worker] = saved.saved(SnapshotBackend.workers),
               let runs: [RunSummary] = saved.saved(SnapshotBackend.runs) else { return }
-        show(me: me, workers: workers, runs: runs)
+        let org = me.orgs.first { $0.id == orgID } ?? me.orgs.first
+        show(me: me, workers: workers, runs: runs, members: org.flatMap { saved.saved(SnapshotBackend.members($0.id)) } ?? [])
     }
 }

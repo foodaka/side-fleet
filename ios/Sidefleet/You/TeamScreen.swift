@@ -32,6 +32,7 @@ struct TeamScreen: View {
                     Toggle("One person only", isOn: $team.onePerson).tint(SF.ok)
                     if let code = team.fresh, let url = URL(string: TeamStore.link(code: code, control: stores.controlURL)) {
                         ShareLink(item: url) { Label("Share the link", systemImage: "square.and.arrow.up").foregroundStyle(SF.ink) }
+                        Button("Make another", systemImage: "link") { team.forgetLink() }.foregroundStyle(SF.ink)
                     } else {
                         Button(team.creating ? "Making it…" : "Make an invite link", systemImage: "link") { Task { await team.createInvite() } }.disabled(team.creating).foregroundStyle(SF.ink)
                     }
@@ -68,6 +69,9 @@ struct TeamScreen: View {
         .navigationTitle("Team")
         .navigationBarTitleDisplayMode(.inline)
         .task { await team.load() }
+        // The link just made has the old choices: sharing it as the new ones could let in more than one person.
+        .onChange(of: team.expiresDays) { _, _ in team.forgetLink() }
+        .onChange(of: team.onePerson) { _, _ in team.forgetLink() }
         .refreshable { await team.load() }
         .confirmationDialog(removing.map { $0.id == fleet.userID ? "Leave \(fleet.org?.name ?? "this org")?" : "Remove @\($0.login)?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { m in
             Button(m.id == fleet.userID ? "Leave" : "Remove", role: .destructive) {

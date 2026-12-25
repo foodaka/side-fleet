@@ -38,7 +38,7 @@ final class Notifier: NSObject {
 
     func status() async -> UNAuthorizationStatus { await center.notificationSettings().authorizationStatus }
 
-    func post(_ posts: [NotificationPlanner.Post], items: [InboxItem]) {
+    func post(_ posts: [NotificationPlanner.Post], items: [InboxItem], org: String?) {
         // The control plane pushes these itself: one notification each, not two.
         guard !PushRegistration.shared.active else { return }
         for p in posts {
@@ -51,7 +51,7 @@ final class Notifier: NSObject {
             content.categoryIdentifier = item?.reason == "finished" ? Self.finished : item?.isHeld == true ? Self.held : Self.other
             // An agent stands still until you answer.
             content.interruptionLevel = item?.isHeld == true ? .timeSensitive : .active
-            content.userInfo = ["id": p.threadID, "kind": item?.isMachine == true ? "machine" : "task"]
+            content.userInfo = ["id": p.threadID, "kind": item?.isMachine == true ? "machine" : "task", "org": org ?? ""]
             // One per task: a newer reason takes the older one's place.
             center.add(UNNotificationRequest(identifier: p.threadID, content: content, trigger: nil))
         }
@@ -81,34 +81,35 @@ extension Notifier: UNUserNotificationCenterDelegate {
         guard let id = info["id"] as? String else { return }
         let text = (response as? UNTextInputNotificationResponse)?.userText
         let machine = info["kind"] as? String == "machine"
-        await Self.act(id: id, reply: text, machine: machine)
+        let org = (info["org"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        await Self.act(id: id, org: org, reply: text, machine: machine)
     }
 
     @MainActor
-    private static func act(id: String, reply: String?, machine: Bool) async {
+    private static func act(id: String, org: String?, reply: String?, machine: Bool) async {
         guard let stores = AppSession.shared.stores else { return }
         if let reply = reply?.trimmingCharacters(in: .whitespacesAndNewlines), !reply.isEmpty {
             do {
-                _ = try await stores.api.sendMessage(root: id, body: ["task": .string(reply)])
+                try await stores.api.reply(root: id, text: reply, inOrg: org)
                 await stores.inbox.dismiss(id)
             } catch {
                 // Kept, so it's in the box when the task is opened.
-                stores.drafts[id] = reply
-                shared.failed(id: id, error: error)
+                stores.keepUnsent(reply, thread: id)
+                shared.failed(id: id, org: org, error: error)
             }
         } else if machine {
             stores.tab = .machines
             stores.machinesPath = []
         } else {
-            stores.jump(to: id)
+            stores.jump(to: id, org: org)
         }
     }
 
-    private func failed(id: String, error: Error) {
+    private func failed(id: String, org: String?, error: Error) {
         let content = UNMutableNotificationContent()
         content.title = "Your reply wasn’t sent"
         content.body = "\(error.localizedDescription) It’s saved in the task’s reply box."
-        content.userInfo = ["id": id, "kind": "task"]
+        content.userInfo = ["id": id, "kind": "task", "org": org ?? ""]
         content.threadIdentifier = id
         center.add(UNNotificationRequest(identifier: "\(id)-reply", content: content, trigger: nil))
     }
@@ -131,10 +132,6 @@ enum BackgroundRefresh {
         guard let stores = AppSession.shared.stores, !stores.isDemo, stores.prefs.notifications else { return }
         schedule()
         guard let items = try? await stores.api.inbox() else { return }
-        var planner = stores.defaults.data(forKey: knownKey).flatMap { try? JSONDecoder().decode(NotificationPlanner.self, from: $0) } ?? NotificationPlanner()
-        let posts = planner.inboxChanged(items, visible: nil)
-        if let data = try? JSONEncoder().encode(planner) { stores.defaults.set(data, forKey: knownKey) }
-        stores.notifier.setBadge(items.count)
-        stores.notifier.post(posts, items: items)
+        stores.inboxInBackground(items)
     }
 }

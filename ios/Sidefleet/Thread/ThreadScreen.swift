@@ -6,6 +6,8 @@ struct ThreadScreen: View {
     var runID: String
     @Environment(Stores.self) private var stores
     @State private var controller: ThreadController?
+    /// Another tab or a thread pushed over this one leaves it alive but let go of; `open` picks it up again.
+    private var onScreen: Bool { stores.openThreadID == runID }
 
     var body: some View {
         Group {
@@ -25,10 +27,11 @@ struct ThreadScreen: View {
         .onDisappear { controller?.leave() }
         // Back from the background: pick the streams up, and what was said meanwhile.
         .onChange(of: stores.returns) { _, _ in
+            guard onScreen else { return }
             controller?.thread.reconnect()
             Task { await controller?.catchUp() }
         }
-        .onChange(of: controller?.summary?.followUps) { _, _ in Task { await controller?.catchUp() } }
+        .onChange(of: controller?.summary?.followUps) { _, _ in if onScreen { Task { await controller?.catchUp() } } }
         .onChange(of: stores.appActive) { _, active in if !active { controller?.saveDraft() } }
     }
 }

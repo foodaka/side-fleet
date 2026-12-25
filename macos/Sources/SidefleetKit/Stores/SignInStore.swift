@@ -38,6 +38,8 @@ public final class SignInModel {
     public private(set) var sending = false
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var opened = false
+    /// Polls in a row that may fail to connect before giving up.
+    static let maxMisses = 30
 
     public init(target: SignInTarget, api: API, pollEvery: Duration = .seconds(1), openLink: @escaping @MainActor (URL) -> Void) {
         self.target = target
@@ -79,9 +81,18 @@ public final class SignInModel {
         do {
             var s = try await api.startSignIn(worker: target.workerID, agent: target.agent)
             update(s)
+            var misses = 0
             while !s.finished, !Task.isCancelled {
                 try await Task.sleep(for: pollEvery)
-                s = try await api.signIn(id: s.id)
+                do {
+                    s = try await api.signIn(id: s.id)
+                    misses = 0
+                } catch APIError.transport(let why) {
+                    // A phone cuts the connection when you go to the sign-in page: the machine is still waiting.
+                    misses += 1
+                    if misses >= Self.maxMisses { throw APIError.transport(why) }
+                    continue
+                }
                 update(s)
             }
         } catch is CancellationError {

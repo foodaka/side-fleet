@@ -29,11 +29,12 @@ enum ImageImport {
 /// The + at the left of a message box: photos, the camera, the clipboard.
 struct AttachMenu: View {
     @Binding var images: [AttachedImage]
+    /// Pictures are being fetched or made ready: sending waits for them.
+    @Binding var loading: Bool
     @Environment(Stores.self) private var stores
     @State private var choosing = false
     @State private var shooting = false
     @State private var picked: [PhotosPickerItem] = []
-    @State private var loading = false
 
     var body: some View {
         Menu {
@@ -41,7 +42,7 @@ struct AttachMenu: View {
             if UIImagePickerController.isSourceTypeAvailable(.camera) { Button("Take a photo", systemImage: "camera") { shooting = true } }
             if UIPasteboard.general.hasImages {
                 Button("Paste image", systemImage: "doc.on.clipboard") {
-                    add((UIPasteboard.general.images ?? []).compactMap { $0.pngData() }.map { ($0, "Pasted image") })
+                    add((UIPasteboard.general.images ?? []).compactMap(Self.data).map { ($0, "Pasted image") })
                 }
             }
         } label: {
@@ -63,9 +64,8 @@ struct AttachMenu: View {
                     if let data = try? await item.loadTransferable(type: Data.self) { found.append((data, "Photo \(i + 1)")) }
                 }
                 if found.count < items.count { stores.toasts.show("Could not read \(Format.plural(items.count - found.count, "photo"))", isError: true) }
-                add(found)
                 picked = []
-                loading = false
+                add(found)
             }
         }
         .fullScreenCover(isPresented: $shooting) {
@@ -77,8 +77,13 @@ struct AttachMenu: View {
         }
     }
 
+    /// A photo carries which way up it is beside its pixels. PNG has nowhere to keep that; JPEG does.
+    private static func data(_ image: UIImage) -> Data? { image.imageOrientation == .up ? image.pngData() : image.jpegData(compressionQuality: 0.95) }
+
     private func add(_ raw: [(Data, String)]) {
+        loading = true
         Task {
+            defer { loading = false }
             // Off the main thread: a dozen megapixels take a moment.
             let ready = await Task.detached(priority: .userInitiated) {
                 raw.map { data, name in ImageImport.normalize(data, name: name) ?? AttachedImage(name: name, mediaType: "application/octet-stream", data: Data()) }

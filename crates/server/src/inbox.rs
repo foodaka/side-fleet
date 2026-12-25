@@ -375,6 +375,10 @@ pub async fn machines_changed(state: &AppState, org: Uuid) -> sqlx::Result<()> {
         if Utc::now() - m.since > chrono::Duration::seconds(PUSH_FRESH_SECS) || !state.inbox.mark_pushed(m.id, (m.reason, m.since)) {
             continue;
         }
+        if state.config.apns.is_some() {
+            let phones = apns::recipients_for(&state.pool, org, m.owner, m.id, m.since).await?;
+            push_phones(state, org, phones, m.id, m.title.clone(), m.reason, true);
+        }
         if let Some(vapid) = &state.config.vapid {
             let subs = push::recipients_for(&state.pool, org, m.owner, m.id, m.since).await?;
             let body = push::payload_to(m.id, &m.title, m.reason, "/#/machines");
@@ -384,27 +388,27 @@ pub async fn machines_changed(state: &AppState, org: Uuid) -> sqlx::Result<()> {
                 }
             }
         }
-        if let Some(apns) = &state.config.apns {
-            let phones = apns::recipients_for(&state.pool, org, m.owner, m.id, m.since).await?;
-            push_phones(state, apns, org, phones, m.id, &m.title, m.reason, true).await;
-        }
     }
     Ok(())
 }
 
-/// Push one inbox item to these phones, each with its owner's count on the app's icon.
-#[allow(clippy::too_many_arguments)]
-async fn push_phones(state: &AppState, apns: &apns::Apns, org: Uuid, phones: Vec<(Uuid, apns::Phone)>, id: Uuid, title: &str, reason: Reason, machine: bool) {
+/// Push one inbox item to these phones, each with its owner's count on the app's icon. On its own: a slow
+/// answer from Apple keeps neither the browsers nor each other waiting.
+fn push_phones(state: &AppState, org: Uuid, phones: Vec<(Uuid, apns::Phone)>, id: Uuid, title: String, reason: Reason, machine: bool) {
     for (viewer, phone) in phones {
-        let badge = list(&state.pool, org, viewer).await.map_or(1, |l| l.len());
-        match apns::send(&state.inbox.inner.http, apns, &phone, id, &apns::payload(id, title, reason, machine, badge)).await {
-            push::Delivery::Sent => tracing::info!(item = %id, ?reason, "push sent to a phone"),
-            push::Delivery::Gone => {
-                tracing::info!(item = %id, "phone gone; forgetting it");
-                let _ = apns::forget(&state.pool, &phone.token).await;
+        let (state, title) = (state.clone(), title.clone());
+        tokio::spawn(async move {
+            let Some(apns) = &state.config.apns else { return };
+            let badge = list(&state.pool, org, viewer).await.map_or(1, |l| l.len());
+            match apns::send(&state.inbox.inner.http, apns, &phone, id, &apns::payload(org, id, &title, reason, machine, badge)).await {
+                push::Delivery::Sent => tracing::info!(item = %id, ?reason, "push sent to a phone"),
+                push::Delivery::Gone => {
+                    tracing::info!(item = %id, "phone gone; forgetting it");
+                    let _ = apns::forget(&state.pool, &phone.token).await;
+                }
+                push::Delivery::Failed(e) => tracing::warn!(item = %id, error = %e, "push to a phone failed"),
             }
-            push::Delivery::Failed(e) => tracing::warn!(item = %id, error = %e, "push to a phone failed"),
-        }
+        });
     }
 }
 
@@ -577,9 +581,9 @@ pub async fn touch(state: &AppState, org: Uuid, root: Uuid) -> sqlx::Result<()> 
             return;
         }
         let held = item.reason == Reason::ApprovalNeeded;
-        if let Some(apns) = &state.config.apns {
+        if state.config.apns.is_some() {
             match apns::recipients(&state.pool, org, root, item.since, held).await {
-                Ok(phones) => push_phones(&state, apns, org, phones, root, &item.title, item.reason, false).await,
+                Ok(phones) => push_phones(&state, org, phones, root, item.title.clone(), item.reason, false),
                 Err(e) => tracing::warn!(error = %e, "phone recipients failed"),
             }
         }
@@ -698,8 +702,12 @@ async fn get_push(State(state): State<AppState>) -> Json<serde_json::Value> {
 }
 
 async fn add_phone(State(state): State<AppState>, Extension(caller): Extension<Caller>, Json(phone): Json<apns::Phone>) -> Result<StatusCode, ApiError> {
-    if state.config.apns.is_none() {
+    let Some(apns) = &state.config.apns else {
         return Err(ApiError(StatusCode::CONFLICT, "this control plane can't push to phones (no Apple key)".into()));
+    };
+    // Apple would refuse every push: better the app knows and looks for itself.
+    if !apns.serves(phone.app.as_deref()) {
+        return Err(ApiError(StatusCode::CONFLICT, "this control plane's Apple key is for another build of the app (SIDEFLEET_APNS_TOPIC)".into()));
     }
     apns::check(&phone.token).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.into()))?;
     apns::save(&state.pool, viewer(&caller), &phone).await?;
